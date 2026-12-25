@@ -116,7 +116,15 @@ public:
 	int m_svp_gun_mode = 0;
 	float m_svp_gun_opacity = 1.f;
 	bool m_svp_gun_split = false;
-	xr_vector<std::pair<ref_texture, ref_rt>> RenderTargetRemaps;
+	struct SRtRemapEntry
+	{
+		ref_texture canonical;
+		ref_rt*     rtPtr = nullptr;
+		bool        neutralWhite = false;
+	};
+	xr_vector<SRtRemapEntry> RenderTargetRemaps;
+	ID3DBaseTexture* m_neutralBlackSurf = nullptr;
+	ID3DBaseTexture* m_neutralWhiteSurf = nullptr;
 
 	// Display-resolution upscaler & 3DSS targets (Main only)
 	ref_rt rt_scene_aa;
@@ -400,6 +408,7 @@ public:
 	xrDX12::CDx12NativeTexture2D* m_fsrHudLessTex = nullptr;
 	bool               m_taa_seed_history = false;
 	bool               m_ssfx_il_cleared = false;
+	bool               m_pp_bloom_cleared = false;
 	uint64_t           m_asyncAoGiFence = 0; // async batch holding this frame's AO and GI gather
 
 	// Deferred frame state
@@ -419,6 +428,8 @@ public:
 
 	void SetActive(bool force = false);
 	void SnapshotPostprocess();
+	ID3DBaseTexture* GetNeutralSurface(bool neutralWhite);
+	bool EnsureLazyRT(ref_rt& rt, LPCSTR canonicalName, u32 w, u32 h, D3DFORMAT fmt, bool neutralWhite, bool useUAV = false, u32 mips = 1);
 	bool EnsureDxrLightsRt();
 	xrDX12::CDx12NativeTexture2D* EnsureFsrHudLessTex(u32 dispW, u32 dispH, DXGI_FORMAT fmt);
 	bool IsScaled() const { return DisplayWidth > 0 && DisplayHeight > 0 && (Width != DisplayWidth || Height != DisplayHeight); }

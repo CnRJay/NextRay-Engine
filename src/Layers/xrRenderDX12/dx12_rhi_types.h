@@ -82,6 +82,11 @@ namespace xrDX12
 		bool supportsRaytracing11    = false; // Inline RayQuery (DXR 1.1) for shadows / GI / reflections
 		bool supportsDirectStorage   = false; // GPU decompression + NVMe texture streaming queue
 		bool supportsTearing         = false; // DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+		bool supportsHeapTier2       = false; // ResourceHeapTier >= TIER_2 (aliased buffers + RTs + textures)
+		bool supportsNative16BitOps  = false; // Native FP16 / int16 shader ops (Options4)
+		bool supportsWaveOps         = false; // HLSL SM 6.0+ Wave intrinsics (Options1)
+		uint32_t waveLaneCountMin    = 0;
+		uint32_t waveLaneCountMax    = 0;
 		uint64_t dedicatedVramBytes  = 0;
 		uint32_t vendorId            = 0;
 		uint32_t deviceId            = 0;

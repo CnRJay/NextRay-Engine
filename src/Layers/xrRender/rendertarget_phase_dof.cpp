@@ -2,6 +2,11 @@
 
 void CRenderTarget::phase_dof()
 {
+#if defined(USE_DX12)
+	const D3DFORMAT ldrFmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	if (!EnsureLazyRT(rt_dof, r2_RT_dof, Width, Height, ldrFmt, false))
+		return;
+#endif
 	//Constants
 	u32 Offset = 0;
 	u32 C = color_rgba(0, 0, 0, 255);

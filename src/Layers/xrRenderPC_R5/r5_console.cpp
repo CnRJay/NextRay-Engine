@@ -89,10 +89,12 @@ namespace
 			Msg("* [DX12 R5] Resolution: %ux%u | BackBuffers: %u | Tearing: %d | HDR10: %s (Capable=%d)",
 				dev.GetWidth(), dev.GetHeight(), xrDX12::kMaxFramesInFlight, int(caps.supportsTearing),
 				dev.IsHdr10Active() ? "ACTIVE" : "SDR", int(dev.IsHdr10Supported()));
-			Msg("* [DX12 R5] Caps: SM6.6=%d EnhancedBarriers=%d MeshShaders=%d SamplerFeedback=%d DXR1.1=%d DirectStorage=%d",
+			Msg("* [DX12 R5] Caps: SM6.6=%d EnhancedBarriers=%d MeshShaders=%d SamplerFeedback=%d DXR1.1=%d DirectStorage=%d HeapTier2=%d FP16=%d WaveOps=%d(%u..%u)",
 				int(caps.supportsShaderModel66), int(caps.supportsEnhancedBarrier),
 				int(caps.supportsMeshShaders), int(caps.supportsSamplerFeedback),
-				int(caps.supportsRaytracing11), int(dsAvail));
+				int(caps.supportsRaytracing11), int(dsAvail),
+				int(caps.supportsHeapTier2), int(caps.supportsNative16BitOps),
+				int(caps.supportsWaveOps), caps.waveLaneCountMin, caps.waveLaneCountMax);
 			Msg("* [DX12 R5] VRAM: %.1f / %.1f MB | D3D12MA: %.1f MB live, %.1f MB reserved | Outside: %.1f MB | TransientHeap: %.1f MB phys (saved %.1f MB) | Textures: %u",
 				double(used) / (1024.0 * 1024.0), double(budget) / (1024.0 * 1024.0),
 				double(maLive) / (1024.0 * 1024.0), double(maReserved) / (1024.0 * 1024.0),

@@ -79,7 +79,7 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		return out;
 	};
 
-	auto createMappedRT = [&](ref_rt& rt, const char* canonicalName, u32 rw, u32 rh, D3DFORMAT fmt, bool useUAV = false, bool mips = false)
+	auto createMappedRT = [&](ref_rt& rt, const char* canonicalName, u32 rw, u32 rh, D3DFORMAT fmt, bool useUAV = false, bool mips = false, bool neutralWhite = false)
 	{
 		string256 actualName;
 		makeSuffix(canonicalName, actualName);
@@ -88,7 +88,25 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		{
 			ref_texture canonicalTex;
 			canonicalTex.create(canonicalName);
-			RenderTargetRemaps.push_back(std::make_pair(canonicalTex, rt));
+			RenderTargetRemaps.push_back({ canonicalTex, &rt, neutralWhite });
+		}
+	};
+
+	auto registerLazyRT = [&](ref_rt& rt, const char* canonicalName, bool neutralWhite)
+	{
+		if (!DEV)
+			return;
+		ref_texture canonicalTex;
+		canonicalTex.create(canonicalName);
+		if (canonicalTex)
+		{
+			// Bind 1x1 neutral fallback immediately if no active target owns this canonical texture yet
+			ID3DBaseTexture* curSurf = canonicalTex->surface_get();
+			const bool isEmpty = (curSurf == nullptr);
+			_RELEASE(curSurf);
+			if (isEmpty)
+				canonicalTex->surface_set(GetNeutralSurface(neutralWhite));
+			RenderTargetRemaps.push_back({ canonicalTex, &rt, neutralWhite });
 		}
 	};
 
@@ -169,60 +187,60 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 			rt_smap_depth = RImplementation.TargetMain->rt_smap_depth;
 	}
 
-	// Post-process & blur pyramid RTs (mapped per-viewport for Main + True PIP SVP)
-	createMappedRT(rt_dof,         r2_RT_dof,        dwWidth, dwHeight, ldrFmt);
-	createMappedRT(rt_pp_bloom,    r2_RT_pp_bloom,   dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_sunshafts_0, r2_RT_sunshafts0, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_sunshafts_1, r2_RT_sunshafts1, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_blur_h_2,    r2_RT_blur_h_2,   std::max(dwWidth / 2, 1u), std::max(dwHeight / 2, 1u), D3DFMT_A8R8G8B8);
-	createMappedRT(rt_blur_2,      r2_RT_blur_2,     std::max(dwWidth / 2, 1u), std::max(dwHeight / 2, 1u), D3DFMT_A8R8G8B8);
-	createMappedRT(rt_blur_h_4,    r2_RT_blur_h_4,   std::max(dwWidth / 4, 1u), std::max(dwHeight / 4, 1u), D3DFMT_A8R8G8B8);
-	createMappedRT(rt_blur_4,      r2_RT_blur_4,     std::max(dwWidth / 4, 1u), std::max(dwHeight / 4, 1u), D3DFMT_A8R8G8B8);
-	createMappedRT(rt_blur_h_8,    r2_RT_blur_h_8,   std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A8R8G8B8);
-	createMappedRT(rt_blur_8,      r2_RT_blur_8,     std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A8R8G8B8);
+	// Post-process & blur pyramid RTs (lazily allocated on demand with 1x1 neutral Black fallback)
+	registerLazyRT(rt_dof,         r2_RT_dof,        false);
+	registerLazyRT(rt_pp_bloom,    r2_RT_pp_bloom,   false);
+	registerLazyRT(rt_sunshafts_0, r2_RT_sunshafts0, false);
+	registerLazyRT(rt_sunshafts_1, r2_RT_sunshafts1, false);
+	registerLazyRT(rt_blur_h_2,    r2_RT_blur_h_2,   false);
+	registerLazyRT(rt_blur_2,      r2_RT_blur_2,     false);
+	registerLazyRT(rt_blur_h_4,    r2_RT_blur_h_4,   false);
+	registerLazyRT(rt_blur_4,      r2_RT_blur_4,     false);
+	registerLazyRT(rt_blur_h_8,    r2_RT_blur_h_8,   false);
+	registerLazyRT(rt_blur_8,      r2_RT_blur_8,     false);
 
-	// Per-viewport SSS 24 / Screen Space Shaders RTs (mapped cleanly for Main + True PIP SVP)
-	createMappedRT(rt_ssfx_taa,            r2_RT_ssfx_taa,            dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
-	createMappedRT(rt_ssfx_prev_frame,     r2_RT_ssfx_prev_frame,     dwWidth, dwHeight, ldrFmt);
+	// Per-viewport SSS 24 / Screen Space Shaders RTs (eager where always needed; mutually-exclusive legacy passes lazy)
+	registerLazyRT(rt_ssfx_taa,            r2_RT_ssfx_taa,            false);
+	registerLazyRT(rt_ssfx_prev_frame,     r2_RT_ssfx_prev_frame,     false);
 	createMappedRT(rt_ssfx,                r2_RT_ssfx,                dwWidth, dwHeight, D3DFMT_A8R8G8B8);
 	createMappedRT(rt_ssfx_temp,           r2_RT_ssfx_temp,           dwWidth, dwHeight, D3DFMT_A8R8G8B8);
 	createMappedRT(rt_ssfx_temp2,          r2_RT_ssfx_temp2,          dwWidth, dwHeight, D3DFMT_A8R8G8B8);
 	createMappedRT(rt_ssfx_temp3,          r2_RT_ssfx_temp3,          dwWidth, dwHeight, D3DFMT_A8R8G8B8);
 	createMappedRT(rt_ssfx_accum,          r2_RT_ssfx_accum,          dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
-	createMappedRT(rt_ssfx_ssr,            r2_RT_ssfx_ssr,            dwWidth, dwHeight, D3DFMT_A8R8G8B8);
+	registerLazyRT(rt_ssfx_ssr,            r2_RT_ssfx_ssr,            false);
 	createMappedRT(rt_ssfx_water,          r2_RT_ssfx_water,          dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_ao,             r2_RT_ssfx_ao,             dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_il,             r2_RT_ssfx_il,             dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_sss,            r2_RT_ssfx_sss,            dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_sss_ext,        r2_RT_ssfx_sss_ext,        dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_sss_ext2,       r2_RT_ssfx_sss_ext2,       dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_sss_tmp,        r2_RT_ssfx_sss_tmp,        dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_volumetric,     r2_RT_ssfx_volumetric,     std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A16B16G16R16F);
-	createMappedRT(rt_ssfx_volumetric_tmp, r2_RT_ssfx_volumetric_tmp, std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A16B16G16R16F);
+	registerLazyRT(rt_ssfx_ao,             r2_RT_ssfx_ao,             true);
+	registerLazyRT(rt_ssfx_il,             r2_RT_ssfx_il,             false);
+	createMappedRT(rt_ssfx_sss,            r2_RT_ssfx_sss,            dwWidth, dwHeight, D3DFMT_A8R8G8B8, false, false, true);
+	registerLazyRT(rt_ssfx_sss_ext,        r2_RT_ssfx_sss_ext,        true);
+	registerLazyRT(rt_ssfx_sss_ext2,       r2_RT_ssfx_sss_ext2,       true);
+	registerLazyRT(rt_ssfx_sss_tmp,        r2_RT_ssfx_sss_tmp,        true);
+	registerLazyRT(rt_ssfx_volumetric,     r2_RT_ssfx_volumetric,     false);
+	registerLazyRT(rt_ssfx_volumetric_tmp, r2_RT_ssfx_volumetric_tmp, false);
 	createMappedRT(rt_ssfx_rain,           r2_RT_ssfx_rain,           std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A8R8G8B8);
-	createMappedRT(rt_ssfx_prevPos,        r2_RT_ssfx_prevPos,        dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
+	registerLazyRT(rt_ssfx_prevPos,        r2_RT_ssfx_prevPos,        false);
 	if (RImplementation.o.ssfx_special_pos)
 		createMappedRT(rt_ssfx_pos_special, r2_RT_ssfx_pos_special, dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
 
 	if (RImplementation.o.ssfx_bloom)
 	{
-		createMappedRT(rt_ssfx_bloom1,         r2_RT_ssfx_bloom1,         std::max(dwWidth / 2,  1u), std::max(dwHeight / 2,  1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_emissive, r2_RT_ssfx_bloom_emissive, dwWidth,                    dwHeight,                    D3DFMT_A8R8G8B8);
-		createMappedRT(rt_ssfx_bloom_lens,     r2_RT_ssfx_bloom_lens,     std::max(dwWidth / 4,  1u), std::max(dwHeight / 4,  1u), D3DFMT_A8R8G8B8);
-		createMappedRT(rt_ssfx_bloom_tmp2,     r2_RT_ssfx_bloom_tmp2,     std::max(dwWidth / 2,  1u), std::max(dwHeight / 2,  1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp4,     r2_RT_ssfx_bloom_tmp4,     std::max(dwWidth / 4,  1u), std::max(dwHeight / 4,  1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp8,     r2_RT_ssfx_bloom_tmp8,     std::max(dwWidth / 8,  1u), std::max(dwHeight / 8,  1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp16,    r2_RT_ssfx_bloom_tmp16,    std::max(dwWidth / 16, 1u), std::max(dwHeight / 16, 1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp32,    r2_RT_ssfx_bloom_tmp32,    std::max(dwWidth / 32, 1u), std::max(dwHeight / 32, 1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp64,    r2_RT_ssfx_bloom_tmp64,    std::max(dwWidth / 64, 1u), std::max(dwHeight / 64, 1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp32_2,  r2_RT_ssfx_bloom_tmp32_2,  std::max(dwWidth / 32, 1u), std::max(dwHeight / 32, 1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp16_2,  r2_RT_ssfx_bloom_tmp16_2,  std::max(dwWidth / 16, 1u), std::max(dwHeight / 16, 1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp8_2,   r2_RT_ssfx_bloom_tmp8_2,   std::max(dwWidth / 8,  1u), std::max(dwHeight / 8,  1u), D3DFMT_A16B16G16R16F);
-		createMappedRT(rt_ssfx_bloom_tmp4_2,   r2_RT_ssfx_bloom_tmp4_2,   std::max(dwWidth / 4,  1u), std::max(dwHeight / 4,  1u), D3DFMT_A16B16G16R16F);
+		createMappedRT(rt_ssfx_bloom_emissive, r2_RT_ssfx_bloom_emissive, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
+		registerLazyRT(rt_ssfx_bloom1,         r2_RT_ssfx_bloom1,         false);
+		registerLazyRT(rt_ssfx_bloom_lens,     r2_RT_ssfx_bloom_lens,     false);
+		registerLazyRT(rt_ssfx_bloom_tmp2,     r2_RT_ssfx_bloom_tmp2,     false);
+		registerLazyRT(rt_ssfx_bloom_tmp4,     r2_RT_ssfx_bloom_tmp4,     false);
+		registerLazyRT(rt_ssfx_bloom_tmp8,     r2_RT_ssfx_bloom_tmp8,     false);
+		registerLazyRT(rt_ssfx_bloom_tmp16,    r2_RT_ssfx_bloom_tmp16,    false);
+		registerLazyRT(rt_ssfx_bloom_tmp32,    r2_RT_ssfx_bloom_tmp32,    false);
+		registerLazyRT(rt_ssfx_bloom_tmp64,    r2_RT_ssfx_bloom_tmp64,    false);
+		registerLazyRT(rt_ssfx_bloom_tmp32_2,  r2_RT_ssfx_bloom_tmp32_2,  false);
+		registerLazyRT(rt_ssfx_bloom_tmp16_2,  r2_RT_ssfx_bloom_tmp16_2,  false);
+		registerLazyRT(rt_ssfx_bloom_tmp8_2,   r2_RT_ssfx_bloom_tmp8_2,   false);
+		registerLazyRT(rt_ssfx_bloom_tmp4_2,   r2_RT_ssfx_bloom_tmp4_2,   false);
 	}
 	else
 	{
-		createMappedRT(rt_ssfx_bloom1, r2_RT_ssfx_bloom1, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
+		registerLazyRT(rt_ssfx_bloom1, r2_RT_ssfx_bloom1, false);
 	}
 
 	// Neutral mod-compat & main-only RTs
@@ -262,9 +280,9 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		if (RImplementation.o.ssfx_terrain && RImplementation.o.ssfx_terrain_build)
 			rt_ssfx_terrain_height.create(r2_RT_ssfx_terrain_h, 2048u, 2048u, D3DFMT_A8R8G8B8, 1, false, true);
 
-		// Anti-Aliasing RTs: SMAA scratch
-		rt_smaa_edgetex.create(r2_RT_smaa_edgetex, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
-		rt_smaa_blendtex.create(r2_RT_smaa_blendtex, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
+		// Anti-Aliasing RTs: SMAA scratch (lazily allocated only when phase_smaa runs)
+		registerLazyRT(rt_smaa_edgetex, r2_RT_smaa_edgetex, false);
+		registerLazyRT(rt_smaa_blendtex, r2_RT_smaa_blendtex, false);
 
 		// 3D UI Icon Atlas RTs
 		if (ps_r4_atlas)
@@ -503,6 +521,21 @@ CRenderTarget::~CRenderTarget()
 	if (rt_smap_cache._get())
 		RImplementation.smap_cache_invalidate();
 
+	// Detach any canonical textures still pointing at this target's cached neutral fallback handles
+	for (auto& e : RenderTargetRemaps)
+	{
+		if (!e.canonical)
+			continue;
+		ID3DBaseTexture* curSurf = e.canonical->surface_get();
+		const bool ownsNeutral = (curSurf != nullptr) &&
+			(curSurf == m_neutralBlackSurf || curSurf == m_neutralWhiteSurf);
+		_RELEASE(curSurf);
+		if (ownsNeutral)
+			e.canonical->surface_set(nullptr);
+	}
+	_RELEASE(m_neutralBlackSurf);
+	_RELEASE(m_neutralWhiteSurf);
+
 	xr_delete(m_fsrHudLessTex);
 	xr_delete(m_native_wind);
 	xr_delete(m_froxels);
@@ -612,6 +645,19 @@ void CRenderTarget::SetActive(bool force)
 		}
 	};
 
+	auto applyRemaps = [this]()
+	{
+		for (auto& e : RenderTargetRemaps)
+		{
+			if (!e.canonical)
+				continue;
+			ID3DBaseTexture* targetSurf = (e.rtPtr && (*e.rtPtr) && (*e.rtPtr)->pSurface)
+				? (*e.rtPtr)->pSurface
+				: GetNeutralSurface(e.neutralWhite);
+			e.canonical->surface_set(targetSurf);
+		}
+	};
+
 	if (!force && RImplementation.Target == this)
 	{
 		if (dwWidth != Width || dwHeight != Height)
@@ -639,11 +685,7 @@ void CRenderTarget::SetActive(bool force)
 			RCache.set_RT(nullptr, 3);
 			RCache.set_ZB(baseZB);
 		}
-		for (auto& kv : RenderTargetRemaps)
-		{
-			if (kv.first && kv.second && kv.second->pSurface)
-				kv.first->surface_set(kv.second->pSurface);
-		}
+		applyRemaps();
 		syncGenericOverrides();
 		RCache.MarkRTDirty();
 		return;
@@ -682,11 +724,7 @@ void CRenderTarget::SetActive(bool force)
 	}
 
 	RCache.clear_TextureOverrides();
-	for (auto& kv : RenderTargetRemaps)
-	{
-		if (kv.first && kv.second && kv.second->pSurface)
-			kv.first->surface_set(kv.second->pSurface);
-	}
+	applyRemaps();
 	syncGenericOverrides();
 	RCache.Invalidate(false);
 	RCache.MarkRTDirty();
@@ -859,6 +897,54 @@ void CRenderTarget::SnapshotPostprocess()
 {
 	m_pp_render = m_pp_staged;
 	color_map_manager.SetTextures(m_pp_render.cm_tex0, m_pp_render.cm_tex1);
+}
+
+ID3DBaseTexture* CRenderTarget::GetNeutralSurface(bool neutralWhite)
+{
+	ID3DBaseTexture*& slot = neutralWhite ? m_neutralWhiteSurf : m_neutralBlackSurf;
+	if (!slot)
+	{
+		auto& mgr = xrDX12::CDx12TextureManager::Instance();
+		auto tex = neutralWhite ? mgr.GetWhiteTexture() : mgr.GetBlackTexture();
+		if (tex)
+			slot = xrDX12::SDx12ResourceHandle::FromTexture(tex);
+	}
+	return slot;
+}
+
+bool CRenderTarget::EnsureLazyRT(ref_rt& rt, LPCSTR canonicalName, u32 w, u32 h, D3DFORMAT fmt, bool neutralWhite, bool useUAV, u32 mips)
+{
+	if (rt && rt->pSurface && rt->pSurface->renderTarget)
+		return true;
+
+	const u32 rw = std::max(w, 1u);
+	const u32 rh = std::max(h, 1u);
+	string256 actualName;
+	if (isMain)
+		xr_strcpy(actualName, canonicalName);
+	else
+		xr_sprintf(actualName, "%s_svp", canonicalName);
+
+	const bool wantMips = (mips > 1u);
+	rt.create(actualName, rw, rh, fmt, 1, useUAV, wantMips);
+	if (!rt || !rt->pSurface || !rt->pSurface->renderTarget)
+		return false;
+
+	const float c = neutralWhite ? 1.0f : 0.0f;
+	clear_rt_neutral(rt, c, c, c, c);
+
+	if (RImplementation.Target == this)
+	{
+		for (auto& e : RenderTargetRemaps)
+		{
+			if (e.rtPtr == &rt && e.canonical)
+			{
+				e.canonical->surface_set(rt->pSurface);
+				break;
+			}
+		}
+	}
+	return true;
 }
 
 bool CRenderTarget::EnsureDxrLightsRt()
@@ -1144,27 +1230,15 @@ void CRenderTarget::ensure_neutral_rts_cleared()
 	if (rt_smap_cache && rt_smap_cache->pZRT)
 		clear_dsv(rt_smap_cache->pZRT, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0);
 
-	// Mod/SSFX compatibility RTs initialized to neutral values (AO/SSS=1, Bloom/IL/SSR/Blur/Water=0)
+	// Mod/SSFX compatibility RTs initialized to neutral values (AO/SSS=1, Bloom/IL/SSR/Blur/Water=0).
+	// Unallocated lazy RTs already bind 1x1 neutral white/black fallbacks and are cleared on first EnsureLazyRT().
 	clear_rt_neutral(rt_ssao_temp, 1.0f, 1.0f, 1.0f, 1.0f);
 	clear_rt_neutral(rt_half_depth, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_dof, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_fakescope, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_sunshafts_0, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_sunshafts_1, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_pp_bloom, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_blur_h_2, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_blur_2, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_blur_h_4, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_blur_4, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_blur_h_8, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_blur_8, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx, 0.0f, 0.0f, 0.0f, 1.0f);
 	clear_rt_neutral(rt_ssfx_temp, 0.0f, 0.0f, 0.0f, 1.0f);
 	clear_rt_neutral(rt_ssfx_temp2, 0.0f, 0.0f, 0.0f, 1.0f);
 	clear_rt_neutral(rt_ssfx_temp3, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_ao, 1.0f, 1.0f, 1.0f, 1.0f);
-	clear_rt_neutral(rt_ssfx_il, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_ssr, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_water, 0.0f, 0.0f, 0.0f, 1.0f);
 	clear_rt_neutral(rt_ssfx_water_waves, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_water_waves_tmp, 0.0f, 0.0f, 0.0f, 0.0f);
@@ -1172,30 +1246,10 @@ void CRenderTarget::ensure_neutral_rts_cleared()
 	clear_rt_neutral(rt_ssfx_rain_ripples, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_rain_ripples_prev, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_terrain_height, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_volumetric, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_volumetric_tmp, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_accum, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_prevPos, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_pos_special, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_taa, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_prev_frame, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_sss, 1.0f, 1.0f, 1.0f, 1.0f);
-	clear_rt_neutral(rt_ssfx_sss_ext, 1.0f, 1.0f, 1.0f, 1.0f);
-	clear_rt_neutral(rt_ssfx_sss_ext2, 1.0f, 1.0f, 1.0f, 1.0f);
-	clear_rt_neutral(rt_ssfx_sss_tmp, 1.0f, 1.0f, 1.0f, 1.0f);
-	clear_rt_neutral(rt_ssfx_bloom1, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_ssfx_bloom_emissive, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_lens, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp2, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp4, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp8, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp16, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp32, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp64, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp32_2, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp16_2, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp8_2, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_ssfx_bloom_tmp4_2, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 void CRenderTarget::InvalidateNativeHistory()

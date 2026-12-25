@@ -1438,7 +1438,12 @@ namespace xrDX12
 
 		m_greyTex = std::make_shared<CDx12Texture>();
 		const uint32_t greyPixel = 0x80808080u;
-		return m_greyTex->CreateFromMemoryRGBA8(1, 1, &greyPixel, L"xrDX12_Grey1x1");
+		if (!m_greyTex->CreateFromMemoryRGBA8(1, 1, &greyPixel, L"xrDX12_Grey1x1"))
+			return false;
+
+		m_blackTex = std::make_shared<CDx12Texture>();
+		const uint32_t blackPixel = 0x00000000u;
+		return m_blackTex->CreateFromMemoryRGBA8(1, 1, &blackPixel, L"xrDX12_Black1x1");
 	}
 
 	std::shared_ptr<CDx12Texture> CDx12TextureManager::GetFallbackForKey(const std::string& key) const
@@ -1468,7 +1473,7 @@ namespace xrDX12
 			auto it = m_cache.find(key);
 			if (it != m_cache.end())
 			{
-				if (it->second && it->second != m_whiteTex && it->second != m_greyTex)
+				if (it->second && it->second != m_whiteTex && it->second != m_greyTex && it->second != m_blackTex)
 					it->second->Destroy(retireFence);
 				m_cache.erase(it);
 			}
@@ -1516,6 +1521,11 @@ namespace xrDX12
 		{
 			m_greyTex->Destroy(0);
 			m_greyTex.reset();
+		}
+		if (m_blackTex)
+		{
+			m_blackTex->Destroy(0);
+			m_blackTex.reset();
 		}
 	}
 

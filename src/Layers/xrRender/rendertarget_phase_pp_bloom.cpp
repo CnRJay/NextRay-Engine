@@ -5,6 +5,10 @@ extern Fvector4 ps_pp_bloom_weight;
 
 void CRenderTarget::phase_pp_bloom()
 {
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_pp_bloom, r2_RT_pp_bloom, Width, Height, D3DFMT_A8R8G8B8, false))
+		return;
+#endif
 	//Get common data
 	u32 Offset = 0;
 	float d_Z = EPS_S;

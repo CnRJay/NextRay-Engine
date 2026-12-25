@@ -67,6 +67,11 @@ void CTexture::desc_update()
 
 void CTexture::surface_set(ID3DBaseTexture* surf)
 {
+	if (surf == pSurface && (surf == nullptr || m_pSRView != nullptr))
+		return;
+	if (surf && pSurface && surf->texture && surf->texture == pSurface->texture && m_pSRView != nullptr)
+		return;
+
 	if (surf)
 		surf->AddRef();
 

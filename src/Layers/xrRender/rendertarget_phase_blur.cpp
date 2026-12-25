@@ -10,6 +10,15 @@ IC bool SortLights(light* i, light* j)
 
 void CRenderTarget::phase_blur()
 {
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_blur_h_2, r2_RT_blur_h_2, std::max(Width / 2u, 1u), std::max(Height / 2u, 1u), D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_blur_2,   r2_RT_blur_2,   std::max(Width / 2u, 1u), std::max(Height / 2u, 1u), D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_blur_h_4, r2_RT_blur_h_4, std::max(Width / 4u, 1u), std::max(Height / 4u, 1u), D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_blur_4,   r2_RT_blur_4,   std::max(Width / 4u, 1u), std::max(Height / 4u, 1u), D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_blur_h_8, r2_RT_blur_h_8, std::max(Width / 8u, 1u), std::max(Height / 8u, 1u), D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_blur_8,   r2_RT_blur_8,   std::max(Width / 8u, 1u), std::max(Height / 8u, 1u), D3DFMT_A8R8G8B8, false))
+		return;
+#endif
 	//Get common data
 	u32 Offset = 0;
 	float d_Z = EPS_S;
@@ -225,6 +234,10 @@ static inline void ssfx_copy_rt_dx11(const ref_rt& dst, const ref_rt& src)
 
 void CRenderTarget::phase_ssfx_ssr()
 {
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_ssfx_ssr, r2_RT_ssfx_ssr, Width, Height, D3DFMT_A8R8G8B8, false))
+		return;
+#endif
 	//Constants
 	u32 Offset = 0;
 	u32 C = color_rgba(0, 0, 0, 255);
@@ -387,6 +400,12 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 		SSFX_CLEAR_RT(rt_ssfx_volumetric, ColorRGBA);
 		return;
 	}
+
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_ssfx_volumetric,     r2_RT_ssfx_volumetric,     std::max(Width / 8u, 1u), std::max(Height / 8u, 1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_volumetric_tmp, r2_RT_ssfx_volumetric_tmp, std::max(Width / 8u, 1u), std::max(Height / 8u, 1u), D3DFMT_A16B16G16R16F, false))
+		return;
+#endif
 
 	//Constants
 	u32 Offset = 0;
@@ -898,6 +917,12 @@ void CRenderTarget::phase_ssfx_sss()
 void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 {
 	PIX_EVENT(SSFX_SSS_EXT);
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_ssfx_sss_ext,  r2_RT_ssfx_sss_ext,  Width, Height, D3DFMT_A8R8G8B8, true) ||
+		!EnsureLazyRT(rt_ssfx_sss_ext2, r2_RT_ssfx_sss_ext2, Width, Height, D3DFMT_A8R8G8B8, true) ||
+		!EnsureLazyRT(rt_ssfx_sss_tmp,  r2_RT_ssfx_sss_tmp,  Width, Height, D3DFMT_A8R8G8B8, true))
+		return;
+#endif
 	static shared_str strLights("lights_data");
 	static xrCriticalSection s_sss_light_slot_cs;
 	static light* LightSlot[8];
@@ -1224,6 +1249,11 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 void CRenderTarget::phase_ssfx_fog_scattering()
 {
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_blur_4, r2_RT_blur_4, std::max(Width / 4u, 1u), std::max(Height / 4u, 1u), D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_blur_2, r2_RT_blur_2, std::max(Width / 2u, 1u), std::max(Height / 2u, 1u), D3DFMT_A8R8G8B8, false))
+		return;
+#endif
 	u32 Offset = 0;
 	Fvector2 p0, p1;
 

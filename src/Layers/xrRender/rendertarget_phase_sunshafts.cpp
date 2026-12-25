@@ -5,6 +5,12 @@ void CRenderTarget::phase_sunshafts()
 	CEnvDescriptor& env = *g_pGamePersistent->Environment().CurrentEnv;
 	if (env.m_fSunShaftsIntensity <= 0.001) return;
 
+#if defined(USE_DX12)
+	if (!EnsureLazyRT(rt_sunshafts_0, r2_RT_sunshafts0, Width, Height, D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_sunshafts_1, r2_RT_sunshafts1, Width, Height, D3DFMT_A8R8G8B8, false))
+		return;
+#endif
+
 	u32 Offset;
 	Fvector2 p0, p1;
 

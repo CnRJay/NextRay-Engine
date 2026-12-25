@@ -153,12 +153,36 @@ namespace xrDX12
 		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &opt5, sizeof(opt5))))
 			m_caps.supportsRaytracing11 = (opt5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
 
-		Msg("* [DX12] Caps: SM6.6=%d EnhancedBarriers=%d MeshShaders=%d SamplerFeedback=%d DXR1.1=%d Tearing=%d",
+		// Resource Heap Tier (Options)
+		D3D12_FEATURE_DATA_D3D12_OPTIONS opt0{};
+		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt0, sizeof(opt0))))
+			m_caps.supportsHeapTier2 = (opt0.ResourceHeapTier >= D3D12_RESOURCE_HEAP_TIER_2);
+
+		// Wave Ops (Options1)
+		D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
+		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &opt1, sizeof(opt1))))
+		{
+			m_caps.supportsWaveOps = (opt1.WaveOps != FALSE);
+			m_caps.waveLaneCountMin = opt1.WaveLaneCountMin;
+			m_caps.waveLaneCountMax = opt1.WaveLaneCountMax;
+		}
+
+		// Native 16-bit Shader Ops (Options4)
+		D3D12_FEATURE_DATA_D3D12_OPTIONS4 opt4{};
+		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &opt4, sizeof(opt4))))
+			m_caps.supportsNative16BitOps = (opt4.Native16BitShaderOpsSupported != FALSE);
+
+		Msg("* [DX12] Caps: SM6.6=%d EnhancedBarriers=%d MeshShaders=%d SamplerFeedback=%d DXR1.1=%d HeapTier2=%d FP16=%d WaveOps=%d(%u..%u) Tearing=%d",
 			int(m_caps.supportsShaderModel66),
 			int(m_caps.supportsEnhancedBarrier),
 			int(m_caps.supportsMeshShaders),
 			int(m_caps.supportsSamplerFeedback),
 			int(m_caps.supportsRaytracing11),
+			int(m_caps.supportsHeapTier2),
+			int(m_caps.supportsNative16BitOps),
+			int(m_caps.supportsWaveOps),
+			m_caps.waveLaneCountMin,
+			m_caps.waveLaneCountMax,
 			int(m_caps.supportsTearing));
 	}
 

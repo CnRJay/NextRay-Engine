@@ -143,6 +143,7 @@ namespace xrDX12
 		std::shared_ptr<CDx12Texture> Find(const char* name);
 		std::shared_ptr<CDx12Texture> GetWhiteTexture() const { return m_whiteTex; }
 		std::shared_ptr<CDx12Texture> GetGreyTexture() const { return m_greyTex; }
+		std::shared_ptr<CDx12Texture> GetBlackTexture() const { return m_blackTex; }
 		void UnloadLevelTextures();
 		void ReleaseIdleSkies(); // once per rendered frame
 
@@ -159,5 +160,6 @@ namespace xrDX12
 		std::vector<std::weak_ptr<CDx12Texture>>                    m_skies;
 		std::shared_ptr<CDx12Texture>                               m_whiteTex;
 		std::shared_ptr<CDx12Texture>                               m_greyTex;
+		std::shared_ptr<CDx12Texture>                               m_blackTex;
 	};
 }

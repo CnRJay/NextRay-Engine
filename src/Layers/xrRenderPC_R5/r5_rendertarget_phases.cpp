@@ -1300,7 +1300,8 @@ void CRenderTarget::accum_volumetric(light* L)
 
 	PIX_EVENT(accum_volumetric);
 
-	if (!RImplementation.o.ssfx_volumetric || !rt_ssfx_volumetric)
+	if (!RImplementation.o.ssfx_volumetric ||
+		!EnsureLazyRT(rt_ssfx_volumetric, r2_RT_ssfx_volumetric, std::max(Width / 8u, 1u), std::max(Height / 8u, 1u), D3DFMT_A16B16G16R16F, false))
 	{
 		phase_vol_accumulator();
 	}
@@ -2497,7 +2498,7 @@ void CRenderTarget::phase_combine()
 	const bool atmos_needs_blur = (bDistort && RImplementation.o.ssfx_bloom) || (s_atmosClarityEnabled != 0);
 
 	const bool need_phase_blur = (run_legacy_dof || run_legacy_fog_scat || run_legacy_pp_bloom || nvg_or_hv || scope_needs_blur || atmos_needs_blur || ps_r2_mask_control.x > 0.0f);
-	if (need_phase_blur && s_blur && rt_blur_2 && rt_blur_4 && rt_blur_8)
+	if (need_phase_blur && s_blur)
 	{
 		PIX_EVENT(phase_blur);
 		phase_blur();
@@ -2509,6 +2510,11 @@ void CRenderTarget::phase_combine()
 	{
 		if (rt_ssfx_bloom1)
 			clear_rt_neutral(rt_ssfx_bloom1, 0.0f, 0.0f, 0.0f, 0.0f);
+		if (rt_pp_bloom && !m_pp_bloom_cleared)
+		{
+			clear_rt_neutral(rt_pp_bloom, 0.0f, 0.0f, 0.0f, 0.0f);
+			m_pp_bloom_cleared = true;
+		}
 		if (!_menu_pp && !nvg_or_hv && !hdr10_bloom_active && (!svp_pass || ps_r__svp_bloom))
 			m_native_gfx->DispatchAndExportBloom(gen0Rt, rtPtr(rt_ssfx_bloom_emissive), mvRt, Width, Height, svp_pass);
 	}
@@ -2516,9 +2522,19 @@ void CRenderTarget::phase_combine()
 	{
 		if (rt_ssfx_bloom1)
 			clear_rt_neutral(rt_ssfx_bloom1, 0.0f, 0.0f, 0.0f, 0.0f);
+		if (rt_pp_bloom && !m_pp_bloom_cleared)
+		{
+			clear_rt_neutral(rt_pp_bloom, 0.0f, 0.0f, 0.0f, 0.0f);
+			m_pp_bloom_cleared = true;
+		}
 	}
 	else if (RImplementation.o.ssfx_bloom && s_ssfx_bloom)
 	{
+		if (rt_pp_bloom && !m_pp_bloom_cleared)
+		{
+			clear_rt_neutral(rt_pp_bloom, 0.0f, 0.0f, 0.0f, 0.0f);
+			m_pp_bloom_cleared = true;
+		}
 		if (!svp_pass || ps_r__svp_bloom)
 			phase_ssfx_bloom();
 		else if (rt_ssfx_bloom1)
@@ -2526,6 +2542,7 @@ void CRenderTarget::phase_combine()
 	}
 	else if (run_legacy_pp_bloom && s_pp_bloom)
 	{
+		m_pp_bloom_cleared = false;
 		phase_pp_bloom();
 	}
 	if (isMain)
@@ -2567,7 +2584,8 @@ void CRenderTarget::phase_combine()
 		phase_ssfx_motion_blur();
 	}
 
-	if (ssfx_PrevPos_Required && rt_ssfx_prevPos && rt_Position)
+	if (ssfx_PrevPos_Required && rt_Position &&
+		EnsureLazyRT(rt_ssfx_prevPos, r2_RT_ssfx_prevPos, Width, Height, D3DFMT_A16B16G16R16F, false))
 		copy_rt(rt_ssfx_prevPos, rt_Position);
 
 	// 4d. Switch to native display resolution after upscaling so post-DLSS 3DSS scopes, eye overlays, 3D PDA, combine_2 & phase_pp run at 100% display res
@@ -3135,9 +3153,12 @@ void CRenderTarget::phase_combine()
 void CRenderTarget::phase_smaa()
 {
 	PIX_EVENT(SMAA);
-	if (!isMain || !s_smaa || !rt_smaa_edgetex || !rt_smaa_blendtex || !rt_Generic_0 || !rt_Generic)
+	if (!isMain || !s_smaa || !rt_Generic_0 || !rt_Generic)
 		return;
 	if (!s_smaa->E[0] || !s_smaa->E[1] || !s_smaa->E[2])
+		return;
+	if (!EnsureLazyRT(rt_smaa_edgetex,  r2_RT_smaa_edgetex,  Width, Height, D3DFMT_A8R8G8B8, false) ||
+		!EnsureLazyRT(rt_smaa_blendtex, r2_RT_smaa_blendtex, Width, Height, D3DFMT_A8R8G8B8, false))
 		return;
 
 	u32 Offset = 0;
@@ -3340,6 +3361,8 @@ void CRenderTarget::phase_ssfx_ao()
 	PIX_EVENT(phase_ssfx_ao);
 	if (!s_ssfx_ao || !s_ssfx_ao->E[0] || !s_ssfx_ao->E[1] || !s_ssfx_ao->E[2])
 		return;
+	if (!EnsureLazyRT(rt_ssfx_ao, r2_RT_ssfx_ao, Width, Height, D3DFMT_A8R8G8B8, true))
+		return;
 	u32 Offset = 0;
 	const u32 C = color_rgba(0, 0, 0, 255);
 	const float d_Z = EPS_S, d_W = 1.0f;
@@ -3396,6 +3419,8 @@ void CRenderTarget::phase_ssfx_il()
 {
 	PIX_EVENT(phase_ssfx_il);
 	if (!s_ssfx_ao || !s_ssfx_ao->E[3] || !s_ssfx_ao->E[4] || !s_ssfx_ao->E[5])
+		return;
+	if (!EnsureLazyRT(rt_ssfx_il, r2_RT_ssfx_il, Width, Height, D3DFMT_A8R8G8B8, false))
 		return;
 	u32 Offset = 0;
 	const u32 C = color_rgba(0, 0, 0, 255);
@@ -3532,7 +3557,19 @@ void CRenderTarget::phase_ssao()
 void CRenderTarget::phase_ssfx_bloom()
 {
 	PIX_EVENT(phase_ssfx_bloom);
-	if (!s_ssfx_bloom || !s_ssfx_bloom_downsample || !s_ssfx_bloom_upsample || !rt_ssfx_bloom1)
+	if (!s_ssfx_bloom || !s_ssfx_bloom_downsample || !s_ssfx_bloom_upsample)
+		return;
+	if (!EnsureLazyRT(rt_ssfx_bloom1,        r2_RT_ssfx_bloom1,        std::max(Width / 2u,  1u), std::max(Height / 2u,  1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp2,    r2_RT_ssfx_bloom_tmp2,    std::max(Width / 2u,  1u), std::max(Height / 2u,  1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp4,    r2_RT_ssfx_bloom_tmp4,    std::max(Width / 4u,  1u), std::max(Height / 4u,  1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp8,    r2_RT_ssfx_bloom_tmp8,    std::max(Width / 8u,  1u), std::max(Height / 8u,  1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp16,   r2_RT_ssfx_bloom_tmp16,   std::max(Width / 16u, 1u), std::max(Height / 16u, 1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp32,   r2_RT_ssfx_bloom_tmp32,   std::max(Width / 32u, 1u), std::max(Height / 32u, 1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp64,   r2_RT_ssfx_bloom_tmp64,   std::max(Width / 64u, 1u), std::max(Height / 64u, 1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp32_2, r2_RT_ssfx_bloom_tmp32_2, std::max(Width / 32u, 1u), std::max(Height / 32u, 1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp16_2, r2_RT_ssfx_bloom_tmp16_2, std::max(Width / 16u, 1u), std::max(Height / 16u, 1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp8_2,  r2_RT_ssfx_bloom_tmp8_2,  std::max(Width / 8u,  1u), std::max(Height / 8u,  1u), D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_bloom_tmp4_2,  r2_RT_ssfx_bloom_tmp4_2,  std::max(Width / 4u,  1u), std::max(Height / 4u,  1u), D3DFMT_A16B16G16R16F, false))
 		return;
 	u32 Offset = 0;
 	const u32 C = color_rgba(0, 0, 0, 0);
@@ -3560,7 +3597,9 @@ void CRenderTarget::phase_ssfx_bloom()
 	emitQuad();
 
 	// Lens flare (when gasmask active)
-	if (ps_r2_mask_control.x > 0.0f && s_ssfx_bloom_lens && rt_ssfx_bloom_tmp4 && rt_ssfx_bloom_tmp4_2 && rt_ssfx_bloom_lens)
+	if (ps_r2_mask_control.x > 0.0f && s_ssfx_bloom_lens &&
+		EnsureLazyRT(rt_ssfx_bloom_lens, r2_RT_ssfx_bloom_lens, std::max(Width / 4u, 1u), std::max(Height / 4u, 1u), D3DFMT_A8R8G8B8, false) &&
+		rt_ssfx_bloom_tmp4 && rt_ssfx_bloom_tmp4_2)
 	{
 		u_setrt(rt_ssfx_bloom_tmp4, nullptr, nullptr, nullptr);
 		set_viewport_size(HW.pContext, float(rt_ssfx_bloom_tmp4->dwWidth), float(rt_ssfx_bloom_tmp4->dwHeight));
@@ -3711,7 +3750,13 @@ void CRenderTarget::phase_ssfx_taa()
 	if (!RImplementation.o.ssfx_taa || ps_ssfx_taa.x <= 0.0f || !s_ssfx_taa || !s_ssfx_taa->E[0] || !s_ssfx_taa->E[1] || !s_ssfx_taa->E[2])
 		return;
 
-	if (m_taa_seed_history)
+	const bool prevFrameJustCreated = (!rt_ssfx_prev_frame || !rt_ssfx_prev_frame->pSurface);
+	const D3DFORMAT ldrFmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	if (!EnsureLazyRT(rt_ssfx_taa,        r2_RT_ssfx_taa,        Width, Height, D3DFMT_A16B16G16R16F, false) ||
+		!EnsureLazyRT(rt_ssfx_prev_frame, r2_RT_ssfx_prev_frame, Width, Height, ldrFmt,               false))
+		return;
+
+	if (m_taa_seed_history || prevFrameJustCreated)
 	{
 		m_taa_seed_history = false;
 		copy_rt(rt_ssfx_prev_frame, rt_Generic_0);
