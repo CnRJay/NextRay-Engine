@@ -59,21 +59,50 @@ bool CNativeLighting::EnsureClusterResources()
 		m_clusterIndicesBuf.CreateStructured("r5_cl_idx", CLUSTER_COUNT * MAX_LIGHTS_PER_CLUSTER, sizeof(u32), true);
 }
 
+u32 CNativeLighting::PrepareAsyncLightClusters(
+	ID3D12GraphicsCommandList* directCmd, const SNativeClusterLightGPU* lights, u32 lightCount)
+{
+	m_clustersBuiltThisFrame = false;
+	m_clusterLightCount = 0;
+
+	if (!directCmd || !ps_r4_native_graphics || !ps_r4_clustered_lights || !lights || lightCount == 0)
+		return 0u;
+	if (!EnsureShaders() || !m_csLightCull || !EnsureClusterResources())
+		return 0u;
+
+	const u32 count = std::min(lightCount, MAX_CLUSTER_LIGHTS);
+	auto& dev = xrDX12::CDx12Device::Instance();
+	if (!m_clusterLightsBuf.UploadData(directCmd, dev.GetFrameIndex(), lights, sizeof(SNativeClusterLightGPU) * count))
+		return 0u;
+
+	// Transition all cluster buffers to COMMON on Direct before cross-queue handoff to AsyncCompute
+	m_clusterLightsBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_clusterGridBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_clusterIndicesBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	return count;
+}
+
 void CNativeLighting::BuildLightClusters(
-	const SR5ViewContext& vc, const SNativeClusterLightGPU* lights, u32 lightCount, u32 width, u32 height)
+	const SR5ViewContext& vc, const SNativeClusterLightGPU* lights, u32 lightCount, u32 width, u32 height,
+	ID3D12GraphicsCommandList* overrideCmd)
 {
 	PIX_EVENT(NATIVE_CLUSTER_LIGHT_CULL);
 	m_clustersBuiltThisFrame = false;
 	m_clusterLightCount = 0;
 
-	if (!ps_r4_native_graphics || !ps_r4_clustered_lights || !lights || lightCount == 0)
+	const bool isAsync = (overrideCmd != nullptr);
+	if (!ps_r4_native_graphics || !ps_r4_clustered_lights || lightCount == 0 || (!isAsync && !lights))
 		return;
 	if (!EnsureShaders() || !m_csLightCull || !EnsureClusterResources())
 		return;
 
 	const u32 count = std::min(lightCount, MAX_CLUSTER_LIGHTS);
-	auto& dev = xrDX12::CDx12Device::Instance();
-	m_clusterLightsBuf.UploadData(dev.GetCommandList(), dev.GetFrameIndex(), lights, sizeof(SNativeClusterLightGPU) * count);
+	if (!isAsync)
+	{
+		auto& dev = xrDX12::CDx12Device::Instance();
+		if (!m_clusterLightsBuf.UploadData(dev.GetCommandList(), dev.GetFrameIndex(), lights, sizeof(SNativeClusterLightGPU) * count))
+			return;
+	}
 
 	const float zNear = std::max(vc.zNear, 0.2f);
 	const float zFar = 200.0f;
@@ -94,7 +123,15 @@ void CNativeLighting::BuildLightClusters(
 	const SSrvBind srvs[1] = { SSrvBind::FromBuffer(m_clusterLightsBuf) };
 	const SUavBind uavs[2] = { SUavBind::FromBuffer(m_clusterGridBuf), SUavBind::FromBuffer(m_clusterIndicesBuf) };
 	DispatchCS(m_csLightCull.get(), cbSlice, {}, srvs, 1, uavs, 2, nullptr, 0,
-		CLUSTER_GRID_X / 4u, (CLUSTER_GRID_Y + 3u) / 4u, CLUSTER_GRID_Z / 4u);
+		CLUSTER_GRID_X / 4u, (CLUSTER_GRID_Y + 3u) / 4u, CLUSTER_GRID_Z / 4u, overrideCmd);
+
+	if (isAsync)
+	{
+		// Leave cluster buffers in COMMON on AsyncCompute before handing back to Direct consumers
+		m_clusterLightsBuf.TransitionTo(overrideCmd, D3D12_RESOURCE_STATE_COMMON);
+		m_clusterGridBuf.TransitionTo(overrideCmd, D3D12_RESOURCE_STATE_COMMON);
+		m_clusterIndicesBuf.TransitionTo(overrideCmd, D3D12_RESOURCE_STATE_COMMON);
+	}
 
 	m_clusterLightCount = count;
 	m_clustersBuiltThisFrame = true;

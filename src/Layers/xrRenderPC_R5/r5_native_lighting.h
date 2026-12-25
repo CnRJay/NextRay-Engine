@@ -31,11 +31,19 @@ public:
 	void Destroy();
 	void BeginFrame();
 
+	// Uploads cluster light buffer & transitions cluster buffers to COMMON on directCmd
+	// BEFORE BeginAsyncComputeFromDirect(). Returns clamped light count (>0 if ready, 0 if skipped).
+	u32 PrepareAsyncLightClusters(
+		ID3D12GraphicsCommandList* directCmd,
+		const SNativeClusterLightGPU* lights,
+		u32 lightCount);
+
 	void BuildLightClusters(
 		const SR5ViewContext& vc,
 		const SNativeClusterLightGPU* lights,
 		u32 lightCount,
-		u32 width, u32 height);
+		u32 width, u32 height,
+		ID3D12GraphicsCommandList* overrideCmd = nullptr);
 
 	void ApplyForwardParticleLighting(
 		const SR5ViewContext& vc,

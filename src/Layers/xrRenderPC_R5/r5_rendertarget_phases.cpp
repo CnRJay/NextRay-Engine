@@ -1829,9 +1829,34 @@ void CRenderTarget::phase_combine()
 	auto* mvRt    = rtPtr(rt_ssfx_motion_vectors);
 	auto* lum0Rt  = rtPtr(rt_LUM_pool[0]);
 
+	auto syncAsyncFence = [](uint64_t& fence)
+	{
+		if (fence != 0)
+		{
+			auto& dev = xrDX12::CDx12Device::Instance();
+			if (!dev.HasDirectWaitedFor(fence))
+			{
+				dev.SyncDirectAfterAsyncFence(fence);
+				RCache.MarkRTDirty();
+			}
+			fence = 0;
+		}
+	};
+
 	// 0. Native XeGTAO + Global Illumination (strict mutual exclusion with SSS AO / IL)
 	if (!_menu_pp)
 	{
+		if (!svp_pass && m_asyncSharcFence != 0)
+		{
+			for (const ShaderBus::lane* l : ShaderBus::readbacks())
+			{
+				if (l && l->readback && l->readback->source == ShaderBus::readback_light)
+				{
+					syncAsyncFence(m_asyncSharcFence);
+					break;
+				}
+			}
+		}
 		bus_readback_capture(ShaderBus::readback_light, rt_Accumulator ? rt_Accumulator->pSurface : nullptr);
 		phase_bus(ShaderBus::stage_lighting);
 	}
@@ -1839,12 +1864,8 @@ void CRenderTarget::phase_combine()
 		CDxrManagerDX12::Instance().HasAoThisFrame() && hasHiZ && posRt != nullptr);
 	const bool use_native_gtao = (!use_dxr_ao && ps_r4_native_graphics && ps_r4_native_gtao && hasHiZ && posRt != nullptr);
 	bool native_gtao_consumed_in_combine1 = false;
-	// AO may still be running on the async queue; wait only on m_asyncAoGiFence so Froxels stay overlapped with combine/SSR/water
-	if (auto& dev = xrDX12::CDx12Device::Instance(); m_asyncAoGiFence != 0 && !dev.HasDirectWaitedFor(m_asyncAoGiFence))
-	{
-		dev.SyncDirectAfterAsyncFence(m_asyncAoGiFence);
-		RCache.MarkRTDirty();
-	}
+	// AO may still be running on the async queue; wait only on m_asyncAoGiFence so later async passes stay overlapped
+	syncAsyncFence(m_asyncAoGiFence);
 	bool ssfx_PrevPos_Required = false;
 	bool dxr_gi_replaced_ambient = false;
 	if (!_menu_pp && (Device.true_pip_on || !svp_pass))
@@ -1920,6 +1941,7 @@ void CRenderTarget::phase_combine()
 		const bool use_ssr_world_vol = (!svp_pass && !use_dxr_refl_now && ps_r4_native_ssr && ps_r__ssfx_ssr_enable && ps_r4_native_ssr_quality >= 2);
 		if (m_native_world_gi && !svp_pass && hasHiZ && use_ssr_world_vol)
 		{
+			syncAsyncFence(m_asyncClusterFence);
 			const bool hasLights = m_native_lighting && m_native_lighting->HasClustersThisFrame();
 			m_native_world_gi->Dispatch(
 				m_native_gfx->GetViewContext(),
@@ -1938,6 +1960,7 @@ void CRenderTarget::phase_combine()
 			}
 			if (use_dxr_gi)
 			{
+				syncAsyncFence(m_asyncSharcFence);
 				SyncLiveEnvmapsForDxr();
 				if (CDxrManagerDX12::Instance().DispatchRayTracedGI(
 					m_native_gfx->GetHiZTex(), posRt, colRt, accRt, mvRt, m_native_gfx->GetSTBNTex(),
@@ -2164,6 +2187,7 @@ void CRenderTarget::phase_combine()
 		bool dxrReflHandled = false;
 		if (use_dxr_refl)
 		{
+			syncAsyncFence(m_asyncSharcFence);
 			if (CDxrManagerDX12::Instance().DispatchRayTracedReflections(
 				m_native_gfx->GetHiZTex(), m_native_gfx->GetHiZMipCount(),
 				posRt, colRt, genTmp, mvRt, m_native_gfx->GetSTBNTex(),
@@ -2215,6 +2239,11 @@ void CRenderTarget::phase_combine()
 		if (!svp_pass && !_menu_pp && RImplementation.o.ssfx_rain_ripples && need_ssfx_ripples)
 			phase_ssfx_rain_ripples();
 	}
+
+	// Safety: if SHARC ran async this frame but neither DXR GI nor DXR Reflections consumed it
+	// (e.g. menu overlay or missing tonemap), wait before Water/Rain/Forward write rt_ssfx_motion_vectors.
+	if (!svp_pass && m_asyncSharcFence != 0)
+		syncAsyncFence(m_asyncSharcFence);
 
 	// 2f. Water rendering (SSS 24 Water SSR + Blur + Waves + Draw)
 	// Note: rt_Generic_temp intentionally stays on the pre-SSR snapshot during water so
@@ -2321,6 +2350,7 @@ void CRenderTarget::phase_combine()
 	// 3b. Forward+ Clustered Dynamic Lighting on World Smoke, Gunsmoke, Storm Rain & Campfire Plumes
 	if (want_fwd_particle_lights && RCache.stat.calls != fwd_calls0)
 	{
+		syncAsyncFence(m_asyncClusterFence);
 		copy_rt(rt_Generic, rt_Generic_0);
 		m_native_lighting->ApplyForwardParticleLighting(
 			m_native_gfx->GetViewContext(), gen0Rt, posRt, genTmp, genRt, Width, Height);
@@ -2339,9 +2369,12 @@ void CRenderTarget::phase_combine()
 		((!svp_pass && m_froxels) || (svp_pass && RImplementation.TargetMain && RImplementation.TargetMain->m_froxels)));
 	if (!_menu_pp && !(svp_pass && ps_r__svp_skip_volumetric) && native_froxels_active && gen0Rt && posRt && lum0Rt)
 	{
-		// Synchronize Direct queue with any in-flight Async Compute Froxel passes before sampling m_integratedTex
-		xrDX12::CDx12Device::Instance().SyncDirectAfterAsyncCompute();
-		RCache.MarkRTDirty();
+		// Synchronize Direct queue ONLY with the Froxel async fence before sampling m_integratedTex
+		// (SVP reprojects TargetMain's Froxel volume, so it waits on TargetMain->m_asyncFroxelFence)
+		if (!svp_pass)
+			syncAsyncFence(m_asyncFroxelFence);
+		else if (RImplementation.TargetMain)
+			syncAsyncFence(RImplementation.TargetMain->m_asyncFroxelFence);
 		if (!svp_pass && m_froxels)
 		{
 			m_froxels->ApplyToScene(gen0Rt, posRt, lum0Rt, Width, Height);

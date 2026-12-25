@@ -183,6 +183,17 @@ public:
 		const Fvector& ambColorLin,
 		float skyRot);
 
+	// Prepares SHARC buffers and read-only inputs on directCmd BEFORE BeginAsyncComputeFromDirect().
+	// Returns true when SHARC is ready to dispatch on the AsyncCompute queue.
+	bool PrepareAsyncSharcUpdate(
+		ID3D12GraphicsCommandList* directCmd,
+		xrDX12::CDx12RenderTarget* posRt,
+		xrDX12::CDx12RenderTarget* colRt,
+		xrDX12::CDx12RenderTarget* accumRt,
+		xrDX12::CDx12RenderTarget* mvRt,
+		xrDX12::CDx12NativeTexture3D* stbnTex,
+		const SR5ViewContext& vc);
+
 	// Updates SHARC world-space radiance hash cache from live G-Buffer + 1/16th screen bounce rays
 	bool DispatchSharcUpdate(
 		xrDX12::CDx12RenderTarget* posRt,
@@ -192,7 +203,8 @@ public:
 		xrDX12::CDx12NativeTexture3D* stbnTex,
 		const SR5ViewContext& vc,
 		u32 width,
-		u32 height);
+		u32 height,
+		ID3D12GraphicsCommandList* overrideCmd = nullptr);
 
 	// Traces area-light soft RayQuery shadows for shadowed dynamic point/spot lights and adds into rt_Accumulator
 	// Adds lightRt (the unshadowed light) to accumRt with ray traced shadows on it

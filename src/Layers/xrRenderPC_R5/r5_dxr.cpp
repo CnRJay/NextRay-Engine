@@ -1727,6 +1727,54 @@ CDxrManagerDX12::SDxrSceneCB CDxrManagerDX12::BuildSceneCB(
 	return sc;
 }
 
+bool CDxrManagerDX12::PrepareAsyncSharcUpdate(
+	ID3D12GraphicsCommandList* directCmd,
+	xrDX12::CDx12RenderTarget* posRt,
+	xrDX12::CDx12RenderTarget* colRt,
+	xrDX12::CDx12RenderTarget* accumRt,
+	xrDX12::CDx12RenderTarget* mvRt,
+	xrDX12::CDx12NativeTexture3D* stbnTex,
+	const SR5ViewContext& vc)
+{
+	if (!directCmd || !ps_r4_native_graphics || !ps_r5_dxr || (!ps_r5_dxr_reflections && !ps_r5_dxr_gi) || vc.isSVP)
+		return false;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	// Concurrent read of G-Buffer RTs and bindless hit-surface albedo textures across Direct (combine_1)
+	// and AsyncCompute (SHARC) requires Enhanced Barriers (LAYOUT_SHADER_RESOURCE is simultaneously valid
+	// on both queues without narrowing, whereas legacy PIXEL_SHADER_RESOURCE is illegal on Compute queues).
+	if (!dev.IsEnhancedBarriersActive())
+		return false;
+	if (!IsReady() || !EnsureSharcResources() || !posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
+		!accumRt || !accumRt->IsValid() || !mvRt || !mvRt->IsValid() || !stbnTex || !stbnTex->IsValid())
+	{
+		return false;
+	}
+	if (!m_psoSharcUpdate || !m_psoSharcResolve || !m_psoSharcClear)
+		return false;
+
+	// Pre-transition shared read-only inputs to ShaderResourceAll (LAYOUT_SHADER_RESOURCE) on Direct
+	// so Direct combine_1 (PS) and AsyncCompute SHARC (CS) can read concurrently with zero narrowing barriers.
+	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, directCmd, m_liveEnv0Bind);
+	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, directCmd, m_liveEnv1Bind);
+	posRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	colRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	accumRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	mvRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	stbnTex->TransitionTo(directCmd, kSrvAll);
+
+	if (m_dxrVertsBuf.IsValid())     m_dxrVertsBuf.TransitionTo(directCmd, kSrvAll);
+	if (m_dxrIndicesBuf.IsValid())   m_dxrIndicesBuf.TransitionTo(directCmd, kSrvAll);
+	if (m_dxrMaterialsBuf.IsValid()) m_dxrMaterialsBuf.TransitionTo(directCmd, kSrvAll);
+	if (m_worldLightsBuf.IsValid())  m_worldLightsBuf.TransitionTo(directCmd, kSrvAll);
+
+	// Transition SHARC read/write buffers to COMMON on Direct before cross-queue handoff to AsyncCompute
+	m_sharcHashBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_sharcAccumBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_sharcResolvedBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	return true;
+}
+
 bool CDxrManagerDX12::DispatchSharcUpdate(
 	xrDX12::CDx12RenderTarget* posRt,
 	xrDX12::CDx12RenderTarget* colRt,
@@ -1735,19 +1783,23 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	xrDX12::CDx12NativeTexture3D* stbnTex,
 	const SR5ViewContext& vc,
 	u32 width,
-	u32 height)
+	u32 height,
+	ID3D12GraphicsCommandList* overrideCmd)
 {
 	m_sharcUpdatedThisFrame = false;
 	if (!ps_r4_native_graphics || !ps_r5_dxr || (!ps_r5_dxr_reflections && !ps_r5_dxr_gi) || vc.isSVP)
 		return false;
-	if (!IsReady() || !EnsureSharcResources() || !posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
+
+	const bool isAsync = (overrideCmd != nullptr);
+	if (!IsReady() || !(isAsync ? m_sharcReady : EnsureSharcResources()) ||
+		!posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
 		!accumRt || !accumRt->IsValid() || !mvRt || !mvRt->IsValid() || !stbnTex || !stbnTex->IsValid())
 	{
 		return false;
 	}
 
 	auto& dev = xrDX12::CDx12Device::Instance();
-	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	ID3D12GraphicsCommandList* cmd = isAsync ? overrideCmd : dev.GetCommandList();
 	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
 	if (!cmd || !dev.IsFrameActive() || !bindlessRS || !m_psoSharcUpdate || !m_psoSharcResolve || !m_psoSharcClear)
 		return false;
@@ -1755,7 +1807,11 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	PROF_EVENT("CDxrManagerDX12::DispatchSharcUpdate", PROF_CAT(Rendering));
 	CheckCameraCut(vc.vCameraPos);
 
-	dev.WriteGpuTimestamp(TS_DxrCache);
+	const bool onAsyncQueue = isAsync && (cmd == dev.GetComputeCmdList());
+	const D3D12_RESOURCE_STATES sharcReadState = isAsync ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : kSrvAll;
+
+	if (!isAsync)
+		dev.WriteGpuTimestamp(TS_DxrCache);
 
 	const u32 tileW = (width + 3u) / 4u;
 	const u32 tileH = (height + 3u) / 4u;
@@ -1798,12 +1854,13 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 		cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
 		cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
 		cmd->Dispatch((kSharcCapacity + 63u) / 64u, 1u, 1u);
+		if (onAsyncQueue)
+			dev.NoteAsyncComputeDispatch();
 
-		D3D12_RESOURCE_BARRIER uavB[3]{};
-		uavB[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavB[0].UAV.pResource = m_sharcHashBuf.GetResource();
-		uavB[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavB[1].UAV.pResource = m_sharcAccumBuf.GetResource();
-		uavB[2].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavB[2].UAV.pResource = m_sharcResolvedBuf.GetResource();
-		cmd->ResourceBarrier(3, uavB);
+		dev.QueueUavBarrier(cmd, m_sharcHashBuf.GetResource());
+		dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
+		dev.QueueUavBarrier(cmd, m_sharcResolvedBuf.GetResource());
+		dev.FlushBarriers(cmd);
 		m_sharcNeedsClear = false;
 	}
 
@@ -1812,16 +1869,19 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	sceneCb.vSceneFlags[1] = 0u; // Prevent UAV+SRV aliasing on sharcHashBuf during CSUpdate!
 	const auto sceneSlice = xrDX12::NativePass::UploadCB(&sceneCb, sizeof(sceneCb));
 
-	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
-	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
-	posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	colRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	accumRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	stbnTex->TransitionTo(cmd, kSrvAll);
+	if (!isAsync)
+	{
+		if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
+		if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
+		posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		colRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		accumRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		stbnTex->TransitionTo(cmd, kSrvAll);
+	}
 	m_sharcHashBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_sharcAccumBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+	m_sharcResolvedBuf.TransitionTo(cmd, sharcReadState);
 	dev.FlushBarriers(cmd);
 
 	cmd->SetComputeRootSignature(bindlessRS);
@@ -1830,30 +1890,44 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
 	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
 	cmd->Dispatch((tileW + 7u) / 8u, (tileH + 7u) / 8u, 1u);
+	if (onAsyncQueue)
+		dev.NoteAsyncComputeDispatch();
 
 	// Pass 2: Resolve SHARC temporal EMA & evict stale cells
 	m_sharcResolvedBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	dev.QueueUavBarrier(cmd, m_sharcHashBuf.GetResource());
+	dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
 	dev.FlushBarriers(cmd);
-	D3D12_RESOURCE_BARRIER uavSync[2]{};
-	uavSync[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavSync[0].UAV.pResource = m_sharcHashBuf.GetResource();
-	uavSync[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavSync[1].UAV.pResource = m_sharcAccumBuf.GetResource();
-	cmd->ResourceBarrier(2, uavSync);
 
 	cmd->SetPipelineState(m_psoSharcResolve);
 	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
 	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
 	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
 	cmd->Dispatch((kSharcCapacity + 63u) / 64u, 1u, 1u);
+	if (onAsyncQueue)
+		dev.NoteAsyncComputeDispatch();
 
-	// Transition SHARC hash & resolved buffers to SRV for Reflections + RTGI,
-	// and synchronize m_sharcAccumBuf's CSResolve zero-clear before next frame's CSUpdate InterlockedAdd.
-	m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
-	m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
-	dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
-	dev.FlushBarriers(cmd);
-	dev.WriteGpuTimestamp(TS_DxrCache + 1);
+	if (isAsync)
+	{
+		// Transition all 3 SHARC buffers back to COMMON on AsyncCompute before handing back to Direct
+		// (also flushes m_sharcAccumBuf's CSResolve zero-clear before next frame's CSUpdate InterlockedAdd).
+		m_sharcHashBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+		m_sharcAccumBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+		m_sharcResolvedBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+		dev.FlushBarriers(cmd);
+	}
+	else
+	{
+		// Transition SHARC hash & resolved buffers to SRV for Reflections + RTGI,
+		// and synchronize m_sharcAccumBuf's CSResolve zero-clear before next frame's CSUpdate InterlockedAdd.
+		m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
+		m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+		dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
+		dev.FlushBarriers(cmd);
+		dev.WriteGpuTimestamp(TS_DxrCache + 1);
+		xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
+	}
 
-	xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
 	m_sharcUpdatedThisFrame = true;
 	++m_sharcDispatches;
 	return true;
@@ -2456,6 +2530,11 @@ bool CDxrManagerDX12::DispatchRayTracedReflections(
 		TransitionSrvBind(dev, cmd, wgiClip0Bind);
 		TransitionSrvBind(dev, cmd, wgiClip1Bind);
 	}
+	if (m_sharcReady)
+	{
+		m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
+		m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+	}
 	if (m_reflRawTex.IsPlaced() || m_reflMetaTex.IsPlaced())
 	{
 		m_reflRawTex.BeginAliasedUse(cmd);
@@ -2581,6 +2660,11 @@ bool CDxrManagerDX12::DispatchRayTracedGI(
 	if (aoBind.srv.IsValid()) TransitionSrvBind(dev, cmd, aoBind);
 	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
 	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
+	if (m_sharcReady)
+	{
+		m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
+		m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+	}
 	if (m_giRawTex.IsPlaced())
 		m_giRawTex.BeginAliasedUse(cmd);
 	m_giRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
