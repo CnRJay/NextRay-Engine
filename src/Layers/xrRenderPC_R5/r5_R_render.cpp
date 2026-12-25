@@ -1536,8 +1536,42 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
 				hasPrevHiZ,
 				ps_r4_meshlets_cone != 0);
+
+			// Tier 1: Hardware AS/MS Mesh Shader Hi-Z Z-Prepass right before G-Buffer MRT fill
+			if (ps_r5_mesh_shaders && ps_r5_meshlet_zprepass && Target->baseZB)
+			{
+				extern void ComputeActiveSsfxJitter(float& outJitterX, float& outJitterY, float& outActiveFlag, float& outW);
+				float jitterX = 0.0f, jitterY = 0.0f;
+				if (CMeshletManagerDX12::Instance().HwZPrepassUsesJitter())
+				{
+					float unusedFlag = 0.0f, unusedW = 0.0f;
+					ComputeActiveSsfxJitter(jitterX, jitterY, unusedFlag, unusedW);
+				}
+
+				xrDX12::CDx12RenderTarget* depthRt = Target->baseZB->ownerRT;
+				const bool useSwapchainDepth = Target->baseZB->isSwapchainDepth;
+				CMeshletManagerDX12::Instance().DispatchZPrepassMeshShaders(
+					depthRt,
+					useSwapchainDepth,
+					Target->Width,
+					Target->Height,
+					Device.m_rt_view.mFullTransform,
+					Device.m_rt_view.vCameraPosition,
+					prevHiZBind,
+					hasPrevHiZ ? ng->GetPrevView() : Fidentity,
+					hasPrevHiZ ? ng->GetPrevProj() : Fidentity,
+					hasPrevHiZ ? ng->GetPrevViewProj() : Fidentity,
+					hasPrevHiZ ? ng->GetWidth() : 0u,
+					hasPrevHiZ ? ng->GetHeight() : 0u,
+					hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
+					hasPrevHiZ,
+					ps_r4_meshlets_cone != 0,
+					jitterX,
+					jitterY);
+			}
 		}
 		Target->phase_scene_begin();
+		RCache.set_xform_world(Fidentity);
 		GMBase.r_dsgraph_render_static(0, clearGraph);
 		CMeshletManagerDX12::Instance().EndCullPass();
 		const bool busMaskRuns = (Target == TargetMain) && GMBase.bus_mask_runs();

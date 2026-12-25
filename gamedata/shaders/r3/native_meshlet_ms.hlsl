@@ -205,11 +205,15 @@ void MSMain(
     {
         uint vIdx = vertIndices[m.packed.x + gtid];
         float3 p = positions[vIdx];
-        float4 clipPos = mul(float4(p, 1.0f), mViewProj);
+        precise float4 clipPos = mul(float4(p, 1.0f), mViewProj);
         // Match SSS 24 / Native TAA clip-space vertex jitter (O.hpos.xy += ssfx_jitter.xy * O.hpos.w)
         // on perspective G-Buffer Z-prepass so frontmost fragments match ModCompat VS coordinates.
         if ((g_flags & 2u) == 0u)
-            clipPos.xy += float2(g_jitterX, g_jitterY) * clipPos.w;
+        {
+            precise float2 jitterOffset = float2(g_jitterX, g_jitterY) * clipPos.w;
+            precise float2 jitteredXY = clipPos.xy + jitterOffset;
+            clipPos.xy = jitteredXY;
+        }
         verts[gtid].pos = clipPos;
     }
 

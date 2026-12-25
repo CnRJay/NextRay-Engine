@@ -1288,81 +1288,95 @@ static class ssfx_pom : public R_constant_setup
 // laser dots, and deferred legacy 3DSS scopes) so shaders that call ssfx_taa_jitter() do not shake
 // on top of the already-unjittered display-resolution frame.
 bool g_post_upscaling_suppress_jitter = false;
+
+// Single source of truth for active clip-space TAA/upscaler jitter (shared bit-for-bit by
+// ssfx_jitter constant binder and DX12 AS/MS Hardware Mesh Shader Z-Prepass).
+void ComputeActiveSsfxJitter(float& outJitterX, float& outJitterY, float& outActiveFlag, float& outW)
+{
+	outJitterX = 0.0f;
+	outJitterY = 0.0f;
+	outActiveFlag = ps_ssfx_taa.x;
+	outW = ps_ssfx_taa.w;
+
+	if (g_post_upscaling_suppress_jitter)
+	{
+		outActiveFlag = 0.0f;
+		outW = 0.0f;
+		return;
+	}
+	// SVP renders unjittered; skip main jitter on SVP pass so its gbuffer decode stays exact.
+	const bool isSvpPass = (Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
+	if (isSvpPass)
+	{
+		outActiveFlag = 0.0f;
+		outW = 0.0f;
+		return;
+	}
+
+	const bool engineTemporalActive = (ps_r4_native_graphics != 0) &&
+		((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+	const u32 f = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwFrame : Device.dwFrame;
+	const u32 w = Device.m_rt_view.dwWidth ? Device.m_rt_view.dwWidth : Device.dwWidth;
+	const u32 h = Device.m_rt_view.dwHeight ? Device.m_rt_view.dwHeight : Device.dwHeight;
+
+	if (engineTemporalActive)
+	{
+		float jx = 0.0f, jy = 0.0f;
+		// Native 100% TAA uses a tight 4-phase RGSS sub-pixel jitter; FSR 3.1 uses exact
+		// ffxFsr3UpscalerGetJitterPhaseCount(renderW, displayW) Halton phases; DLSS uses 16-phase Halton.
+		if (ps_r4_upscaler == 1)
+			GetNativeTaaJitterPx(f, jx, jy);
+		else if (ps_r4_upscaler == 3 && RImplementation.o.dx10_msaa == 0 &&
+			CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+		{
+			const u32 dispW = (RImplementation.TargetMain && RImplementation.TargetMain->DisplayWidth > 0)
+				? RImplementation.TargetMain->DisplayWidth : w;
+			GetFsr3JitterPx(f, w, dispW, jx, jy);
+		}
+		else
+			GetUpscalerHalton16Px(f, jx, jy);
+		// DirectX / Streamline / FSR projection jitter convention:
+		// O.hpos.xy += ssfx_jitter.xy * O.hpos.w  ==>  pixel_jittered = pixel_unjittered + (+jx, -jy)
+		// Matches gbuffer_stage.h (pos2d -= ssfx_jitter.xy * (screen_res.x, -screen_res.y) * 0.5)
+		// and scope_vertex.vs (ssp_jitter = ssfx_jitter.xy * (0.5, -0.5) * screen_res.xy).
+		const float invW = 2.0f / float(_max(w, 1u));
+		const float invH = 2.0f / float(_max(h, 1u));
+		outJitterX = jx * invW;
+		outJitterY = jy * invH;
+		outActiveFlag = 1.0f;
+		outW = 0.0f;
+		return;
+	}
+
+	if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa)
+	{
+		static Fvector2 TAA_Offset[4] =
+		{
+			{  0.0f, -1.0f },
+			{ -1.0f,  0.0f },
+			{  1.0f,  0.0f },
+			{  0.0f,  1.0f }
+		};
+		outJitterX = (TAA_Offset[f % 4].x / float(_max(w, 1u))) * ps_ssfx_taa.y;
+		outJitterY = (TAA_Offset[f % 4].y / float(_max(h, 1u))) * ps_ssfx_taa.y;
+	}
+}
 #endif
 
 static class ssfx_jitter : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
+#if defined(USE_DX11) || defined(USE_DX12)
 		float JitterX = 0.0f;
 		float JitterY = 0.0f;
-		float activeFlag = ps_ssfx_taa.x;
-
-#if defined(USE_DX11) || defined(USE_DX12)
-		if (g_post_upscaling_suppress_jitter)
-		{
-			RCache.set_c(C, 0.0f, 0.0f, 0.0f, 0.0f);
-			return;
-		}
-		// SVP renders unjittered; skip main jitter on SVP pass so its gbuffer decode stays exact.
-		const bool isSvpPass = (Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
-		const bool engineTemporalActive = (ps_r4_native_graphics != 0) &&
-			((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
-		if (!isSvpPass)
-		{
-			const u32 f = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwFrame : Device.dwFrame;
-			const u32 w = Device.m_rt_view.dwWidth ? Device.m_rt_view.dwWidth : Device.dwWidth;
-			const u32 h = Device.m_rt_view.dwHeight ? Device.m_rt_view.dwHeight : Device.dwHeight;
-
-			if (engineTemporalActive)
-			{
-				float jx = 0.0f, jy = 0.0f;
-				// Native 100% TAA uses a tight 4-phase RGSS sub-pixel jitter; FSR 3.1 uses exact
-				// ffxFsr3UpscalerGetJitterPhaseCount(renderW, displayW) Halton phases; DLSS uses 16-phase Halton.
-				if (ps_r4_upscaler == 1)
-					GetNativeTaaJitterPx(f, jx, jy);
-				else if (ps_r4_upscaler == 3 && RImplementation.o.dx10_msaa == 0 &&
-					CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-				{
-					const u32 dispW = (RImplementation.TargetMain && RImplementation.TargetMain->DisplayWidth > 0)
-						? RImplementation.TargetMain->DisplayWidth : w;
-					GetFsr3JitterPx(f, w, dispW, jx, jy);
-				}
-				else
-					GetUpscalerHalton16Px(f, jx, jy);
-				// DirectX / Streamline / FSR projection jitter convention:
-				// O.hpos.xy += ssfx_jitter.xy * O.hpos.w  ==>  pixel_jittered = pixel_unjittered + (+jx, -jy)
-				// Matches gbuffer_stage.h (pos2d -= ssfx_jitter.xy * (screen_res.x, -screen_res.y) * 0.5)
-				// and scope_vertex.vs (ssp_jitter = ssfx_jitter.xy * (0.5, -0.5) * screen_res.xy).
-				const float invW = 2.0f / float(_max(w, 1u));
-				const float invH = 2.0f / float(_max(h, 1u));
-				JitterX = jx * invW;
-				JitterY = jy * invH;
-				RCache.set_c(C, JitterX, JitterY, 1.0f, 0.0f);
-				return;
-			}
-			else if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa)
-			{
-				static Fvector2 TAA_Offset[4] =
-				{
-					{  0.0f, -1.0f },
-					{ -1.0f,  0.0f },
-					{  1.0f,  0.0f },
-					{  0.0f,  1.0f }
-				};
-				JitterX = TAA_Offset[f % 4].x / float(_max(w, 1u));
-				JitterY = TAA_Offset[f % 4].y / float(_max(h, 1u));
-			}
-		}
-		else
-		{
-			RCache.set_c(C, 0.0f, 0.0f, 0.0f, 0.0f);
-			return;
-		}
+		float activeFlag = 0.0f;
+		float wVal = 0.0f;
+		ComputeActiveSsfxJitter(JitterX, JitterY, activeFlag, wVal);
+		RCache.set_c(C, JitterX, JitterY, activeFlag, wVal);
+#else
+		RCache.set_c(C, 0.0f, 0.0f, ps_ssfx_taa.x, ps_ssfx_taa.w);
 #endif
-
-		RCache.set_c(C, JitterX * ps_ssfx_taa.y, JitterY * ps_ssfx_taa.y, activeFlag, ps_ssfx_taa.w);
-
 	}
 }    ssfx_jitter;
 

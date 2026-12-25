@@ -395,15 +395,21 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 		ID3DState* pState = nullptr;
 		STextureList* pTextures = nullptr;
 
-#if RENDER == R_R5
+#if defined(USE_DX12)
+		const bool hwZPrepassActive =
+			static_geometry && !BusMask && _priority == 0 &&
+			RImplementation.phase == CRender::PHASE_NORMAL &&
+			!RCache.is_TessEnabled() &&
+			CMeshletManagerDX12::Instance().IsHwZPrepassActive();
+
 		// Upgrade #4: GPU-Driven Multi-Draw ExecuteIndirect G-Buffer Static Batching
-		// Group equal-state static meshlet packets by (rm_geom, m_meshletVisualId) so consecutive
-		// visual IDs coalesce into a single multi-draw ExecuteIndirect() call with ZERO shader/PSO changes!
+		// Group equal-state static meshlet packets by (m_meshletHwShadow, m_meshletVisualId) so
+		// prepassed & non-prepassed visuals never mix in a batch and consecutive IDs coalesce cleanly.
 		const bool allowGpuMultiDraw =
 			static_geometry && !BusMask && ps_r4_meshlets && ps_r5_gpu_driven_gbuf &&
 			(RImplementation.phase == CRender::PHASE_NORMAL || RImplementation.phase == CRender::PHASE_SMAP) &&
 			!RCache.is_TessEnabled() && CMeshletManagerDX12::Instance().IsCullActive();
-		if (allowGpuMultiDraw && queue.size() >= 2)
+		if ((allowGpuMultiDraw || hwZPrepassActive) && queue.size() >= 2)
 		{
 			size_t runStart = 0;
 			while (runStart < queue.size())
@@ -415,18 +421,28 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 				if (runEnd - runStart >= 2)
 				{
 					std::sort(queue.begin() + runStart, queue.begin() + runEnd,
-						[](const R_dsgraph::RenderPacket& a, const R_dsgraph::RenderPacket& b)
+						[hwZPrepassActive](const R_dsgraph::RenderPacket& a, const R_dsgraph::RenderPacket& b)
 						{
-							const u32 ida = (a.item.pVisual && a.item.pVisual->Type == MT_NORMAL)
-								? static_cast<const Fvisual*>(a.item.pVisual)->m_meshletVisualId : u32(-1);
-							const u32 idb = (b.item.pVisual && b.item.pVisual->Type == MT_NORMAL)
-								? static_cast<const Fvisual*>(b.item.pVisual)->m_meshletVisualId : u32(-1);
+							const Fvisual* fva = (a.item.pVisual && a.item.pVisual->Type == MT_NORMAL)
+								? static_cast<const Fvisual*>(a.item.pVisual) : nullptr;
+							const Fvisual* fvb = (b.item.pVisual && b.item.pVisual->Type == MT_NORMAL)
+								? static_cast<const Fvisual*>(b.item.pVisual) : nullptr;
+							if (hwZPrepassActive)
+							{
+								const bool pa = (fva && a.item.fov == 0.f && fva->m_meshletHwShadow);
+								const bool pb = (fvb && b.item.fov == 0.f && fvb->m_meshletHwShadow);
+								if (pa != pb)
+									return pa < pb;
+							}
+							const u32 ida = fva ? fva->m_meshletVisualId : u32(-1);
+							const u32 idb = fvb ? fvb->m_meshletVisualId : u32(-1);
 							return ida < idb;
 						});
 				}
 				runStart = runEnd;
 			}
 		}
+		bool prepassDepthBound = false;
 #endif
 
         for (size_t pktIdx = 0; pktIdx < queue.size(); ++pktIdx)
@@ -455,6 +471,9 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             {
                 pState = packet.pState;
                 RCache.set_States(pState);
+#if defined(USE_DX12)
+                prepassDepthBound = false;
+#endif
             }
 
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
@@ -534,7 +553,26 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 			if constexpr (BusMask)
 				bus_mask_apply(value);
 #endif
-#if RENDER == R_R5
+#if defined(USE_DX12)
+			const bool usePrepassDepth = hwZPrepassActive &&
+				!item.pMatrix && item.fov == 0.f && !pHS && !pDS && !RCache.is_TessEnabled() &&
+				item.pVisual && item.pVisual->Type == MT_NORMAL &&
+				static_cast<const Fvisual*>(item.pVisual)->m_meshletHwShadow;
+			if (usePrepassDepth != prepassDepthBound)
+			{
+				if (usePrepassDepth)
+				{
+					StateManager.SetDepthFunc(D3DCMP_EQUAL);
+					StateManager.SetDepthWriteEnable(0);
+				}
+				else
+				{
+					StateManager.SetDepthFunc(D3DCMP_LESSEQUAL);
+					StateManager.SetDepthWriteEnable(1);
+				}
+				prepassDepthBound = usePrepassDepth;
+			}
+
 			if (allowGpuMultiDraw && item.fov == 0.f && item.pVisual->Type == MT_NORMAL)
 			{
 				auto& mm = CMeshletManagerDX12::Instance();
@@ -560,6 +598,8 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 						if (s_svp_ssa_cull > 0.f && !np.item.pMatrix && np.item.ssa < s_svp_ssa_cull)
 							break;
 						const Fvisual* fvN = static_cast<const Fvisual*>(np.item.pVisual);
+						if (hwZPrepassActive && fvN->m_meshletHwShadow != fv0->m_meshletHwShadow)
+							break;
 						if (fvN->rm_geom._get() != fv0->rm_geom._get() || fvN->m_meshletVisualId != expectedNext)
 							break;
 						if (RImplementation.phase == CRender::PHASE_SMAP && fvN->m_meshletHwShadow && mm.IsHwShadowActive())
@@ -589,6 +629,15 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 #endif
 			item.pVisual->Render(LOD);
 		}
+
+#if defined(USE_DX12)
+		if (prepassDepthBound)
+		{
+			StateManager.SetDepthFunc(D3DCMP_LESSEQUAL);
+			StateManager.SetDepthWriteEnable(1);
+			prepassDepthBound = false;
+		}
+#endif
 
 		if (_clear)
 		{

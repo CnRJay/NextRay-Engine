@@ -62,6 +62,26 @@ public:
 		const Fvector& lightDir,
 		bool enableConeCull);
 
+	// Tier 1: Hardware AS/MS Mesh Shader perspective Hi-Z G-Buffer Z-Prepass
+	bool DispatchZPrepassMeshShaders(
+		xrDX12::CDx12RenderTarget* depthRt,
+		bool useSwapchainDepth,
+		u32 width,
+		u32 height,
+		const Fmatrix& viewProj,
+		const Fvector& camPos,
+		const xrDX12::NativePass::SSrvBind& prevHiZBind,
+		const Fmatrix& prevView,
+		const Fmatrix& prevProj,
+		const Fmatrix& prevViewProj,
+		u32 hizWidth,
+		u32 hizHeight,
+		u32 hizMipCount,
+		bool enableHiZ,
+		bool enableConeCull,
+		float jitterX,
+		float jitterY);
+
 	// Tier 2: Universal DX12 Compute Cluster Culler + ExecuteIndirect (G-Buffer & shadow fallback)
 	bool DispatchCull(
 		const Fmatrix& viewProj,
@@ -82,11 +102,14 @@ public:
 	{
 		m_cullActive = false;
 		m_hwShadowActive = false;
+		m_hwZPrepassActive = false;
 	}
 
 	bool IsReady() const { return m_levelReady; }
 	bool IsCullActive() const { return m_cullActive && m_culledIB.IsValid() && m_indirectArgsBuf.IsValid(); }
 	bool IsHwShadowActive() const { return m_hwShadowActive; }
+	bool IsHwZPrepassActive() const { return m_hwZPrepassActive; }
+	bool HwZPrepassUsesJitter() const { return m_hwZPrepassUsesJitter; }
 	bool IsHwMeshShadersReady() const { return m_hwShadersReady && m_hwMeshletCount > 0; }
 
 	ID3D12Resource* GetCulledIBResource() const { return m_culledIB.GetResource(); }
@@ -104,7 +127,8 @@ public:
 	void DumpStats();
 	void GetTelemetry(
 		u32& outMeshlets, u32& outHwMeshlets, u32& outVisuals, bool& outHwReady, u32& outHwDispatches,
-		u32* outIndirectBatches = nullptr, u32* outIndirectMerged = nullptr) const
+		u32* outIndirectBatches = nullptr, u32* outIndirectMerged = nullptr,
+		u32* outHwZPrepassDispatches = nullptr) const
 	{
 		outMeshlets = m_meshletCount;
 		outHwMeshlets = m_hwMeshletCount;
@@ -113,6 +137,7 @@ public:
 		outHwDispatches = m_hwMeshDispatchCount;
 		if (outIndirectBatches) *outIndirectBatches = m_indirectBatchesSubmitted;
 		if (outIndirectMerged) *outIndirectMerged = m_indirectDrawsMerged;
+		if (outHwZPrepassDispatches) *outHwZPrepassDispatches = m_hwZPrepassDispatchCount;
 	}
 
 private:
@@ -182,6 +207,8 @@ private:
 	bool m_levelReady = false;
 	bool m_cullActive = false;
 	bool m_hwShadowActive = false;
+	bool m_hwZPrepassActive = false;
+	bool m_hwZPrepassUsesJitter = false;
 	std::atomic<bool> m_dumpRequested{ false };
 
 	u32 m_meshletCount = 0;
@@ -190,6 +217,7 @@ private:
 	u32 m_totalIndices = 0;
 	u32 m_buildTimeMs = 0;
 	u32 m_hwMeshDispatchCount = 0;
+	u32 m_hwZPrepassDispatchCount = 0;
 	u32 m_indirectBatchesSubmitted = 0;
 	u32 m_indirectDrawsMerged = 0;
 

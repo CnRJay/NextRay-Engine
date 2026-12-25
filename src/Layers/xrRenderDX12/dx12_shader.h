@@ -127,6 +127,8 @@ namespace xrDX12
 		uint32_t GetRequiredSrvSlots() const { return m_requiredSrvSlots; }
 		uint32_t GetRequiredSamplerSlots() const { return m_requiredSamplerSlots; }
 		uint32_t GetRequiredUavSlots() const { return m_requiredUavSlots; }
+		bool     WritesDepth() const { return m_writesDepth; }
+		bool     UsesSsfxJitter() const { return m_usesSsfxJitter; }
 
 	private:
 		bool ReflectDXBC();
@@ -147,6 +149,8 @@ namespace xrDX12
 		uint32_t                        m_requiredSrvSlots = 0;
 		uint32_t                        m_requiredSamplerSlots = 0;
 		uint32_t                        m_requiredUavSlots = 0;
+		bool                            m_writesDepth = false;
+		bool                            m_usesSsfxJitter = false;
 	};
 
 	// Transitive content hash of HLSL source plus all recursively #include'd headers in $game_shaders$

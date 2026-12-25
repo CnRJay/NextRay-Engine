@@ -149,30 +149,81 @@ namespace
 		return !checkedAny;
 	}
 
-	bool VisualIsOpaqueSolidForHwShadow(const dxRender_Visual* fv)
+	bool ValidateGBufferElementForHwMeshlet(const ShaderElement* E, bool& outUsesJitter)
 	{
-		if (!fv || !fv->shader)
+		if (!E || E->passes.size() != 1)
 			return false;
-		// Check shadow element (SE_R2_SHADOW = 4) if present, else main element 0
-		ShaderElement* E = fv->shader->E[SE_R2_SHADOW]._get();
-		if (!E || E->passes.empty())
-			E = fv->shader->E[0]._get();
-		if (!E || E->passes.empty())
+		if (E->flags.iPriority > 0 || E->flags.bStrictB2F || E->flags.bDistort ||
+			E->flags.bEmissive || E->flags.bWmark || E->flags.bLandscape ||
+			E->flags.isLandscape || E->flags.isWater ||
+			E->flags.iScopeLense != 0 || E->flags.bAfterUpscaling)
 			return false;
 		SPass* P = E->passes[0]._get();
-		if (!P)
+		if (!P || !P->vs || !P->vs->vs || !P->ps || !P->ps->ps || !P->state || !P->state->state)
 			return false;
-		// Skip alpha-tested (aref) or alpha-blended meshes so HW depth-only MS never loses cutouts
-		if (P->vs && P->vs->cName.size() && strstr(P->vs->cName.c_str(), "aref"))
+		if (P->hs || P->ds || P->gs)
 			return false;
-		if (P->ps && P->ps->cName.size() && strstr(P->ps->cName.c_str(), "aref"))
+		if (P->vs->cName.size() && strstr(P->vs->cName.c_str(), "aref"))
 			return false;
-		if (P->state && P->state->state)
+		if (P->ps->cName.size() && strstr(P->ps->cName.c_str(), "aref"))
+			return false;
+		if (P->ps->ps->WritesDepth())
+			return false;
+		const auto& desc = P->state->state->GetDesc();
+		if (desc.blend.RenderTarget[0].BlendEnable || desc.blend.AlphaToCoverageEnable)
+			return false;
+		if (desc.rasterizer.CullMode != D3D12_CULL_MODE_BACK || desc.rasterizer.FrontCounterClockwise || !desc.rasterizer.DepthClipEnable)
+			return false;
+		if (desc.rasterizer.DepthBias != 0 || desc.rasterizer.SlopeScaledDepthBias != 0.0f)
+			return false;
+		if (!desc.depthStencil.DepthEnable ||
+			desc.depthStencil.DepthWriteMask != D3D12_DEPTH_WRITE_MASK_ALL ||
+			desc.depthStencil.DepthFunc != D3D12_COMPARISON_FUNC_LESS_EQUAL)
+			return false;
+		outUsesJitter = P->vs->vs->UsesSsfxJitter();
+		return true;
+	}
+
+	bool VisualIsOpaqueSolidForHwShadow(const dxRender_Visual* fv, bool& outUsesJitter)
+	{
+		outUsesJitter = false;
+		if (!fv || !fv->shader)
+			return false;
+
+		// Strictly validate G-Buffer elements E[0] (SE_R2_NORMAL_HQ) and E[1] (SE_R2_NORMAL_LQ)
+		// so HW Z-prepass (DepthFunc=EQUAL) never rasterizes alpha-clipped, alpha-blended,
+		// tessellated, custom-depth, non-back-culled, or SV_Depth-writing materials.
+		bool e0Jitter = false;
+		if (!ValidateGBufferElementForHwMeshlet(fv->shader->E[0]._get(), e0Jitter))
+			return false;
+		if (const ShaderElement* E1 = fv->shader->E[1]._get(); E1 && !E1->passes.empty())
 		{
-			const auto& desc = P->state->state->GetDesc();
-			if (desc.blend.RenderTarget[0].BlendEnable || desc.rasterizer.CullMode == D3D12_CULL_MODE_NONE)
+			bool e1Jitter = false;
+			if (!ValidateGBufferElementForHwMeshlet(E1, e1Jitter) || e1Jitter != e0Jitter)
 				return false;
 		}
+
+		// Also validate shadow element (SE_R2_SHADOW) so unified m_hwMeshletBuf stays 100% valid for shadows.
+		const ShaderElement* Esh = fv->shader->E[SE_R2_SHADOW]._get();
+		if (!Esh || Esh->passes.empty())
+			return false;
+		SPass* Psh = Esh->passes[0]._get();
+		if (!Psh || Psh->hs || Psh->ds || Psh->gs)
+			return false;
+		if (Psh->vs && Psh->vs->cName.size() && strstr(Psh->vs->cName.c_str(), "aref"))
+			return false;
+		if (Psh->ps && Psh->ps->cName.size() && strstr(Psh->ps->cName.c_str(), "aref"))
+			return false;
+		if (Psh->state && Psh->state->state)
+		{
+			const auto& desc = Psh->state->state->GetDesc();
+			if (desc.blend.RenderTarget[0].BlendEnable ||
+				desc.rasterizer.CullMode != D3D12_CULL_MODE_BACK ||
+				desc.rasterizer.FrontCounterClockwise)
+				return false;
+		}
+
+		outUsesJitter = e0Jitter;
 		return true;
 	}
 
@@ -335,6 +386,8 @@ void CMeshletManagerDX12::UnloadLevel()
 	m_levelReady = false;
 	m_cullActive = false;
 	m_hwShadowActive = false;
+	m_hwZPrepassActive = false;
+	m_hwZPrepassUsesJitter = false;
 	m_meshletCount = 0;
 	m_hwMeshletCount = 0;
 	m_visualCount = 0;
@@ -494,10 +547,13 @@ void CMeshletManagerDX12::BuildFromVisuals(
 		u32 outIndexBase = 0;
 		bool twoSided = false;
 		bool hwShadowOk = false;
+		bool vsUsesJitter = false;
 	};
 
 	std::vector<SVisualJob> jobs;
 	u32 runningIndexOffset = 0;
+	u32 jitteredHwCount = 0;
+	u32 unjitteredHwCount = 0;
 
 	for (dxRender_Visual* baseV : visuals)
 	{
@@ -539,12 +595,28 @@ void CMeshletManagerDX12::BuildFromVisuals(
 		job.vbId = vbId;
 		job.ibId = ibId;
 		job.twoSided = VisualMayBeTwoSided(fv);
-		job.hwShadowOk = !job.twoSided && VisualIsOpaqueSolidForHwShadow(fv);
+		bool usesJitter = false;
+		job.hwShadowOk = !job.twoSided && VisualIsOpaqueSolidForHwShadow(fv, usesJitter);
+		job.vsUsesJitter = usesJitter;
+		if (job.hwShadowOk)
+		{
+			if (usesJitter) ++jitteredHwCount;
+			else ++unjitteredHwCount;
+		}
 		jobs.push_back(job);
 	}
 
-	// Sort meshlet visuals by (SPass state/shaders/textures, rm_geom) BEFORE assigning visualId
-	// so GPU-driven Multi-Draw ExecuteIndirect can batch same-pass + same-VB meshes consecutively!
+	// Ensure 100% of unified m_hwMeshletBuf visuals agree on whether their G-Buffer VS applies ssfx_jitter
+	// (SSS 24 / GAMMA: jittered; vanilla Anomaly without SSS: unjittered). Minority shaders stay on Tier 2 CS.
+	m_hwZPrepassUsesJitter = (jitteredHwCount > 0 && jitteredHwCount >= unjitteredHwCount);
+	for (auto& job : jobs)
+	{
+		if (job.hwShadowOk && job.vsUsesJitter != m_hwZPrepassUsesJitter)
+			job.hwShadowOk = false;
+	}
+
+	// Sort meshlet visuals by (SPass state/shaders/textures, hwShadowOk, rm_geom) BEFORE assigning visualId
+	// so GPU-driven Multi-Draw ExecuteIndirect can batch same-pass + same-VB + same-ZPrepass meshes consecutively!
 	std::sort(jobs.begin(), jobs.end(), [](const SVisualJob& a, const SVisualJob& b)
 	{
 		const SPass* pa = (a.fv->shader && a.fv->shader->E[0] && !a.fv->shader->E[0]->passes.empty()) ? a.fv->shader->E[0]->passes[0]._get() : nullptr;
@@ -561,6 +633,8 @@ void CMeshletManagerDX12::BuildFromVisuals(
 		const void* ta = pa ? static_cast<const void*>(pa->T._get()) : nullptr;
 		const void* tb = pb ? static_cast<const void*>(pb->T._get()) : nullptr;
 		if (ta != tb) return ta < tb;
+		if (a.hwShadowOk != b.hwShadowOk)
+			return a.hwShadowOk < b.hwShadowOk;
 		if (a.fv->rm_geom._get() != b.fv->rm_geom._get())
 			return a.fv->rm_geom._get() < b.fv->rm_geom._get();
 		return a.fv < b.fv;
@@ -1216,6 +1290,140 @@ bool CMeshletManagerDX12::DispatchShadowMeshShaders(
 	return true;
 }
 
+bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
+	xrDX12::CDx12RenderTarget* depthRt,
+	bool useSwapchainDepth,
+	u32 width,
+	u32 height,
+	const Fmatrix& viewProj,
+	const Fvector& camPos,
+	const xrDX12::NativePass::SSrvBind& prevHiZBind,
+	const Fmatrix& prevView,
+	const Fmatrix& prevProj,
+	const Fmatrix& prevViewProj,
+	u32 hizWidth,
+	u32 hizHeight,
+	u32 hizMipCount,
+	bool enableHiZ,
+	bool enableConeCull,
+	float jitterX,
+	float jitterY)
+{
+	m_hwZPrepassActive = false;
+	if (!ps_r4_meshlets || !ps_r5_mesh_shaders || !ps_r5_meshlet_zprepass ||
+		!m_levelReady || m_hwMeshletCount == 0 || width == 0 || height == 0)
+		return false;
+	if (!useSwapchainDepth && (!depthRt || !depthRt->IsValid() || !depthRt->IsDepth()))
+		return false;
+	if (!EnsureHwMeshShaders())
+		return false;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	if (!dev.IsFrameActive() || dev.GetCommandList7() == nullptr)
+		return false;
+	ID3D12RootSignature* rs = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+	if (!rs)
+		return false;
+
+	PIX_EVENT(MESHLET_ZPREPASS);
+
+	auto& be = xrDX12::CDx12Backend::Instance();
+	be.SetRenderTargets(0, nullptr, depthRt, false, useSwapchainDepth);
+	const DXGI_FORMAT dsvFmt = be.GetBoundDsvFormat();
+	if (dsvFmt == DXGI_FORMAT_UNKNOWN)
+		return false;
+	be.SetViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f);
+	be.SetScissor(0, 0, int(width), int(height));
+
+	// Build/fetch cached depth-only AS+MS Mesh Shader PSO matching main depth target format
+	xrDX12::SPipelineStateDesc st = xrDX12::SPipelineStateDesc::Default();
+	st.rasterizer.CullMode = D3D12_CULL_MODE_BACK;
+	st.rasterizer.FrontCounterClockwise = FALSE;
+	st.rasterizer.DepthClipEnable = TRUE;
+	st.depthStencil.DepthEnable = TRUE;
+	st.depthStencil.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+	st.depthStencil.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+	st.depthStencil.StencilEnable = FALSE;
+
+	xrDX12::SMeshShaderPsoKey key{};
+	key.asHash = m_asShadow->GetHash();
+	key.msHash = m_msShadow->GetHash();
+	key.psHash = 0;
+	key.renderStateHash = st.ComputeHash() ^ (uint64_t(dsvFmt) * 0x9E3779B97F4A7C15ull);
+
+	xrDX12::SMeshShaderPsoDesc psoDesc{};
+	psoDesc.pRootSignature = rs;
+	psoDesc.AS = m_asShadow->GetBytecode();
+	psoDesc.MS = m_msShadow->GetBytecode();
+	psoDesc.BlendState = st.blend;
+	psoDesc.SampleMask = UINT_MAX;
+	psoDesc.RasterizerState = st.rasterizer;
+	psoDesc.DepthStencilState = st.depthStencil;
+	psoDesc.RTVFormats.NumRenderTargets = 0;
+	psoDesc.DSVFormat = dsvFmt;
+	psoDesc.SampleDesc = { 1, 0 };
+
+	ID3D12PipelineState* meshPso = xrDX12::CDx12PsoCache::Instance().GetOrCreateMeshShaderPso(key, psoDesc);
+	if (!meshPso)
+		return false;
+
+	const bool useHiZ = (enableHiZ && prevHiZBind.srv.IsValid() && hizWidth > 0 && hizHeight > 0 && hizMipCount > 0);
+	if (useHiZ)
+	{
+		ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+		if (prevHiZBind.rt)
+		{
+			prevHiZBind.rt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		}
+		else if (prevHiZBind.res && prevHiZBind.statePtr)
+		{
+			const D3D12_RESOURCE_STATES target =
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+			if (*prevHiZBind.statePtr != target)
+			{
+				dev.QueueTransition(cmd, prevHiZBind.res, *prevHiZBind.statePtr, target, prevHiZBind.isBuffer, prevHiZBind.isDepth);
+				*prevHiZBind.statePtr = target;
+			}
+		}
+	}
+
+	SHwMeshPassCB cb{};
+	cb.mViewProj = viewProj;
+	cb.mPrevView = useHiZ ? prevView : Fidentity;
+	cb.mPrevViewProj = useHiZ ? prevViewProj : Fidentity;
+	ExtractFrustumPlanes(viewProj, cb.vFrustumPlanes);
+	cb.vCameraPos.set(camPos.x, camPos.y, camPos.z, 0.0f);
+	cb.vLightDir.set(0.0f, -1.0f, 0.0f, 0.0f);
+	cb.vHiZParams.set(
+		float(hizWidth),
+		float(hizHeight),
+		float(hizMipCount > 0 ? (hizMipCount - 1u) : 0u),
+		useHiZ ? 1.0f : 0.0f);
+	cb.vPrevProjScale.set(_abs(prevProj._11), _abs(prevProj._22), prevProj._31, prevProj._32);
+
+	const auto cbSlice = xrDX12::NativePass::UploadCB(&cb, sizeof(cb));
+	const uint32_t asGroups = (m_hwMeshletCount + 31u) / 32u;
+	if (!cbSlice.IsValid() || asGroups == 0u || asGroups > 65535u)
+		return false;
+
+	uint32_t rootConsts[16]{};
+	rootConsts[0] = m_hwMeshletBuf.GetSrv().index;
+	rootConsts[1] = m_hwPositionsBuf.GetSrv().index;
+	rootConsts[2] = m_hwVertIndicesBuf.GetSrv().index;
+	rootConsts[3] = m_hwPrimIndicesBuf.GetSrv().index;
+	rootConsts[4] = m_hwMeshletCount;
+	rootConsts[5] = (enableConeCull ? 1u : 0u) | (useHiZ ? 4u : 0u); // perspective: bit1 (ortho) = 0
+	rootConsts[6] = useHiZ ? prevHiZBind.srv.index : 0u;
+	std::memcpy(&rootConsts[7], &jitterX, sizeof(float));
+	std::memcpy(&rootConsts[8], &jitterY, sizeof(float));
+
+	be.DispatchMeshBindless(meshPso, asGroups, 1u, 1u, rootConsts, cbSlice.gpuAddr);
+	xrDX12::NativePass::ResetRCacheAfterNativePass();
+	++m_hwZPrepassDispatchCount;
+	m_hwZPrepassActive = true;
+	return true;
+}
+
 bool CMeshletManagerDX12::DispatchCull(
 	const Fmatrix& viewProj,
 	const Fvector& camPos,
@@ -1298,10 +1506,10 @@ bool CMeshletManagerDX12::DispatchCull(
 
 void CMeshletManagerDX12::DumpStats()
 {
-	Msg("* [DX12 Meshlets] csMeshlets=%u | hwMeshlets=%u (HW_AS_MS=%s, dispatches=%u) | visuals=%u | totalTris=%u | buildMs=%u",
+	Msg("* [DX12 Meshlets] csMeshlets=%u | hwMeshlets=%u (HW_AS_MS=%s, shDisp=%u, zpreDisp=%u, jitter=%d) | visuals=%u | totalTris=%u | buildMs=%u",
 		m_meshletCount, m_hwMeshletCount,
 		IsHwMeshShadersReady() ? "ACTIVE" : "FALLBACK_CS",
-		m_hwMeshDispatchCount,
+		m_hwMeshDispatchCount, m_hwZPrepassDispatchCount, m_hwZPrepassUsesJitter ? 1 : 0,
 		m_visualCount, m_totalIndices / 3u, m_buildTimeMs);
 }
 

@@ -245,6 +245,8 @@ namespace xrDX12
 		m_requiredSrvSlots = 0;
 		m_requiredSamplerSlots = 0;
 		m_requiredUavSlots = 0;
+		m_writesDepth = false;
+		m_usesSsfxJitter = false;
 
 		ComPtr<ID3D12ShaderReflection> refl;
 		HRESULT hr = D3DReflect(m_bytecode.data(), m_bytecode.size(), IID_PPV_ARGS(&refl));
@@ -253,6 +255,25 @@ namespace xrDX12
 
 		D3D12_SHADER_DESC sd{};
 		refl->GetDesc(&sd);
+
+		if (m_stage == EShaderStage::Pixel)
+		{
+			for (UINT oi = 0; oi < sd.OutputParameters; ++oi)
+			{
+				D3D12_SIGNATURE_PARAMETER_DESC opd{};
+				if (SUCCEEDED(refl->GetOutputParameterDesc(oi, &opd)))
+				{
+					if (opd.SystemValueType == D3D_NAME_DEPTH ||
+						opd.SystemValueType == D3D_NAME_DEPTH_GREATER_EQUAL ||
+						opd.SystemValueType == D3D_NAME_DEPTH_LESS_EQUAL ||
+						(opd.SemanticName && _strnicmp(opd.SemanticName, "SV_Depth", 8) == 0))
+					{
+						m_writesDepth = true;
+						break;
+					}
+				}
+			}
+		}
 
 		// Extract bound resources (CBVs, SRVs, Samplers, UAVs)
 		for (UINT i = 0; i < sd.BoundResources; ++i)
@@ -282,6 +303,8 @@ namespace xrDX12
 							D3D12_SHADER_VARIABLE_DESC vd{};
 							if (var && SUCCEEDED(var->GetDesc(&vd)))
 							{
+								if ((vd.uFlags & D3D_SVF_USED) != 0 && vd.Name && strcmp(vd.Name, "ssfx_jitter") == 0)
+									m_usesSsfxJitter = true;
 								SShaderVarInfo svi{};
 								svi.name = vd.Name ? vd.Name : "";
 								svi.offset = vd.StartOffset;
