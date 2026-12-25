@@ -97,10 +97,14 @@ enum class ECoreParams : u8
 	lua_studio,
 	clear_cs_constants,
 
-    //.peak volumetrics
-    volumetric1,
-    volumetric2,
-    volumetric4,
+	//.peak volumetrics
+	volumetric1,
+	volumetric2,
+	volumetric4,
+
+	// Cache controls
+	no_dltx_cache,
+	no_string_cache,
 };
 
 namespace xrParams {

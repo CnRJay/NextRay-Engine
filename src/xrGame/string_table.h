@@ -38,3 +38,5 @@ private:
 	static STRING_VALUE ParseLine(LPCSTR str, LPCSTR key, bool bFirst);
 	static STRING_TABLE_DATA* pData;
 };
+
+extern BOOL g_string_table_cache;

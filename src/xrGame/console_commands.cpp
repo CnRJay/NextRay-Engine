@@ -154,6 +154,7 @@ extern BOOL npc_dont_drop_weapons_on_death; // Verdatim
 extern BOOL firstPersonDeath;
 extern BOOL pseudogiantCanDamageObjects;
 extern BOOL use_english_text_for_missing_translations;
+extern BOOL g_string_table_cache;
 namespace crash_saving {
 	extern BOOL enabled;
 	extern int saveCountMax;
@@ -173,6 +174,7 @@ extern BOOL print_bone_warnings;
 extern BOOL print_ik_warnings;
 extern BOOL print_dltx_warnings;
 extern BOOL dltx_use_cache;
+extern BOOL dltx_disk_cache;
 extern BOOL poltergeist_spawn_corpse_on_death;
 extern BOOL useNewZoomDeltaAlgorithm;
 extern BOOL g_aimmode_remember;
@@ -3535,6 +3537,7 @@ void CCC_RegisterCommands()
 
 	// demonized: use_english_text_for_missing_translations
 	CMD4(CCC_Integer, "use_english_text_for_missing_translations", &use_english_text_for_missing_translations, 0, 1);
+	CMD4(CCC_Integer, "g_string_table_cache", &g_string_table_cache, 0, 1);
 
 	//First Person Death
 	CMD4(CCC_Integer, "first_person_death", &firstPersonDeath, 0, 1);
@@ -3585,6 +3588,7 @@ void CCC_RegisterCommands()
 
 	// Use DLTX Cache
 	CMD1(CCC_DLTXCache, "dltx_use_cache");
+	CMD4(CCC_Integer, "dltx_disk_cache", &dltx_disk_cache, 0, 1);
 
 	// Ignore "no renderer type set for hanging-lamp" error
 	CMD4(CCC_Integer, "hanging_lamp_ignore_match_configuration", &alifeObjectHangingLampIgnoreMatchConfiguration, 0, 1);

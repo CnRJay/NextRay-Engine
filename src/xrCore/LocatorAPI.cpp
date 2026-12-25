@@ -215,6 +215,7 @@ CLocatorAPI::CLocatorAPI()
 	dwAllocGranularity = sys_inf.dwAllocationGranularity;
 	m_iLockRescan = 0;
 	dwOpenCounter = 0;
+	m_archive_epoch = 0;
 }
 
 CLocatorAPI::~CLocatorAPI()
@@ -223,7 +224,7 @@ CLocatorAPI::~CLocatorAPI()
 	_dump_open_files(1);
 }
 
-void CLocatorAPI::RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif)
+void CLocatorAPI::RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif, u64 modif64)
 {
 	string_path temp_file_name;
 	xr_strcpy(temp_file_name, sizeof(temp_file_name), name);
@@ -237,6 +238,7 @@ void CLocatorAPI::RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 siz
 	desc.size_real = size_real;
 	desc.size_compressed = size_compressed;
 	desc.modif = modif & (~u32(0x3));
+	desc.modif64 = modif64;
 
 	{
 		files_it I = m_files.find(desc);
@@ -281,6 +283,7 @@ void CLocatorAPI::RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 siz
 			desc.size_real = 0;
 			desc.size_compressed = 0;
 			desc.modif = u32(-1);
+			desc.modif64 = 0;
 			m_files.insert(desc);
 		}
 		// during FS init every registered folder already has its parents (later, file_rename and unloads can break that)
@@ -294,11 +297,11 @@ void CLocatorAPI::RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 siz
 	}
 }
 
-void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif)
+void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif, u64 modif64)
 {
 	check_pathes();
 	xrSRWLockGuard guard(m_files_lock);
-	RegisterNoLock(name, vfs, crc, ptr, size_real, size_compressed, modif);
+	RegisterNoLock(name, vfs, crc, ptr, size_real, size_compressed, modif, modif64);
 }
 
 IReader* open_chunk(void* ptr, u32 ID)
@@ -490,6 +493,7 @@ void CLocatorAPI::ProcessArchive(LPCSTR _path)
 	{
 		xrSRWLockGuard guard(m_files_lock);
 		m_archives.push_back(archive());
+		m_archive_epoch.fetch_add(1, std::memory_order_release);
 	}
 	archive& A = m_archives.back();
 	A.vfs_idx = m_archives.size() - 1;
@@ -517,6 +521,11 @@ void CLocatorAPI::ProcessArchive(LPCSTR _path)
 		LoadArchive(A);
 	else
 		A.close();
+
+	{
+		xrSRWLockGuard guard(m_files_lock);
+		m_archive_epoch.fetch_add(1, std::memory_order_release);
+	}
 }
 
 void CLocatorAPI::unload_archive(CLocatorAPI::archive& A)
@@ -539,6 +548,7 @@ void CLocatorAPI::unload_archive(CLocatorAPI::archive& A)
 		}
 		// In-flight opens and streams retain shared ownership of the mapping.
 		A.close();
+		m_archive_epoch.fetch_add(1, std::memory_order_release);
 	}
 	// Logging and freeing names need not block every file lookup.
 	for (LPSTR name : removed)
@@ -561,6 +571,7 @@ bool CLocatorAPI::load_all_unloaded_archives()
 		if (A.hSrcFile == NULL)
 		{
 			LoadArchive(A);
+			m_archive_epoch.fetch_add(1, std::memory_order_release);
 			res = true;
 		}
 	}
@@ -636,6 +647,7 @@ namespace
 		xr_string name;
 		u32 size = 0;
 		u32 mtime = 0;
+		u64 mtime64 = 0;
 		bool isDir = false;
 		bool isArchive = false;
 		int childIdx = -1;
@@ -717,6 +729,7 @@ namespace
 			e.name = fname;
 			e.size = ffd.nFileSizeLow;
 			e.mtime = FileTimeToUnix(ffd.ftLastWriteTime);
+			e.mtime64 = (static_cast<u64>(ffd.ftLastWriteTime.dwHighDateTime) << 32) | static_cast<u64>(ffd.ftLastWriteTime.dwLowDateTime);
 			e.isDir = isDir;
 			if (!isDir)
 			{
@@ -937,6 +950,7 @@ bool CLocatorAPI::Recurse(const char* path)
 					xrSRWLockGuard guard(m_files_lock);
 					pa.arch.vfs_idx = m_archives.size();
 					m_archives.push_back(std::move(pa.arch));
+					m_archive_epoch.fetch_add(1, std::memory_order_release);
 				}
 				archive& A = m_archives.back();
 				if (doLoad && pa.toc)
@@ -950,7 +964,7 @@ bool CLocatorAPI::Recurse(const char* path)
 			{
 				check_pathes();
 				xrSRWLockGuard guard(m_files_lock);
-				RegisterNoLock(full, 0xffffffff, 0, 0, e.size, e.size, e.mtime);
+				RegisterNoLock(full, 0xffffffff, 0, 0, e.size, e.size, e.mtime, e.mtime64);
 			}
 		}
 
@@ -1246,6 +1260,7 @@ void CLocatorAPI::_destroy()
 		a_it->close();
 	}
 	m_archives.clear();
+	m_archive_epoch.fetch_add(1, std::memory_order_release);
 }
 
 const CLocatorAPI::file* CLocatorAPI::exist(const char* fn)
@@ -1420,6 +1435,219 @@ int CLocatorAPI::file_list(FS_FileSet& dest, LPCSTR path, u32 flags, LPCSTR mask
 		}
 	}
 	return dest.size();
+}
+
+bool CLocatorAPI::get_file_stamp(LPCSTR full_path, SFileStamp& out)
+{
+	if (!full_path || !full_path[0])
+		return false;
+
+	check_pathes();
+
+	string_path norm;
+	xr_strcpy(norm, sizeof(norm), full_path);
+	for (char* p = norm; *p; ++p)
+	{
+		if (*p == '/')
+			*p = '\\';
+	}
+	xr_strlwr(norm);
+
+	file desc;
+	desc.name = norm;
+
+	xrSRWLockGuard guard(m_files_lock, true);
+	files_it I = m_files.find(desc);
+	if (I == m_files.end())
+		return false;
+
+	const size_t nameLen = xr_strlen(I->name);
+	if (nameLen == 0 || I->name[nameLen - 1] == '\\')
+		return false;
+
+	out.name.assign(I->name, nameLen);
+	out.vfs = I->vfs;
+	out.size_real = I->size_real;
+	out.size_compressed = I->size_compressed;
+	out.crc = I->crc;
+	out.modif64 = I->modif64;
+	return true;
+}
+
+void CLocatorAPI::collect_file_stamps(LPCSTR path, u32 flags, LPCSTR mask, xr_vector<SFileStamp>& out)
+{
+	out.clear();
+	if (!path || !path[0] || !flags)
+		return;
+
+	check_pathes();
+
+	string_path N;
+	if (path_exist(path))
+	{
+		update_path(N, path, "");
+	}
+	else
+	{
+		xr_strcpy(N, sizeof(N), path);
+		for (char* p = N; *p; ++p)
+		{
+			if (*p == '/')
+				*p = '\\';
+		}
+		xr_strlwr(N);
+		const size_t nLen = xr_strlen(N);
+		if (nLen > 0 && N[nLen - 1] != '\\' && nLen + 1 < sizeof(N))
+		{
+			N[nLen] = '\\';
+			N[nLen + 1] = 0;
+		}
+	}
+
+	SStringVec masks;
+	if (mask && mask[0])
+	{
+		xr_string lowerMask(mask);
+		for (char& ch : lowerMask)
+		{
+			if (ch == '/')
+				ch = '\\';
+			else if (ch >= 'A' && ch <= 'Z')
+				ch = static_cast<char>(ch + ('a' - 'A'));
+		}
+		_SequenceToList(masks, lowerMask.c_str());
+	}
+	const bool b_mask = !masks.empty();
+
+	const size_t base_len = xr_strlen(N);
+	file desc;
+	desc.name = N;
+
+	xrSRWLockGuard guard(m_files_lock, true);
+	for (files_it I = m_files.lower_bound(desc); I != m_files.end(); ++I)
+	{
+		const file& entry = *I;
+		if (0 != strncmp(entry.name, N, base_len))
+			break;
+
+		const size_t entry_len = xr_strlen(entry.name);
+		if (entry_len <= base_len)
+			continue;
+
+		LPCSTR entry_begin = entry.name + base_len;
+		LPCSTR end_symbol = entry.name + entry_len - 1;
+		if (*end_symbol != '\\')
+		{
+			if ((flags & FS_ListFiles) == 0)
+				continue;
+			if ((flags & FS_RootOnly) && strchr(entry_begin, '\\'))
+				continue;
+			if (b_mask)
+			{
+				bool bOK = false;
+				for (const auto& m : masks)
+				{
+					if (PatternMatch(entry_begin, m.c_str()))
+					{
+						bOK = true;
+						break;
+					}
+				}
+				if (!bOK)
+					continue;
+			}
+		}
+		else
+		{
+			if ((flags & FS_ListFolders) == 0)
+				continue;
+			if ((flags & FS_RootOnly) && (strchr(entry_begin, '\\') != end_symbol))
+				continue;
+		}
+
+		SFileStamp st;
+		st.name.assign(entry_begin, entry_len - base_len);
+		st.vfs = entry.vfs;
+		st.size_real = entry.size_real;
+		st.size_compressed = entry.size_compressed;
+		st.crc = entry.crc;
+		st.modif64 = entry.modif64;
+		out.push_back(std::move(st));
+	}
+}
+
+u64 CLocatorAPI::get_archive_signature()
+{
+	xrCriticalSectionGuard sigGuard(m_archive_sig_lock);
+
+	const u32 curEpoch = m_archive_epoch.load(std::memory_order_acquire);
+	if (m_archive_signature_count != size_t(-1) && m_archive_signature_epoch == curEpoch)
+		return m_archive_signature;
+
+	struct SArchiveSnapshot
+	{
+		xr_string path;
+		u32 size = 0;
+		u8 isOpen = 0;
+	};
+	xr_vector<SArchiveSnapshot> snap;
+	{
+		xrSRWLockGuard guard(m_files_lock, true);
+		snap.reserve(m_archives.size());
+		for (const auto& a : m_archives)
+		{
+			SArchiveSnapshot s;
+			if (a.path.size())
+				s.path.assign(a.path.c_str(), a.path.size());
+			s.size = a.size;
+			s.isOpen = (a.hSrcFile != nullptr) ? 1 : 0;
+			snap.push_back(std::move(s));
+		}
+	}
+
+	u64 h = 14695981039346656037ULL;
+	auto mixBytes = [&h](const void* data, size_t len) {
+		const u8* p = static_cast<const u8*>(data);
+		for (size_t i = 0; i < len; ++i)
+		{
+			h ^= p[i];
+			h *= 1099511628211ULL;
+		}
+	};
+	auto mixVal = [&mixBytes](const auto& v) {
+		mixBytes(&v, sizeof(v));
+	};
+
+	const u32 count = static_cast<u32>(snap.size());
+	mixVal(count);
+	for (const auto& s : snap)
+	{
+		const u32 pathLen = static_cast<u32>(s.path.size());
+		mixVal(pathLen);
+		if (pathLen)
+			mixBytes(s.path.data(), pathLen);
+		mixVal(s.size);
+		mixVal(s.isOpen);
+
+		u64 mtime64 = 0;
+		u64 diskSize = 0;
+		if (!s.path.empty())
+		{
+			WIN32_FILE_ATTRIBUTE_DATA fad;
+			if (GetFileAttributesExA(s.path.c_str(), GetFileExInfoStandard, &fad))
+			{
+				mtime64 = (static_cast<u64>(fad.ftLastWriteTime.dwHighDateTime) << 32) | static_cast<u64>(fad.ftLastWriteTime.dwLowDateTime);
+				diskSize = (static_cast<u64>(fad.nFileSizeHigh) << 32) | static_cast<u64>(fad.nFileSizeLow);
+			}
+		}
+		mixVal(mtime64);
+		mixVal(diskSize);
+	}
+
+	m_archive_signature = h;
+	m_archive_signature_count = snap.size();
+	m_archive_signature_epoch = curEpoch;
+	return m_archive_signature;
 }
 
 void CLocatorAPI::check_cached_files(LPSTR fname, const u32& fname_size, const file& desc, LPCSTR& source_name)
@@ -1815,9 +2043,18 @@ void CLocatorAPI::w_close(IWriter*& S)
 
 		if (bReg)
 		{
-			struct _stat st;
-			if (_stat(fname, &st) == 0)
-				Register(fname, 0xffffffff, 0, 0, st.st_size, st.st_size, (u32)st.st_mtime);
+			WIN32_FILE_ATTRIBUTE_DATA fad;
+			if (GetFileAttributesExA(fname, GetFileExInfoStandard, &fad))
+			{
+				const u64 mtime64 = (static_cast<u64>(fad.ftLastWriteTime.dwHighDateTime) << 32) | static_cast<u64>(fad.ftLastWriteTime.dwLowDateTime);
+				Register(fname, 0xffffffff, 0, 0, fad.nFileSizeLow, fad.nFileSizeLow, FileTimeToUnix(fad.ftLastWriteTime), mtime64);
+			}
+			else
+			{
+				struct _stat st;
+				if (_stat(fname, &st) == 0)
+					Register(fname, 0xffffffff, 0, 0, st.st_size, st.st_size, (u32)st.st_mtime);
+			}
 		}
 	}
 }
@@ -2049,6 +2286,7 @@ void CLocatorAPI::set_file_age(LPCSTR nm, u32 age)
 		{
 			file& F = (file&)*I;
 			F.modif = age;
+			F.modif64 = static_cast<u64>(age) * 10000000ULL + 116444736000000000ULL;
 		}
 	}
 }

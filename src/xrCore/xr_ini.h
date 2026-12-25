@@ -95,8 +95,12 @@ private:
 	// Lock-free O(1) section lookup index built once on load for INIs with >= 32 sections
 	// (cleared on DATA.insert/erase so const lookups never mutate it and stay 100% thread-safe).
 	xr_unordered_flat_map<std::string_view, u32> m_section_index;
+	struct SDltxDepRecorder;
+	SDltxDepRecorder* m_depRecorder = nullptr;
 	void RebuildSectionIndex();
 	int FindSectionIndex(LPCSTR S) const;
+	bool TryLoadDiskCache();
+	void SaveDiskCache(const SDltxDepRecorder& deps) const;
 	void Load(IReader* F, LPCSTR path
 #ifndef _EDITOR
 	          , allow_include_func_t allow_include_func = NULL
@@ -361,3 +365,4 @@ public:
 // Main configuration file
 extern XRCORE_API CInifile const* pSettings;
 extern XRCORE_API CInifile const* pSettingsAuth;
+extern XRCORE_API BOOL dltx_disk_cache;

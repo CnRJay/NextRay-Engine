@@ -28,6 +28,17 @@ public:
 		u32 size_real; //
 		u32 size_compressed; // if (size_real==size_compressed) - uncompressed
 		u32 modif; // for editor
+		u64 modif64 = 0; // raw unmasked 64-bit NTFS FILETIME (0 for folders/archive entries)
+	};
+
+	struct SFileStamp
+	{
+		xr_string name;
+		u32 vfs = 0xffffffff;
+		u32 size_real = 0;
+		u32 size_compressed = 0;
+		u32 crc = 0;
+		u64 modif64 = 0;
 	};
 
 	struct archive
@@ -81,8 +92,14 @@ private:
 	xrCriticalSection m_auth_lock;
 	u64 m_auth_code;
 
-	void Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif);
-	void RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif);
+	xrCriticalSection m_archive_sig_lock;
+	u64 m_archive_signature = 0;
+	size_t m_archive_signature_count = size_t(-1);
+	u32 m_archive_signature_epoch = u32(-1);
+	xr_atomic_u32 m_archive_epoch;
+
+	void Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif, u64 modif64 = 0);
+	void RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif, u64 modif64 = 0);
 	void ProcessArchive(LPCSTR path);
 	void LoadArchiveFromToc(archive& A, IReader* toc, LPCSTR entrypoint = NULL);
 	void ProcessOne(LPCSTR path, const _finddata_t& entry);
@@ -196,6 +213,11 @@ public:
 	LPCSTR update_path(string_path& dest, LPCSTR initial, LPCSTR src);
 
 	int file_list(FS_FileSet& dest, LPCSTR path, u32 flags = FS_ListFiles, LPCSTR mask = 0);
+
+	// Zero-syscall metadata helpers for on-disk caches (hold m_files_lock shared once)
+	bool get_file_stamp(LPCSTR full_path, SFileStamp& out);
+	void collect_file_stamps(LPCSTR path, u32 flags, LPCSTR mask, xr_vector<SFileStamp>& out);
+	u64 get_archive_signature();
 
 	bool load_all_unloaded_archives();
 	void unload_archive(archive& A);

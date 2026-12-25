@@ -3,6 +3,7 @@
 
 #include "fs_internal.h"
 
+#include <atomic>
 #include <functional>
 #include <regex>
 #include <unordered_map>
@@ -108,28 +109,831 @@ BOOL CInifile::Sect::line_exist(LPCSTR L, LPCSTR* val)
 
 // Initialize the static cache member
 BOOL dltx_use_cache = TRUE;
+XRCORE_API BOOL dltx_disk_cache = TRUE;
 xr_unordered_flat_map<xr_string, CInifile::CachedIniData> CInifile::CachedData;
 xrCriticalSection CInifile::CacheCS;
+
+namespace
+{
+	static constexpr u32 DLTX_CACHE_MAGIC = 0x58544C44u; // 'DLTX'
+	static constexpr u32 DLTX_CACHE_VERSION = 1u;
+	static constexpr u32 DLTX_CACHE_NULL_STR = 0xFFFFFFFFu;
+	static constexpr u64 DLTX_CACHE_MAX_BYTES = 256ULL * 1024ULL * 1024ULL;
+
+#pragma pack(push, 1)
+	struct SDltxCacheHeader
+	{
+		u32 magic;
+		u32 version;
+		u64 pathHash;
+		u64 archiveSig;
+		u32 flags;
+		u32 fileDepCount;
+		u32 dirScanDepCount;
+		u32 sectionCount;
+		u32 parentsCount;
+		u32 stringCount;
+		u32 stringPoolBytes;
+		u64 payloadCrc64;
+	};
+#pragma pack(pop)
+
+	static inline u64 Fnv1a64(const void* data, size_t len, u64 h = 14695981039346656037ULL) noexcept
+	{
+		const u8* p = static_cast<const u8*>(data);
+		for (size_t i = 0; i < len; ++i)
+		{
+			h ^= p[i];
+			h *= 1099511628211ULL;
+		}
+		return h;
+	}
+
+	static inline void Fnv1a64MixBytes(u64& h, const void* data, size_t len) noexcept
+	{
+		h = Fnv1a64(data, len, h);
+	}
+
+	template <typename T>
+	static inline void Fnv1a64MixVal(u64& h, const T& v) noexcept
+	{
+		h = Fnv1a64(&v, sizeof(v), h);
+	}
+
+	static inline bool HasLtxExtension(LPCSTR path) noexcept
+	{
+		if (!path)
+			return false;
+		const size_t len = xr_strlen(path);
+		return len >= 4 && _stricmp(path + len - 4, ".ltx") == 0;
+	}
+
+	static xr_string NormalizePathLower(LPCSTR path)
+	{
+		xr_string res;
+		if (!path || !path[0])
+			return res;
+		const size_t len = xr_strlen(path);
+		res.resize(len);
+		for (size_t i = 0; i < len; ++i)
+		{
+			unsigned char c = static_cast<unsigned char>(path[i]);
+			if (c == '/')
+				c = '\\';
+			else if (c >= 'A' && c <= 'Z')
+				c = static_cast<unsigned char>(c + ('a' - 'A'));
+			res[i] = static_cast<char>(c);
+		}
+		return res;
+	}
+
+	static shared_str MakeLowerTrimmedFilename(LPCSTR path)
+	{
+		if (!path || !path[0])
+			return shared_str("");
+
+		const char* start = path;
+		for (const char* p = path; *p; ++p)
+		{
+			if (*p == '\\' || *p == '/')
+				start = p + 1;
+		}
+
+		auto isTrimWs = [](unsigned char c) noexcept {
+			return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+		};
+
+		const char* end = start + xr_strlen(start);
+		while (start < end && isTrimWs(static_cast<unsigned char>(*start)))
+			++start;
+		while (end > start && isTrimWs(static_cast<unsigned char>(*(end - 1))))
+			--end;
+
+		const size_t len = static_cast<size_t>(end - start);
+		if (len == 0)
+			return shared_str("");
+
+		char stackBuf[512];
+		if (len < sizeof(stackBuf))
+		{
+			for (size_t i = 0; i < len; ++i)
+			{
+				const unsigned char c = static_cast<unsigned char>(start[i]);
+				stackBuf[i] = static_cast<char>((c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c);
+			}
+			stackBuf[len] = 0;
+			return shared_str(stackBuf);
+		}
+
+		xr_string heapBuf;
+		heapBuf.resize(len);
+		for (size_t i = 0; i < len; ++i)
+		{
+			const unsigned char c = static_cast<unsigned char>(start[i]);
+			heapBuf[i] = static_cast<char>((c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c);
+		}
+		return shared_str(heapBuf.c_str());
+	}
+
+	static shared_str MakeLowerSlice(const char* begin, const char* end)
+	{
+		const size_t len = (end > begin) ? static_cast<size_t>(end - begin) : 0;
+		char stackBuf[512];
+		if (len < sizeof(stackBuf))
+		{
+			for (size_t i = 0; i < len; ++i)
+			{
+				const unsigned char c = static_cast<unsigned char>(begin[i]);
+				stackBuf[i] = static_cast<char>((c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c);
+			}
+			stackBuf[len] = 0;
+			return shared_str(stackBuf);
+		}
+
+		xr_string heapBuf;
+		heapBuf.resize(len);
+		for (size_t i = 0; i < len; ++i)
+		{
+			const unsigned char c = static_cast<unsigned char>(begin[i]);
+			heapBuf[i] = static_cast<char>((c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c);
+		}
+		return shared_str(heapBuf.c_str());
+	}
+
+#ifndef NO_FS_SCAN
+	static bool BuildDltxCachePath(LPCSTR fileName, string_path& outPath, u64& outPathHash)
+	{
+		if (!xr_FS || !FS.path_exist("$app_data_root$") || !fileName || !fileName[0])
+			return false;
+
+		const xr_string norm = NormalizePathLower(fileName);
+		outPathHash = Fnv1a64(norm.data(), norm.size());
+
+		string64 rel;
+		xr_sprintf(rel, sizeof(rel), "cache\\dltx_%016llx.dltc", static_cast<unsigned long long>(outPathHash));
+		FS.update_path(outPath, "$app_data_root$", rel);
+		return true;
+	}
+
+	static u64 ComputeDirScanHash(const xr_vector<CLocatorAPI::SFileStamp>& stamps)
+	{
+		u64 h = 14695981039346656037ULL;
+		const u32 count = static_cast<u32>(stamps.size());
+		Fnv1a64MixVal(h, count);
+		for (const auto& s : stamps)
+		{
+			const u32 nameLen = static_cast<u32>(s.name.size());
+			Fnv1a64MixVal(h, nameLen);
+			if (nameLen)
+				Fnv1a64MixBytes(h, s.name.data(), nameLen);
+			Fnv1a64MixVal(h, s.vfs);
+			Fnv1a64MixVal(h, s.size_real);
+			Fnv1a64MixVal(h, s.size_compressed);
+			Fnv1a64MixVal(h, s.crc);
+			Fnv1a64MixVal(h, s.modif64);
+		}
+		return h;
+	}
+
+	static bool ReadWholeFile(LPCSTR path, xr_vector<u8>& out, u64 maxBytes)
+	{
+		out.clear();
+		HANDLE hFile = CreateFileA(
+			path,
+			GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_DELETE,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+			nullptr);
+		if (hFile == INVALID_HANDLE_VALUE)
+			return false;
+
+		LARGE_INTEGER liSize{};
+		if (!GetFileSizeEx(hFile, &liSize) || liSize.QuadPart <= 0 || static_cast<u64>(liSize.QuadPart) > maxBytes)
+		{
+			CloseHandle(hFile);
+			return false;
+		}
+
+		const size_t totalSize = static_cast<size_t>(liSize.QuadPart);
+		out.resize(totalSize);
+
+		size_t offset = 0;
+		while (offset < totalSize)
+		{
+			const DWORD toRead = static_cast<DWORD>(std::min<size_t>(totalSize - offset, 64u * 1024u * 1024u));
+			DWORD bytesRead = 0;
+			if (!ReadFile(hFile, out.data() + offset, toRead, &bytesRead, nullptr) || bytesRead == 0)
+			{
+				CloseHandle(hFile);
+				out.clear();
+				return false;
+			}
+			offset += bytesRead;
+		}
+
+		CloseHandle(hFile);
+		return true;
+	}
+
+	static bool WriteFileAtomic(LPCSTR finalPath, const void* data, size_t size)
+	{
+		VerifyPath(finalPath);
+
+		static std::atomic<u32> s_tmpSeq{ 0 };
+		const u32 seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
+		string_path tmpPath;
+		xr_sprintf(tmpPath, sizeof(tmpPath), "%s.%lu.%lu.%u.tmp",
+			finalPath,
+			static_cast<unsigned long>(GetCurrentProcessId()),
+			static_cast<unsigned long>(GetCurrentThreadId()),
+			seq);
+
+		HANDLE hFile = CreateFileA(
+			tmpPath,
+			GENERIC_WRITE,
+			0,
+			nullptr,
+			CREATE_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		if (hFile == INVALID_HANDLE_VALUE)
+			return false;
+
+		const u8* ptr = static_cast<const u8*>(data);
+		size_t offset = 0;
+		bool ok = true;
+		while (offset < size)
+		{
+			const DWORD toWrite = static_cast<DWORD>(std::min<size_t>(size - offset, 64u * 1024u * 1024u));
+			DWORD written = 0;
+			if (!WriteFile(hFile, ptr + offset, toWrite, &written, nullptr) || written != toWrite)
+			{
+				ok = false;
+				break;
+			}
+			offset += written;
+		}
+		CloseHandle(hFile);
+
+		if (!ok)
+		{
+			DeleteFileA(tmpPath);
+			return false;
+		}
+
+		if (!MoveFileExA(tmpPath, finalPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			DeleteFileA(tmpPath);
+			return false;
+		}
+
+		return true;
+	}
+
+	struct SBinReader
+	{
+		const u8* cur = nullptr;
+		const u8* end = nullptr;
+
+		bool ReadBytes(void* dst, size_t n) noexcept
+		{
+			if (n > static_cast<size_t>(end - cur))
+				return false;
+			if (n)
+				CopyMemory(dst, cur, n);
+			cur += n;
+			return true;
+		}
+
+		template <typename T>
+		bool ReadVal(T& out) noexcept
+		{
+			return ReadBytes(&out, sizeof(T));
+		}
+
+		bool ReadString(xr_string& out, u32 maxLen)
+		{
+			u32 len = 0;
+			if (!ReadVal(len) || len > maxLen || len > static_cast<size_t>(end - cur))
+				return false;
+			out.assign(reinterpret_cast<const char*>(cur), len);
+			cur += len;
+			return true;
+		}
+	};
+
+	struct SBinWriter
+	{
+		xr_vector<u8>& buf;
+
+		void WriteBytes(const void* src, size_t n)
+		{
+			if (!n)
+				return;
+			const size_t pos = buf.size();
+			buf.resize(pos + n);
+			CopyMemory(buf.data() + pos, src, n);
+		}
+
+		template <typename T>
+		void WriteVal(const T& v)
+		{
+			WriteBytes(&v, sizeof(T));
+		}
+
+		void WriteString(const xr_string& s)
+		{
+			const u32 len = static_cast<u32>(s.size());
+			WriteVal(len);
+			if (len)
+				WriteBytes(s.data(), len);
+		}
+	};
+#endif // !NO_FS_SCAN
+}
+
+struct CInifile::SDltxDepRecorder
+{
+#ifndef NO_FS_SCAN
+	struct SDirScanDep
+	{
+		xr_string dir;
+		xr_string mask;
+		u32 flags = 0;
+		u32 matchCount = 0;
+		u64 matchHash = 0;
+	};
+
+	xr_vector<CLocatorAPI::SFileStamp> fileDeps;
+	xr_unordered_flat_set<xr_string> seenFiles;
+	xr_vector<SDirScanDep> dirScanDeps;
+	xr_unordered_flat_set<xr_string> seenScans;
+	bool valid = true;
+
+	void RecordFile(LPCSTR path)
+	{
+		if (!valid || !path || !path[0] || !xr_FS)
+		{
+			valid = false;
+			return;
+		}
+		xr_string norm = NormalizePathLower(path);
+		if (!seenFiles.emplace(norm).second)
+			return;
+
+		CLocatorAPI::SFileStamp st;
+		if (!FS.get_file_stamp(norm.c_str(), st))
+		{
+			valid = false;
+			return;
+		}
+		fileDeps.push_back(std::move(st));
+	}
+
+	void RecordDirScan(LPCSTR dir, u32 flags, LPCSTR mask)
+	{
+		if (!valid || !dir || !dir[0] || !xr_FS)
+		{
+			valid = false;
+			return;
+		}
+		xr_string normDir = NormalizePathLower(dir);
+		if (!normDir.empty() && normDir.back() != '\\')
+			normDir.push_back('\\');
+		xr_string normMask = mask ? NormalizePathLower(mask) : xr_string();
+
+		xr_string key;
+		key.reserve(normDir.size() + normMask.size() + 16);
+		key += normDir;
+		key.push_back('\x1f');
+		key += normMask;
+		char flagsBuf[16];
+		xr_sprintf(flagsBuf, sizeof(flagsBuf), "\x1f%u", flags);
+		key += flagsBuf;
+		if (!seenScans.emplace(std::move(key)).second)
+			return;
+
+		xr_vector<CLocatorAPI::SFileStamp> stamps;
+		FS.collect_file_stamps(normDir.c_str(), flags, normMask.empty() ? nullptr : normMask.c_str(), stamps);
+
+		SDirScanDep dep;
+		dep.dir = std::move(normDir);
+		dep.mask = std::move(normMask);
+		dep.flags = flags;
+		dep.matchCount = static_cast<u32>(stamps.size());
+		dep.matchHash = ComputeDirScanHash(stamps);
+		dirScanDeps.push_back(std::move(dep));
+	}
+#else
+	bool valid = false;
+#endif
+};
+
 void CInifile::InvalidateCache(LPCSTR path) {
 	if (path && path[0])
 	{
 		xr_string FileName(path);
 		toLowerCase(FileName);
-		xrCriticalSectionGuard g(CacheCS);
-		CachedData.erase(FileName);
+		{
+			xrCriticalSectionGuard g(CacheCS);
+			CachedData.erase(FileName);
+		}
+#ifndef NO_FS_SCAN
+		string_path cachePath;
+		u64 pathHash = 0;
+		if (BuildDltxCachePath(path, cachePath, pathHash))
+			DeleteFileA(cachePath);
+#endif
 	}
 	else
 	{
-		xrCriticalSectionGuard g(CacheCS);
-		for (auto& p : CachedData)
 		{
-			p.second.data.clear();
-			p.second.parents.clear();
+			xrCriticalSectionGuard g(CacheCS);
+			for (auto& p : CachedData)
+			{
+				p.second.data.clear();
+				p.second.parents.clear();
+			}
+			CachedData.clear();
+			CachedData.rehash(0);
 		}
-		CachedData.clear();
-		CachedData.rehash(0);
+#ifndef NO_FS_SCAN
+		if (xr_FS && FS.path_exist("$app_data_root$"))
+		{
+			string_path cacheDir;
+			FS.update_path(cacheDir, "$app_data_root$", "cache\\");
+			string_path pattern;
+			strconcat(sizeof(pattern), pattern, cacheDir, "dltx_*.dltc");
+			WIN32_FIND_DATAA ffd;
+			HANDLE hFind = FindFirstFileA(pattern, &ffd);
+			if (hFind != INVALID_HANDLE_VALUE)
+			{
+				do
+				{
+					if (!(ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+					{
+						string_path full;
+						strconcat(sizeof(full), full, cacheDir, ffd.cFileName);
+						DeleteFileA(full);
+					}
+				} while (FindNextFileA(hFind, &ffd));
+				FindClose(hFind);
+			}
+		}
+#endif
 	}
 };
+
+bool CInifile::TryLoadDiskCache()
+{
+#ifdef NO_FS_SCAN
+	return false;
+#else
+	PROF_EVENT("CInifile::TryLoadDiskCache", PROF_CAT(IO));
+	CTimer timer;
+	timer.Start();
+
+	string_path cachePath;
+	u64 expectedPathHash = 0;
+	if (!BuildDltxCachePath(m_file_name, cachePath, expectedPathHash))
+		return false;
+
+	xr_vector<u8> buf;
+	if (!ReadWholeFile(cachePath, buf, DLTX_CACHE_MAX_BYTES))
+		return false;
+
+	if (buf.size() < sizeof(SDltxCacheHeader))
+		return false;
+
+	SDltxCacheHeader hdr{};
+	CopyMemory(&hdr, buf.data(), sizeof(hdr));
+
+	const u32 expectedFlags = m_flags.test(eReadOnly) ? 1u : 0u;
+	if (hdr.magic != DLTX_CACHE_MAGIC ||
+		hdr.version != DLTX_CACHE_VERSION ||
+		hdr.pathHash != expectedPathHash ||
+		hdr.flags != expectedFlags ||
+		hdr.archiveSig != FS.get_archive_signature())
+	{
+		return false;
+	}
+
+	const u8* payload = buf.data() + sizeof(SDltxCacheHeader);
+	const size_t payloadSize = buf.size() - sizeof(SDltxCacheHeader);
+	if (Fnv1a64(payload, payloadSize) != hdr.payloadCrc64)
+		return false;
+
+	if (hdr.fileDepCount == 0 ||
+		hdr.fileDepCount > 200000u ||
+		hdr.dirScanDepCount > 200000u ||
+		hdr.sectionCount > 2000000u ||
+		hdr.parentsCount > 2000000u ||
+		hdr.stringCount > 10000000u ||
+		hdr.stringPoolBytes > payloadSize)
+	{
+		return false;
+	}
+
+	SBinReader rd{ payload, payload + payloadSize };
+
+	// 1. Validate all file dependencies (zero syscalls)
+	CLocatorAPI::SFileStamp curStamp;
+	xr_string depPath;
+	for (u32 i = 0; i < hdr.fileDepCount; ++i)
+	{
+		u32 vfs = 0, size_real = 0, size_compressed = 0, crc = 0;
+		u64 modif64 = 0;
+		if (!rd.ReadString(depPath, sizeof(string_path) - 1) || depPath.empty() ||
+			!rd.ReadVal(vfs) || !rd.ReadVal(size_real) || !rd.ReadVal(size_compressed) ||
+			!rd.ReadVal(crc) || !rd.ReadVal(modif64))
+		{
+			return false;
+		}
+		if (i == 0 && Fnv1a64(depPath.data(), depPath.size()) != expectedPathHash)
+			return false;
+
+		if (!FS.get_file_stamp(depPath.c_str(), curStamp) ||
+			curStamp.vfs != vfs ||
+			curStamp.size_real != size_real ||
+			curStamp.size_compressed != size_compressed ||
+			curStamp.crc != crc ||
+			curStamp.modif64 != modif64)
+		{
+			return false;
+		}
+	}
+
+	// 2. Validate all directory scan dependencies (zero syscalls)
+	xr_vector<CLocatorAPI::SFileStamp> scanStamps;
+	xr_string scanDir, scanMask;
+	for (u32 i = 0; i < hdr.dirScanDepCount; ++i)
+	{
+		u32 scanFlags = 0, matchCount = 0;
+		u64 matchHash = 0;
+		if (!rd.ReadString(scanDir, sizeof(string_path) - 1) || scanDir.empty() ||
+			!rd.ReadString(scanMask, sizeof(string_path) - 1) ||
+			!rd.ReadVal(scanFlags) || !rd.ReadVal(matchCount) || !rd.ReadVal(matchHash))
+		{
+			return false;
+		}
+		FS.collect_file_stamps(scanDir.c_str(), scanFlags, scanMask.empty() ? nullptr : scanMask.c_str(), scanStamps);
+		if (scanStamps.size() != matchCount || ComputeDirScanHash(scanStamps) != matchHash)
+			return false;
+	}
+
+	// 3. Materialize deduplicated string table once into shared_str
+	if (hdr.stringPoolBytes > static_cast<size_t>(rd.end - rd.cur))
+		return false;
+	if (hdr.stringPoolBytes == 0 && hdr.stringCount != 0)
+		return false;
+
+	if (hdr.stringCount > hdr.stringPoolBytes)
+		return false;
+
+	const char* poolCur = reinterpret_cast<const char*>(rd.cur);
+	const char* const poolEnd = poolCur + hdr.stringPoolBytes;
+	rd.cur += hdr.stringPoolBytes;
+
+	xr_vector<shared_str> strTable;
+	strTable.reserve(hdr.stringCount);
+	for (u32 i = 0; i < hdr.stringCount; ++i)
+	{
+		if (poolCur >= poolEnd)
+			return false;
+		const void* nul = memchr(poolCur, '\0', static_cast<size_t>(poolEnd - poolCur));
+		if (!nul)
+			return false;
+		strTable.emplace_back(poolCur);
+		poolCur = static_cast<const char*>(nul) + 1;
+	}
+	if (poolCur != poolEnd)
+		return false;
+
+	auto resolveStr = [&strTable](u32 idx, shared_str& out) noexcept -> bool {
+		if (idx == DLTX_CACHE_NULL_STR)
+		{
+			out = shared_str(0);
+			return true;
+		}
+		if (idx >= strTable.size())
+			return false;
+		out = strTable[idx];
+		return true;
+	};
+
+	auto failCleanup = [this]() -> bool {
+		DATA.clear();
+		SectionParentsMap.clear();
+		m_section_index.clear();
+		return false;
+	};
+
+	// 4. Populate DATA in exact sorted order
+	if (static_cast<u64>(hdr.sectionCount) * 8ULL > static_cast<u64>(rd.end - rd.cur))
+		return failCleanup();
+	DATA.clear();
+	DATA.reserve(hdr.sectionCount);
+	for (u32 s = 0; s < hdr.sectionCount; ++s)
+	{
+		u32 nameIdx = 0, itemCount = 0;
+		if (!rd.ReadVal(nameIdx) || !rd.ReadVal(itemCount) || itemCount > 1000000u ||
+			static_cast<u64>(itemCount) * 20ULL > static_cast<u64>(rd.end - rd.cur))
+			return failCleanup();
+
+		DATA.emplace_back();
+		Sect& sect = DATA.back();
+		if (!resolveStr(nameIdx, sect.Name) || !sect.Name.c_str())
+			return failCleanup();
+		if (s > 0 && xr_strcmp(*DATA[s - 1].Name, *sect.Name) >= 0)
+			return failCleanup();
+
+		sect.Data.resize(itemCount);
+		for (u32 k = 0; k < itemCount; ++k)
+		{
+			u32 firstIdx = 0, secondIdx = 0, filenameIdx = 0, insertionIndex = 0;
+			s32 depth = 0;
+			if (!rd.ReadVal(firstIdx) || !rd.ReadVal(secondIdx) || !rd.ReadVal(filenameIdx) ||
+				!rd.ReadVal(depth) || !rd.ReadVal(insertionIndex))
+			{
+				return failCleanup();
+			}
+			Item& it = sect.Data[k];
+			if (!resolveStr(firstIdx, it.first) || !it.first.c_str() ||
+				!resolveStr(secondIdx, it.second) ||
+				!resolveStr(filenameIdx, it.filename))
+			{
+				return failCleanup();
+			}
+			if (k > 0 && xr_strcmp(*sect.Data[k - 1].first, *it.first) > 0)
+				return failCleanup();
+			it.depth = depth;
+			it.insertionIndex = insertionIndex;
+		}
+	}
+
+	// 5. Populate SectionParentsMap in exact inheritance order
+	if (static_cast<u64>(hdr.parentsCount) * 8ULL > static_cast<u64>(rd.end - rd.cur))
+		return failCleanup();
+	SectionParentsMap.clear();
+	SectionParentsMap.reserve(hdr.parentsCount);
+	for (u32 p = 0; p < hdr.parentsCount; ++p)
+	{
+		u32 sectNameIdx = 0, parentCount = 0;
+		if (!rd.ReadVal(sectNameIdx) || !rd.ReadVal(parentCount) || parentCount > 100000u ||
+			static_cast<u64>(parentCount) * 4ULL > static_cast<u64>(rd.end - rd.cur))
+			return failCleanup();
+
+		shared_str sectName;
+		if (!resolveStr(sectNameIdx, sectName) || !sectName.c_str())
+			return failCleanup();
+
+		RStringVec parents;
+		parents.resize(parentCount);
+		for (u32 j = 0; j < parentCount; ++j)
+		{
+			u32 parentIdx = 0;
+			if (!rd.ReadVal(parentIdx) || !resolveStr(parentIdx, parents[j]))
+				return failCleanup();
+		}
+		SectionParentsMap.emplace(std::move(sectName), std::move(parents));
+	}
+
+	if (rd.cur != rd.end)
+		return failCleanup();
+
+	RebuildSectionIndex();
+	Msg("[DLTX Cache] Loaded '%s' (%u sections, %u deps) in %.1f ms",
+		m_file_name,
+		static_cast<u32>(DATA.size()),
+		hdr.fileDepCount,
+		timer.GetElapsed_sec() * 1000.f);
+	return true;
+#endif // NO_FS_SCAN
+}
+
+void CInifile::SaveDiskCache(const SDltxDepRecorder& deps) const
+{
+#ifndef NO_FS_SCAN
+	PROF_EVENT("CInifile::SaveDiskCache", PROF_CAT(IO));
+	if (!deps.valid || deps.fileDeps.empty())
+		return;
+
+	string_path cachePath;
+	u64 pathHash = 0;
+	if (!BuildDltxCachePath(m_file_name, cachePath, pathHash))
+		return;
+
+	xr_unordered_flat_map<const str_value*, u32> strToIdx;
+	strToIdx.reserve(DATA.size() * 4 + 256);
+	xr_vector<u8> stringPool;
+	stringPool.reserve(DATA.size() * 64 + 4096);
+	u32 stringCount = 0;
+
+	auto internStr = [&](const shared_str& s) -> u32 {
+		const str_value* sv = s._get();
+		if (!sv)
+			return DLTX_CACHE_NULL_STR;
+		auto it = strToIdx.find(sv);
+		if (it != strToIdx.end())
+			return it->second;
+		const u32 idx = stringCount++;
+		strToIdx.emplace(sv, idx);
+		const char* cstr = sv->value ? sv->value : "";
+		const size_t len = sv->value ? (static_cast<size_t>(sv->length) + 1) : 1; // include NUL terminator
+		const size_t pos = stringPool.size();
+		stringPool.resize(pos + len);
+		CopyMemory(stringPool.data() + pos, cstr, len);
+		return idx;
+	};
+
+	xr_vector<u8> bodyBuf;
+	bodyBuf.reserve(DATA.size() * 128 + 4096);
+	SBinWriter bodyWr{ bodyBuf };
+
+	// Sections
+	for (const auto& sect : DATA)
+	{
+		bodyWr.WriteVal(internStr(sect.Name));
+		const u32 itemCount = static_cast<u32>(sect.Data.size());
+		bodyWr.WriteVal(itemCount);
+		for (const auto& it : sect.Data)
+		{
+			bodyWr.WriteVal(internStr(it.first));
+			bodyWr.WriteVal(internStr(it.second));
+			bodyWr.WriteVal(internStr(it.filename));
+			const s32 depth = static_cast<s32>(it.depth);
+			bodyWr.WriteVal(depth);
+			bodyWr.WriteVal(it.insertionIndex);
+		}
+	}
+
+	// SectionParentsMap
+	for (const auto& [sectName, parents] : SectionParentsMap)
+	{
+		bodyWr.WriteVal(internStr(sectName));
+		const u32 parentCount = static_cast<u32>(parents.size());
+		bodyWr.WriteVal(parentCount);
+		for (const auto& parent : parents)
+			bodyWr.WriteVal(internStr(parent));
+	}
+
+	// Assemble final file: Header + FileDeps + DirScanDeps + StringPool + Body
+	xr_vector<u8> fileBuf;
+	fileBuf.reserve(sizeof(SDltxCacheHeader) + deps.fileDeps.size() * 96 + deps.dirScanDeps.size() * 96 + stringPool.size() + bodyBuf.size());
+	fileBuf.resize(sizeof(SDltxCacheHeader));
+	SBinWriter wr{ fileBuf };
+
+	for (const auto& dep : deps.fileDeps)
+	{
+		wr.WriteString(dep.name);
+		wr.WriteVal(dep.vfs);
+		wr.WriteVal(dep.size_real);
+		wr.WriteVal(dep.size_compressed);
+		wr.WriteVal(dep.crc);
+		wr.WriteVal(dep.modif64);
+	}
+
+	for (const auto& scan : deps.dirScanDeps)
+	{
+		wr.WriteString(scan.dir);
+		wr.WriteString(scan.mask);
+		wr.WriteVal(scan.flags);
+		wr.WriteVal(scan.matchCount);
+		wr.WriteVal(scan.matchHash);
+	}
+
+	if (!stringPool.empty())
+		wr.WriteBytes(stringPool.data(), stringPool.size());
+	if (!bodyBuf.empty())
+		wr.WriteBytes(bodyBuf.data(), bodyBuf.size());
+
+	SDltxCacheHeader hdr{};
+	hdr.magic = DLTX_CACHE_MAGIC;
+	hdr.version = DLTX_CACHE_VERSION;
+	hdr.pathHash = pathHash;
+	hdr.archiveSig = FS.get_archive_signature();
+	hdr.flags = m_flags.test(eReadOnly) ? 1u : 0u;
+	hdr.fileDepCount = static_cast<u32>(deps.fileDeps.size());
+	hdr.dirScanDepCount = static_cast<u32>(deps.dirScanDeps.size());
+	hdr.sectionCount = static_cast<u32>(DATA.size());
+	hdr.parentsCount = static_cast<u32>(SectionParentsMap.size());
+	hdr.stringCount = stringCount;
+	hdr.stringPoolBytes = static_cast<u32>(stringPool.size());
+	hdr.payloadCrc64 = Fnv1a64(fileBuf.data() + sizeof(SDltxCacheHeader), fileBuf.size() - sizeof(SDltxCacheHeader));
+	CopyMemory(fileBuf.data(), &hdr, sizeof(hdr));
+
+	if (WriteFileAtomic(cachePath, fileBuf.data(), fileBuf.size()))
+	{
+		Msg("[DLTX Cache] Saved '%s' (%u sections, %u deps, %u KB)",
+			m_file_name,
+			static_cast<u32>(DATA.size()),
+			static_cast<u32>(deps.fileDeps.size()),
+			static_cast<u32>((fileBuf.size() + 1023) / 1024));
+	}
+#endif // !NO_FS_SCAN
+}
 
 void CInifile::InsertIntoDATA(xr_unordered_flat_map<shared_str, Items>& FinalData)
 {
@@ -238,6 +1042,23 @@ CInifile::CInifile(LPCSTR szFileName,
 				DATA = CachedDataIt->second.data;
 				SectionParentsMap = CachedDataIt->second.parents;
 				RebuildSectionIndex();
+				return;
+			}
+		}
+
+		// Try on-disk binary DLTX cache for eligible read-only .ltx files
+		if (canUseCache &&
+			dltx_disk_cache &&
+			!Core.ParamsData.test(ECoreParams::no_dltx_cache) &&
+			m_flags.test(eReadOnly) &&
+			HasLtxExtension(m_file_name))
+		{
+			if (TryLoadDiskCache())
+			{
+				xr_string FileName(m_file_name);
+				toLowerCase(FileName);
+				xrCriticalSectionGuard g(CacheCS);
+				CachedData.emplace(std::move(FileName), CachedIniData{ DATA, SectionParentsMap });
 				return;
 			}
 		}
@@ -382,6 +1203,11 @@ void CInifile::loadFile(
 		IReader* I = FS.r_open(_fn);
 		R_ASSERT3(I, "Can't find include file:", name);
 
+#ifndef NO_FS_SCAN
+		if (m_depRecorder)
+			m_depRecorder->RecordFile(_fn);
+#endif
+
 		strcpy(currentFileName, name);
 
 		LTXLoad(
@@ -508,6 +1334,7 @@ void CInifile::LTXLoad (
 	BOOL bInsideSTR = FALSE;
 	BOOL bIsCurrentSectionOverride = FALSE;
 	BOOL bHasLoadedModFiles = FALSE;
+	const shared_str currentFileNameShared = MakeLowerTrimmedFilename(currentFileName);
 
 	static auto InsertParentStringsInMap = [](shared_str SectionName, xr_unordered_flat_map<shared_str, RStringVec>& ParentMap)
 	{
@@ -603,16 +1430,26 @@ void CInifile::LTXLoad (
 			xr_string FileName = split_name;
 
 			// Collect matching mod files first; skip AmbiguousFiles scan when no mod overrides exist
+			const xr_string modMask = "mod_" + FileName + "_*.ltx";
 			FS_FileSet ModFiles;
-			FS.file_list(ModFiles, FilePath.c_str(), FS_ListFiles, ("mod_" + FileName + "_*.ltx").c_str());
+			FS.file_list(ModFiles, FilePath.c_str(), FS_ListFiles, modMask.c_str());
+#ifndef NO_FS_SCAN
+			if (m_depRecorder)
+				m_depRecorder->RecordDirScan(FilePath.c_str(), FS_ListFiles, modMask.c_str());
+#endif
 			if (ModFiles.empty())
 			{
 				continue;
 			}
 
 			// Collect all files that could potentially be confused as a root file by our mod files
+			const xr_string ambMask = FileName + "_*.ltx";
 			FS_FileSet AmbiguousFiles;
-			FS.file_list(AmbiguousFiles, FilePath.c_str(), FS_ListFiles, (FileName + "_*.ltx").c_str());
+			FS.file_list(AmbiguousFiles, FilePath.c_str(), FS_ListFiles, ambMask.c_str());
+#ifndef NO_FS_SCAN
+			if (m_depRecorder)
+				m_depRecorder->RecordDirScan(FilePath.c_str(), FS_ListFiles, ambMask.c_str());
+#endif
 
 			// Found mod files, set depth lower than base
 			int d = -200;
@@ -671,7 +1508,9 @@ void CInifile::LTXLoad (
 
 			continue;
 		}
-		xr_string currentLine = str;
+		xr_string currentLine;
+		if (print_dltx_warnings)
+			currentLine = str;
 
 		// Parse comment - single pass instead of multiple strchr calls
 		LPSTR comm = strchr(str, ';');
@@ -740,6 +1579,10 @@ void CInifile::LTXLoad (
 				{
 					FS_FileSet fset;
 					FS.file_list(fset, inc_path, FS_ListFiles, inc_name);
+#ifndef NO_FS_SCAN
+					if (m_depRecorder)
+						m_depRecorder->RecordDirScan(inc_path, FS_ListFiles, inc_name);
+#endif
 
 					for (FS_FileSet::iterator it = fset.begin(); it != fset.end(); it++)
 					{
@@ -788,13 +1631,9 @@ void CInifile::LTXLoad (
 			u32 SectionNameStartPos = 3;
 			const char* closingBracket = strchr(str, ']');
 			R_ASSERT3(closingBracket, "Bad ini section found: ", str);
-			xr_string SecName = xr_string(str).substr(SectionNameStartPos, closingBracket - str - SectionNameStartPos).c_str();
-			for (auto i = SecName.begin(); i != SecName.end(); ++i)
-			{
-				*i = tolower(*i);
-			}
+			const shared_str SecName = MakeLowerSlice(str + SectionNameStartPos, closingBracket);
 			Msg("[DLTX] [%s] Encountered %s, mark section to delete", m_file_name, str.GetBuffer());
-			SectionsToDelete.insert(SecName.c_str());
+			SectionsToDelete.insert(SecName);
 
 			continue;
 		}
@@ -810,11 +1649,7 @@ void CInifile::LTXLoad (
 			u32 SectionNameStartPos = (isModSection(str) ? 2 : 1);
 			const char* closingBracket = strchr(str, ']');
 			R_ASSERT3(closingBracket, "Bad ini section found: ", str);
-			xr_string SecName = xr_string(str).substr(SectionNameStartPos, closingBracket - str - SectionNameStartPos).c_str();
-			for (auto i = SecName.begin(); i != SecName.end(); ++i)
-			{
-				*i = tolower(*i);
-			}
+			const shared_str SecName = MakeLowerSlice(str + SectionNameStartPos, closingBracket);
 
 			bIsCurrentSectionOverride = false;
 			if (isOverrideSection(str))
@@ -824,10 +1659,10 @@ void CInifile::LTXLoad (
 			else if (isSafeOverrideSection(str))
 			{
 				bIsCurrentSectionOverride = true;
-				auto SectIt = BaseData.find(SecName.c_str());
+				auto SectIt = BaseData.find(SecName);
 				if (SectIt == BaseData.end())
 				{
-					sectionsMarkedForCreate.insert(SecName.c_str());
+					sectionsMarkedForCreate.insert(SecName);
 				}
 			}
 
@@ -835,12 +1670,12 @@ void CInifile::LTXLoad (
 			if (bIsCurrentSectionOverride)
 			{
 				CurrentOverride = xr_new<Sect>();
-				CurrentOverride->Name = SecName.c_str();
+				CurrentOverride->Name = SecName;
 			}
 			else
 			{
 				CurrentBase = xr_new<Sect>();
-				CurrentBase->Name = SecName.c_str();
+				CurrentBase->Name = SecName;
 			}
 
 			R_ASSERT3(strchr(str, ']'), "Bad ini section found: ", str);
@@ -859,12 +1694,12 @@ void CInifile::LTXLoad (
 
 				if (bIsCurrentSectionOverride)
 				{
-					auto* SectionParents = InsertParentStringsInMap(SecName.c_str(), OverrideParentDataMap);
+					auto* SectionParents = InsertParentStringsInMap(SecName, OverrideParentDataMap);
 					MergeParentSet(SectionParents, &CurrentParents, true);
 				}
 				else
 				{
-					auto* SectionParents = InsertParentStringsInMap(SecName.c_str(), BaseParentDataMap);
+					auto* SectionParents = InsertParentStringsInMap(SecName, BaseParentDataMap);
 					MergeParentSet(SectionParents, &CurrentParents, true);
 				}
 			}
@@ -928,8 +1763,7 @@ void CInifile::LTXLoad (
 			}
 			I.second = bIsDelete ? DLTX_DELETE.c_str() : (str2[0] ? str2.GetBuffer() : NULL);
 
-			auto fname = toLowerCaseCopy(trimCopy(getFilename(std::string(currentFileName))));
-			I.filename = fname.c_str();
+			I.filename = currentFileNameShared;
 			I.depth = depth;
 
 			if (*I.first || *I.second)
@@ -1382,6 +2216,40 @@ void CInifile::Load(IReader* F, LPCSTR path
 		strcpy(currentFileName, FileName.c_str());
 	}
 
+	// Record file & directory scan dependencies for eligible read-only .ltx disk caching
+	bool canWriteDiskCache =
+		dltx_use_cache &&
+		dltx_disk_cache &&
+		!Core.ParamsData.test(ECoreParams::no_dltx_cache) &&
+		IsValidFileNameForCache() &&
+		m_flags.test(eReadOnly) &&
+		HasLtxExtension(m_file_name);
+#ifndef _EDITOR
+	if (allow_include_func)
+		canWriteDiskCache = false;
+#endif
+#ifdef NO_FS_SCAN
+	canWriteDiskCache = false;
+#endif
+
+	SDltxDepRecorder depRecorder;
+	struct SDepRecorderGuard
+	{
+		SDltxDepRecorder*& slot;
+		~SDepRecorderGuard() { slot = nullptr; }
+	} depGuard{ m_depRecorder };
+#ifndef NO_FS_SCAN
+	if (canWriteDiskCache && xr_FS && FS.path_exist("$app_data_root$"))
+	{
+		m_depRecorder = &depRecorder;
+		depRecorder.RecordFile(m_file_name);
+	}
+	else
+	{
+		canWriteDiskCache = false;
+	}
+#endif
+
 	// CRITICAL OPTIMIZATION: Single-pass load instead of double read
 	// Parse both base and override data in one pass
 	// Start with depth 0
@@ -1395,6 +2263,7 @@ void CInifile::Load(IReader* F, LPCSTR path
 		, allow_include_func
 #endif
 	);
+	m_depRecorder = nullptr;
 
 	// Sort items by depth and name
 	for (auto& [k, v] : BaseData)
@@ -1465,6 +2334,13 @@ void CInifile::Load(IReader* F, LPCSTR path
 		xrCriticalSectionGuard g(CacheCS);
 		CachedData.emplace(std::move(FileName), CachedIniData{ DATA, SectionParentsMap });
 	}
+
+#ifndef NO_FS_SCAN
+	if (canWriteDiskCache && depRecorder.valid && (DATA.size() >= 64 || depRecorder.fileDeps.size() >= 4))
+	{
+		SaveDiskCache(depRecorder);
+	}
+#endif
 
 	// Handle override warnings
 	if (OverrideData.size())
