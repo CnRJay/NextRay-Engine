@@ -6,9 +6,11 @@
 // particles, fire, smoke, gunsmoke, sparks, rain streaks, glass, water ripples, and SSR
 // reflections without any false positives from global color grading.
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4>        g_PreColor  : register(t0);
 Texture2D<float4>        g_PostColor : register(t1);
 RWTexture2D<unorm float> u_delta_out : register(u0);
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
@@ -16,6 +18,12 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint2 dims = uint2(vScreenParams.xy);
     if (tid.x >= dims.x || tid.y >= dims.y)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>        g_PreColor  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>        g_PostColor = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture2D<unorm float> u_delta_out = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
 
     float3 pre  = g_PreColor.Load(int3(tid.xy, 0)).rgb;
     float3 post = g_PostColor.Load(int3(tid.xy, 0)).rgb;

@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float2>   g_HiZ           : register(t0);
 #ifdef USE_MSAA
 Texture2DMS<float4> g_Position      : register(t1);
@@ -13,6 +14,7 @@ Texture3D<float4>   g_STBN          : register(t2);
 SamplerState g_SmpPoint : register(s0);
 
 RWTexture2D<float> g_GtaoOut : register(u0);
+#endif
 
 // Raise the horizon to the sample, or let it sink a little when a nearby sample shows open space
 // behind the current occluder. Solid walls keep raising it, so only wires, branches and fence bars
@@ -31,6 +33,15 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 halfDims = uint2(vHalfScreenParams.xy);
     if (any(id.xy >= halfDims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float2>  g_HiZ           = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>  g_Position      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture3D<float4>  g_STBN          = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture2D<float4>  g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture2D<float> g_GtaoOut       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    SamplerState       g_SmpPoint      = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
     uint2 fullDims = uint2(vScreenParams.xy);
     uint2 fullPix = min(id.xy * 2u, fullDims - 1u);

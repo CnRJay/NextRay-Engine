@@ -1,7 +1,9 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float2>   g_HiZSrc : register(t0);
 RWTexture2D<float2> g_HiZDst : register(u0);
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -10,6 +12,11 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dstDims = uint2(vHiZParams.zw);
     if (any(id.xy >= dstDims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float2>   g_HiZSrc = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture2D<float2> g_HiZDst = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
 
     uint2 base = id.xy * 2u;
     uint2 p00 = min(base + uint2(0u, 0u), srcDims - 1u);

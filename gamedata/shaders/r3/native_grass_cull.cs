@@ -38,7 +38,23 @@ struct GrassActiveBlock
     float alphaInv;
 };
 
-cbuffer GrassCullCB : register(b0)
+#ifndef NATIVE_BINDLESS_CB_DEFINED
+#define NATIVE_BINDLESS_CB_DEFINED
+#ifdef USE_DX12_BINDLESS
+#define NATIVE_CB_FRAME register(b1)
+#define NATIVE_CB_PASS  register(b2)
+cbuffer NativeBindlessIndices : register(b0)
+{
+    uint4 g_Bindless[4];
+};
+#define NATIVE_BINDLESS_IDX(i) (g_Bindless[uint(i) >> 2u][uint(i) & 3u])
+#else
+#define NATIVE_CB_FRAME register(b0)
+#define NATIVE_CB_PASS  register(b1)
+#endif
+#endif
+
+cbuffer GrassCullCB : NATIVE_CB_FRAME
 {
     row_major float4x4 mViewProj;
     row_major float4x4 mPrevView;
@@ -54,6 +70,7 @@ cbuffer GrassCullCB : register(b0)
     uint4  vResidentParams;   // x = nObj, y = activeBlockCount, z = noScale (0/1), w = pad
 };
 
+#ifndef USE_DX12_BINDLESS
 StructuredBuffer<DetailInstance>   t_srcInstances  : register(t0);
 StructuredBuffer<GrassBucketMeta>  t_buckets       : register(t1);
 Texture2D<float2>                  t_prevHiZ       : register(t2);
@@ -65,6 +82,7 @@ StructuredBuffer<float>            t_objRadii      : register(t7);
 
 RWStructuredBuffer<DetailInstance> u_culledInstances : register(u0);
 RWByteAddressBuffer                u_indirectArgs    : register(u1);
+#endif
 
 // Matches CPU dm_grass_instance_hash(x, z) for stable density-curve thinning
 float GrassInstanceHash(float2 xz)
@@ -92,12 +110,18 @@ float HashWorldXZ(float2 xz)
 }
 
 // Entry 1: Initialize DrawIndexedInstancedIndirect args for each (var_id, object) bucket
+// Bindless layout (srvCount=3, uavCount=2): rc[1]=t_buckets, rc[4]=u_indirectArgs
 [numthreads(64, 1, 1)]
 void CSClearArgs(uint3 tid : SV_DispatchThreadID)
 {
     uint b = tid.x;
     if (b >= vCounts.y)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<GrassBucketMeta> t_buckets = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWByteAddressBuffer u_indirectArgs = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+#endif
 
     GrassBucketMeta meta = t_buckets[b];
     uint byteOff = b * 20u;
@@ -111,6 +135,9 @@ void CSClearArgs(uint3 tid : SV_DispatchThreadID)
 // Binary search bucket owning global instance index
 uint FindBucket(uint instIdx, uint bucketCount)
 {
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<GrassBucketMeta> t_buckets = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
     uint lo = 0u;
     uint hi = bucketCount;
     [loop]
@@ -130,6 +157,10 @@ bool IsOccludedByPrevHiZ(float3 sphereCenter, float radius)
 {
     if (vHiZParams.w < 0.5f)
         return false;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float2> t_prevHiZ = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
 
     float4 prevView = mul(float4(sphereCenter, 1.0f), mPrevView);
     float zNear = prevView.z - radius;
@@ -194,12 +225,20 @@ bool IsOccludedByPrevHiZ(float3 sphereCenter, float radius)
 }
 
 // Entry 2: Cull all packed grass instances in parallel and compact survivors
+// Bindless layout (srvCount=3, uavCount=2): rc[0]=src, rc[1]=buckets, rc[2]=prevHiZ, rc[3]=culled, rc[4]=args
 [numthreads(64, 1, 1)]
 void CSCullGrass(uint3 tid : SV_DispatchThreadID)
 {
     uint idx = tid.x;
     if (idx >= vCounts.x || vCounts.w == 0u)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<DetailInstance>   t_srcInstances    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    StructuredBuffer<GrassBucketMeta>  t_buckets         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWStructuredBuffer<DetailInstance> u_culledInstances = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWByteAddressBuffer                u_indirectArgs    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+#endif
 
     DetailInstance inst = t_srcInstances[idx];
 
@@ -286,11 +325,24 @@ void CSCullGrass(uint3 tid : SV_DispatchThreadID)
 }
 
 // Entry 3: GPU-resident 64-instance block culler (1 threadgroup = 1 resident 64-tuft block)
+// Bindless layout (srvCount=8, uavCount=2): rc[1]=buckets, rc[2]=prevHiZ, rc[3]=poolInst, rc[4]=poolMeta,
+// rc[5]=activeBlocks, rc[6]=bucketLookup, rc[7]=objRadii, rc[8]=culled, rc[9]=args
 [numthreads(64, 1, 1)]
 void CSCullGrassResident(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID)
 {
     if (groupID.x >= vResidentParams.y || vResidentParams.x == 0u)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<GrassBucketMeta>  t_buckets         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    StructuredBuffer<DetailInstance>   t_poolInstances   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    StructuredBuffer<uint>             t_poolMeta        = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    StructuredBuffer<GrassActiveBlock> t_activeBlocks    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+    StructuredBuffer<uint>             t_bucketLookup    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
+    StructuredBuffer<float>            t_objRadii        = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(7)];
+    RWStructuredBuffer<DetailInstance> u_culledInstances = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(8)];
+    RWByteAddressBuffer                u_indirectArgs    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(9)];
+#endif
 
     GrassActiveBlock blk = t_activeBlocks[groupID.x];
     if (localID.x >= blk.count)

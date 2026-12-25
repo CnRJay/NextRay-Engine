@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float>    g_ContactRaw     : register(t0);
 #ifdef USE_MSAA
 Texture2DMS<float4> g_Position       : register(t1);
@@ -14,6 +15,7 @@ SamplerState g_SmpLinear : register(s0);
 
 // .r = resolved contact shadow visibility [0..1], .g = signed linear viewZ (< 0 for HUD, > 0 for world, 0 for sky)
 RWTexture2D<float2> g_ContactOut : register(u0);
+#endif
 
 // In checkerboard mode only every other pixel of g_ContactRaw was traced this frame
 bool IsTraced(int2 p)
@@ -43,6 +45,15 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dims = uint2(vScreenParams.xy);
     if (any(id.xy >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float>    g_ContactRaw     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_Position       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture2D<float2>   g_ContactHistory = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture2D<float4>   g_MotionVectors  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture2D<float2> g_ContactOut     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    SamplerState        g_SmpLinear      = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
 #ifdef USE_MSAA
     float4 centerPos = g_Position.Load(int2(id.xy), 0);

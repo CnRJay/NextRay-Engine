@@ -1,5 +1,6 @@
 #include "froxel_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4> g_Media : register(t0);
 Texture3D<float>  g_SunVis : register(t1);
 Texture3D<float4> g_SpotAccum : register(t2);
@@ -8,6 +9,7 @@ StructuredBuffer<SFroxelLight> g_Lights : register(t4);
 
 SamplerState g_SmpLinear : register(s0);
 RWTexture3D<float4> g_LightOut : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -15,6 +17,16 @@ void main(uint3 id : SV_DispatchThreadID)
     uint3 dims = uint3(vGridParams.xyz);
     if (any(id >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>              g_Media     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float>               g_SunVis    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture3D<float4>              g_SpotAccum = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture3D<float4>              g_History   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    StructuredBuffer<SFroxelLight> g_Lights    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    RWTexture3D<float4>            g_LightOut  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+    SamplerState                   g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
+#endif
 
     float4 media = g_Media[id];
     float3 albedo = media.rgb;

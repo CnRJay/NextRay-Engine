@@ -3,18 +3,27 @@
 // Pass 1A: Toroidal slice eviction (prevents wraparound ghosting as player moves),
 // gentle temporal decay, and off-screen dynamic light relighting for populated voxels.
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>           tRadPrev  : register(t0);
 Texture3D<float4>           tNormPrev : register(t1);
 StructuredBuffer<SWgiLight> tLights   : register(t2);
 
 RWTexture3D<float4> uRadOut  : register(u0);
 RWTexture3D<float4> uNormOut : register(u1);
+#endif
 
 [numthreads(4, 4, 4)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= WGI_GRID_XZ || id.y >= WGI_GRID_Y || id.z >= WGI_GRID_XZ)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   tRadPrev  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float4>   tNormPrev = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4> uRadOut   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture3D<float4> uNormOut  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+#endif
 
     // Full clear on level load / camera teleport
     if (vCascadeSel.y > 0.5f)
@@ -54,6 +63,9 @@ void main(uint3 id : SV_DispatchThreadID)
     uint numLights = min(uint(vParams.z), 48u);
     if (rad.a > 0.06f && numLights > 0u)
     {
+#ifdef USE_DX12_BINDLESS
+        StructuredBuffer<SWgiLight> tLights = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
         float3 vN = nrm.xyz;
         float nLenSq = dot(vN, vN);
         bool hasNormal = (nLenSq > 0.04f);

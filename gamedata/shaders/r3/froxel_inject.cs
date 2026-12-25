@@ -1,9 +1,11 @@
 #include "froxel_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4>              g_WindField : register(t0);
 StructuredBuffer<SFroxelLight> g_Lights    : register(t1);
 SamplerState                   g_SmpLinear : register(s0);
 RWTexture3D<float4>            g_MediaOut  : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -11,6 +13,11 @@ void main(uint3 id : SV_DispatchThreadID)
     uint3 dims = uint3(vGridParams.xyz);
     if (any(id >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    RWTexture3D<float4> g_MediaOut  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    SamplerState        g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
 
     float jitter = FroxelIGN(id, vWindAndJitter.w);
     float3 worldPos = FroxelToWorldPos(id, jitter);
@@ -20,6 +27,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float localShockCrush = 0.0f;
     if (vWindFieldOrigin.w > 0.5f)
     {
+#ifdef USE_DX12_BINDLESS
+        Texture2D<float4> g_WindField = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+#endif
         float2 wUV = (worldPos.xz - vWindFieldOrigin.xy) * vWindFieldOrigin.z + 0.5f;
         if (all(wUV >= 0.01f) && all(wUV <= 0.99f))
         {
@@ -72,6 +82,9 @@ void main(uint3 id : SV_DispatchThreadID)
     uint numLights = min((uint)(vCascadeAndLights.z + 0.5f), 32u);
     if (numLights > 0u && camDist < 85.0f)
     {
+#ifdef USE_DX12_BINDLESS
+        StructuredBuffer<SFroxelLight> g_Lights = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
         float localExt = 0.0f;
         float3 localTint = float3(0.0f, 0.0f, 0.0f);
         float tintWeight = 0.0f;

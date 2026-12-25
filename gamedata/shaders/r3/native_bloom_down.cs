@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4> g_BloomSrc : register(t0);
 // Mip 0 only. Unbound slots read as zero, which leaves the scene highlights untouched.
 Texture2D<float4> g_Emissive : register(t1); // self-lit surfaces
@@ -8,6 +9,7 @@ Texture2D<float4> g_MotionVectors : register(t3); // b = HUD tag
 SamplerState g_SmpLinear     : register(s0);
 
 RWTexture2D<float4> g_BloomDst : register(u0);
+#endif
 
 float3 SanitizeTap(float3 c)
 {
@@ -21,7 +23,11 @@ float3 SanitizeTap(float3 c)
 float3 ExpandHighlights(float3 c)
 {
     c = saturate(max(c, 0.0f));
+#if defined(USE_DX12_DXIL)
+    float3 lin = select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
+#else
     float3 lin = (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
+#endif
     float q = max(lin.r, max(lin.g, lin.b));
     if (q <= 0.8f)
         return lin;
@@ -52,6 +58,12 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dstDims = uint2(vBloomPass.zw);
     if (any(id.xy >= dstDims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_BloomSrc  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture2D<float4> g_BloomDst  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    SamplerState        g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
     float2 invSrc = 1.0f / max(vBloomPass.xy, 1.0f);
     float2 uv = (float2(id.xy) + 0.5f) / max(vBloomPass.zw, 1.0f);
@@ -88,6 +100,11 @@ void main(uint3 id : SV_DispatchThreadID)
         k = ExpandHighlights(k); l = ExpandHighlights(l); m = ExpandHighlights(m);
 
         // Lamps, screens and anomalies glow even when they are dimmer than the threshold
+#ifdef USE_DX12_BINDLESS
+        Texture2D<float4> g_Emissive      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+        Texture2D<float2> g_HiZ           = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+        Texture2D<float4> g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
         uint2 srcPix = min(uint2(uv * vBloomPass.xy), uint2(vBloomPass.xy) - 1u);
         bool isHud = IsAtmosHudTag(g_MotionVectors.Load(int3(srcPix, 0)).b);
         bool isSky = !isHud && g_HiZ.Load(int3(srcPix, 0)).x >= HIZ_SKY_DEPTH * 0.99f;

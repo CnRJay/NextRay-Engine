@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float2>   g_HiZ           : register(t0);
 #ifdef USE_MSAA
 Texture2DMS<float4> g_Position      : register(t1);
@@ -18,8 +19,9 @@ TextureCube<float4> g_Env1          : register(t7);
 Texture2D<float4>   g_Tonemap       : register(t8);
 Texture3D<float4>   g_WorldGiClip0  : register(t9);
 Texture3D<float4>   g_WorldGiClip1  : register(t10);
+#endif
 
-cbuffer NativeWorldGISpecCB : register(b1)
+cbuffer NativeWorldGISpecCB : NATIVE_CB_PASS
 {
     float4 vWgiClip0Origin; // xyz = origin, w = voxelXZ (0.5)
     float4 vWgiClip0Extra;  // x = voxelY (0.5), y = enabled (0/1), zw = pad
@@ -27,12 +29,14 @@ cbuffer NativeWorldGISpecCB : register(b1)
     float4 vWgiClip1Extra;  // x = voxelY (1.5), y = pad, z = pad, w = pad
 };
 
+#ifndef USE_DX12_BINDLESS
 SamplerState g_SmpPoint      : register(s0);
 SamplerState g_SmpLinear     : register(s1);
 SamplerState g_SmpLinearWrap : register(s2);
 
 RWTexture2D<float4> g_SsrRaw  : register(u0); // rgb = reflection color, a = hit viewZ (0 for sky/miss)
 RWTexture2D<float4> g_SsrMeta : register(u1); // r = reflectWeight, g = roughness, b = hitConfidence, a = hitDist
+#endif
 
 void BuildBasis(float3 n, out float3 t, out float3 b)
 {
@@ -85,7 +89,11 @@ float UnpackMtl(float mtlHemi)
 
 float3 SampleSceneColorBilinear(float2 uv, uint2 dims)
 {
-#ifdef USE_MSAA
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4> g_SceneColor = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    SamplerState      g_SmpLinear  = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(14)];
+    return g_SceneColor.SampleLevel(g_SmpLinear, uv, 0.0f).rgb;
+#elif defined(USE_MSAA)
     uint2 p = min(uint2(uv * float2(dims)), dims - 1u);
     return g_SceneColor.Load(int2(p), 0).rgb;
 #else
@@ -103,6 +111,13 @@ float3 SampleSkyFallback(float3 worldReflDir, float roughness, float hemiVis, bo
     float skyVis = (isPuddle ? smoothstep(0.04f, 0.35f, hemiVis) : smoothstep(0.06f, 0.50f, hemiVis)) * upMask;
     if (skyVis <= 0.002f)
         return float3(0.0f, 0.0f, 0.0f);
+
+#ifdef USE_DX12_BINDLESS
+    TextureCube<float4> g_Env0      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
+    TextureCube<float4> g_Env1      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(7)];
+    Texture2D<float4>   g_Tonemap   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(8)];
+    SamplerState        g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(14)];
+#endif
 
     float3 d = normalize(float3(worldReflDir.x, max(worldReflDir.y, 0.015f), worldReflDir.z));
 
@@ -146,6 +161,11 @@ float3 SampleSkyFallback(float3 worldReflDir, float roughness, float hemiVis, bo
 // World-Space Local Specular IBL from 2-cascade 3D Radiance Clipmap (used for indoor/non-puddle surfaces)
 float4 SampleWgiClipmap(float3 worldPos)
 {
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4> g_WorldGiClip0  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(9)];
+    Texture3D<float4> g_WorldGiClip1  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(10)];
+    SamplerState      g_SmpLinearWrap = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(15)];
+#endif
     float3 vSize0 = float3(vWgiClip0Origin.w, vWgiClip0Extra.x, vWgiClip0Origin.w);
     float3 half0  = float3(32.0f, 16.0f, 32.0f) * vSize0;
     float3 rel0   = abs(worldPos - vWgiClip0Origin.xyz) / half0;
@@ -227,6 +247,18 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dims = uint2(vScreenParams.xy);
     if (any(id.xy >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float2>   g_HiZ           = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_Position      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture2D<float4>   g_Diffuse       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture2D<float4>   g_SceneColor    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    Texture3D<float4>   g_STBN          = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    Texture2D<float4>   g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+    RWTexture2D<float4> g_SsrRaw        = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(11)];
+    RWTexture2D<float4> g_SsrMeta       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(12)];
+    SamplerState        g_SmpPoint      = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(13)];
+#endif
 
 #ifdef USE_MSAA
     float4 gpos = g_Position.Load(int2(id.xy), 0);

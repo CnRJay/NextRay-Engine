@@ -3,7 +3,10 @@
 #include "../xrRender/xrRender_console.h"
 #include "../../xrEngine/x_ray.h"
 #if defined(USE_DX12)
+#include "r4_dxc_compiler.h"
 #include "../xrRenderDX12/dx12_device.h"
+#include "../xrRenderDX12/dx12_pso_cache.h"
+#include "../xrRenderPC_R5/r5_console.h"
 #endif
 #include <tbb/parallel_for.h>
 #include <tbb/blocked_range.h>
@@ -17,6 +20,10 @@ namespace
 {
 	constexpr u32 kCacheMagic = 0x31435358u;     // 'XSC1'
 	constexpr u32 kCacheVersion = 1u;
+#if defined(USE_DX12)
+	constexpr u32 kDxilCacheMagic = 0x31584458u; // 'XDX1'
+	constexpr u32 kDxilCacheVersion = 1u;
+#endif
 	constexpr u32 kManifestMagic = 0x314D5358u;  // 'XSM1'
 	constexpr u32 kManifestVersion = 1u;
 	constexpr u32 kMaxManifestEntries = 4096u;
@@ -284,6 +291,11 @@ void CDX11ShaderCache::Initialize()
 #if defined(USE_DX12)
 	FS.update_path(m_cacheFilePath, "$app_data_root$", "shaders_cache\\dx12_cache.bin");
 	FS.update_path(m_manifestFilePath, "$app_data_root$", "shaders_cache\\dx12_manifest.bin");
+	FS.update_path(m_dxilCacheFilePath, "$app_data_root$", "shaders_cache\\dx12_dxil_cache.bin");
+	m_dxilSessionCounter = 1;
+	m_dxilStatsHits.store(0, std::memory_order_relaxed);
+	m_dxilStatsMisses.store(0, std::memory_order_relaxed);
+	m_dxilCacheDirty.store(false, std::memory_order_relaxed);
 #else
 	FS.update_path(m_cacheFilePath, "$app_data_root$", "shaders_cache\\dx11_cache.bin");
 	FS.update_path(m_manifestFilePath, "$app_data_root$", "shaders_cache\\dx11_manifest.bin");
@@ -301,6 +313,9 @@ void CDX11ShaderCache::Initialize()
 	DetectGBufferEncoding();
 	LoadManifestFromDisk();
 	LoadCacheFromDisk();
+#if defined(USE_DX12)
+	LoadDxilCacheFromDisk();
+#endif
 
 	m_initialized = true;
 }
@@ -364,6 +379,19 @@ void CDX11ShaderCache::Shutdown()
 	const u32 misses = m_statsMisses.load(std::memory_order_relaxed);
 	Msg("* [ShaderCache] Shutdown: %u hits, %u misses (%.1f%% hit rate)",
 		hits, misses, (hits + misses) > 0 ? (100.0 * double(hits) / double(hits + misses)) : 100.0);
+#if defined(USE_DX12)
+	const u32 dxilHits = m_dxilStatsHits.load(std::memory_order_relaxed);
+	const u32 dxilMisses = m_dxilStatsMisses.load(std::memory_order_relaxed);
+	if (dxilHits + dxilMisses > 0)
+	{
+		Msg("* [ShaderCache] DXIL Shutdown: %u hits, %u misses (%.1f%% hit rate)",
+			dxilHits, dxilMisses, 100.0 * double(dxilHits) / double(dxilHits + dxilMisses));
+	}
+	{
+		std::unique_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+		m_dxilEntries.clear();
+	}
+#endif
 
 	{
 		std::unique_lock<std::shared_mutex> lock(m_cacheMutex);
@@ -404,6 +432,11 @@ void CDX11ShaderCache::FlushIfDirty()
 	if (m_cacheDirty.exchange(false, std::memory_order_acq_rel))
 		SaveCacheToDisk();
 
+#if defined(USE_DX12)
+	if (m_dxilCacheDirty.exchange(false, std::memory_order_acq_rel))
+		SaveDxilCacheToDisk();
+#endif
+
 	if (m_manifestDirty.exchange(false, std::memory_order_acq_rel))
 		SaveManifestToDisk();
 }
@@ -432,9 +465,20 @@ void CDX11ShaderCache::ClearCache()
 		DeleteFileA(m_cacheFilePath);
 	if (m_manifestFilePath[0])
 		DeleteFileA(m_manifestFilePath);
+#if defined(USE_DX12)
+	{
+		std::unique_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+		m_dxilEntries.clear();
+	}
+	m_dxilCacheDirty.store(false, std::memory_order_relaxed);
+	m_dxilStatsHits.store(0, std::memory_order_relaxed);
+	m_dxilStatsMisses.store(0, std::memory_order_relaxed);
+	if (m_dxilCacheFilePath[0])
+		DeleteFileA(m_dxilCacheFilePath);
+#endif
 
 	CleanupLegacyCacheDir();
-	Msg("* [ShaderCache] Cleared DX11 shader cache and permutation manifest.");
+	Msg("* [ShaderCache] Cleared shader cache and permutation manifest.");
 }
 
 // -----------------------------------------------------------------------------
@@ -1148,6 +1192,419 @@ bool CDX11ShaderCache::CompileOrLoadFromFile(
 	return true;
 }
 
+#if defined(USE_DX12)
+// -----------------------------------------------------------------------------
+// Dedicated DXIL Disk Cache & Compilation (shaders_cache\dx12_dxil_cache.bin)
+// -----------------------------------------------------------------------------
+CDX11ShaderCache::SKey CDX11ShaderCache::ComputeDxilShaderKey(
+	const void* srcData,
+	size_t srcLen,
+	const std::vector<std::string>& topIncludes,
+	const std::string& parentDir,
+	LPCSTR entryPoint,
+	LPCSTR target,
+	const D3D_SHADER_MACRO* defines,
+	u32 dxcFlags) const
+{
+	SHashState state;
+	state.UpdateU32(kDxilCacheMagic);
+	state.UpdateU32(kDxilCacheVersion);
+	state.UpdateU32(m_shaderBusVer);
+	state.UpdateU32(m_gpuVendorId);
+	state.UpdateU32(m_gpuDeviceId);
+	state.UpdateU32(m_gpuRevision);
+	state.UpdateU64(m_gpuDriverVer);
+	state.UpdateU32(dxcFlags);
+	state.UpdateStr("DXC_HV2021_O3_ZPR");
+	state.UpdateStr(entryPoint ? entryPoint : "");
+	state.UpdateStr(target ? target : "");
+
+	u32 macroCount = 0;
+	if (defines)
+	{
+		for (const D3D_SHADER_MACRO* m = defines; m->Name != nullptr; ++m)
+		{
+			++macroCount;
+			state.UpdateStr(m->Name);
+			state.UpdateStr(m->Definition ? m->Definition : "");
+		}
+	}
+	state.UpdateU32(macroCount);
+
+	const_cast<CDX11ShaderCache*>(this)->HashSourceAndIncludes(srcData, srcLen, topIncludes, parentDir, state);
+	return state.Finalize();
+}
+
+bool CDX11ShaderCache::LookupDxilBytecode(const SKey& key, std::vector<u8>& outBytecode)
+{
+	std::shared_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+	auto it = m_dxilEntries.find(key);
+	if (it == m_dxilEntries.end())
+		return false;
+
+	const SCacheEntry& e = it->second;
+	if (e.bytecode.empty())
+		return false;
+
+	if (crc32(e.bytecode.data(), u32(e.bytecode.size())) != e.crc)
+		return false;
+
+	outBytecode = e.bytecode;
+	const_cast<SCacheEntry&>(e).lastSession = m_dxilSessionCounter;
+	return true;
+}
+
+void CDX11ShaderCache::StoreDxilBytecode(const SKey& key, const void* bytecode, size_t size)
+{
+	if (!bytecode || size == 0)
+		return;
+
+	SCacheEntry e;
+	e.bytecode.resize(size);
+	CopyMemory(e.bytecode.data(), bytecode, size);
+	e.crc = crc32(e.bytecode.data(), u32(size));
+	e.lastSession = m_dxilSessionCounter;
+
+	{
+		std::unique_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+		m_dxilEntries[key] = std::move(e);
+	}
+	m_dxilCacheDirty.store(true, std::memory_order_release);
+}
+
+bool CDX11ShaderCache::CompileOrLoadFileDXIL(
+	LPCSTR relPathOrName,
+	LPCSTR pEntryPoint,
+	LPCSTR pTarget,
+	const D3D_SHADER_MACRO* pDefines,
+	bool enable16BitTypes,
+	std::vector<u8>& outBytecode,
+	LPCSTR logTag)
+{
+	outBytecode.clear();
+	if (!relPathOrName || !relPathOrName[0])
+		return false;
+
+	if (!m_initialized)
+		Initialize();
+
+	if (!xrShaderCompiler::IsDxcAvailable())
+		return false;
+
+	const std::string normPath = ResolveNativeRelPath(relPathOrName);
+	auto file = GetOrLoadSourceFile(normPath);
+	if (!file || !file->exists)
+	{
+		Msg("! [%s] Missing shader file: %s", logTag ? logTag : "DXILCache", normPath.c_str());
+		return false;
+	}
+
+	const std::string parentDir = GetDirPrefix(file->normRelPath);
+	const bool useCache = (ps_r4_shader_cache != 0 && !r__shader_debug);
+
+	std::vector<D3D_SHADER_MACRO> mergedMacros;
+	BuildNativeMacros(pDefines, mergedMacros);
+	const D3D_SHADER_MACRO* effectiveDefines = (mergedMacros.size() > 1) ? mergedMacros.data() : nullptr;
+
+	u32 dxcFlags = enable16BitTypes ? 1u : 0u;
+	if (effectiveDefines)
+	{
+		for (const D3D_SHADER_MACRO* m = effectiveDefines; m->Name != nullptr; ++m)
+		{
+			if (strcmp(m->Name, "USE_DX12_BINDLESS") == 0)
+				dxcFlags |= 2u;
+		}
+	}
+
+	SKey key{};
+	if (useCache)
+	{
+		key = ComputeDxilShaderKey(
+			file->bytes.data(), file->dataSize, file->includes, parentDir,
+			pEntryPoint, pTarget, effectiveDefines, dxcFlags);
+
+		if (LookupDxilBytecode(key, outBytecode))
+		{
+			m_dxilStatsHits.fetch_add(1, std::memory_order_relaxed);
+			return true;
+		}
+	}
+
+	m_dxilStatsMisses.fetch_add(1, std::memory_order_relaxed);
+
+	std::vector<xrShaderCompiler::SShaderDefine> dxcDefs;
+	if (effectiveDefines)
+	{
+		for (const D3D_SHADER_MACRO* m = effectiveDefines; m->Name != nullptr; ++m)
+			dxcDefs.push_back({ m->Name, m->Definition ? m->Definition : "1" });
+	}
+
+	struct SDxcIncludeCtx
+	{
+		CDX11ShaderCache* cache;
+		std::string parentDir;
+		std::vector<std::shared_ptr<const SCachedSourceFile>> pinned;
+	} incCtx{ this, parentDir, {} };
+
+	auto includeResolver = [](const char* incName, void* userCtx, const void*& outData, size_t& outSize) -> bool
+	{
+		auto* ctx = static_cast<SDxcIncludeCtx*>(userCtx);
+		if (!ctx || !ctx->cache || !incName || !incName[0])
+			return false;
+		auto f = ctx->cache->ResolveIncludeFile(incName, ctx->parentDir);
+		if (!f || !f->exists)
+			return false;
+		ctx->pinned.push_back(f);
+		outData = f->bytes.data();
+		outSize = f->dataSize;
+		return true;
+	};
+
+	auto res = xrShaderCompiler::CompileSourceDXIL(
+		relPathOrName,
+		reinterpret_cast<const char*>(file->bytes.data()),
+		file->dataSize,
+		pEntryPoint ? pEntryPoint : "main",
+		pTarget ? pTarget : "cs_6_6",
+		dxcDefs.empty() ? nullptr : dxcDefs.data(),
+		u32(dxcDefs.size()),
+		enable16BitTypes,
+		includeResolver,
+		&incCtx);
+
+	if (!res.success || res.bytecode.empty())
+	{
+		Msg("! [%s] DXC failed for %s:%s (%s): %s",
+			logTag ? logTag : "DXILCache",
+			relPathOrName,
+			pEntryPoint ? pEntryPoint : "main",
+			pTarget ? pTarget : "cs_6_6",
+			res.errors.empty() ? "unknown error" : res.errors.c_str());
+		return false;
+	}
+
+	if (useCache)
+		StoreDxilBytecode(key, res.bytecode.data(), res.bytecode.size());
+
+	outBytecode = std::move(res.bytecode);
+	return true;
+}
+
+void CDX11ShaderCache::LoadDxilCacheFromDisk()
+{
+	HANDLE hFile = CreateFileA(
+		m_dxilCacheFilePath,
+		GENERIC_READ,
+		FILE_SHARE_READ,
+		nullptr,
+		OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	if (hFile == INVALID_HANDLE_VALUE)
+	{
+		Msg("* [ShaderCache] No existing DX12 DXIL cache found; will build automatically.");
+		return;
+	}
+
+	LARGE_INTEGER fileSize{};
+	if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart <= 0 || fileSize.QuadPart > 512ll * 1024ll * 1024ll)
+	{
+		CloseHandle(hFile);
+		return;
+	}
+
+	std::vector<u8> buf(size_t(fileSize.QuadPart));
+	size_t readTotal = 0;
+	bool readOk = true;
+	while (readTotal < buf.size())
+	{
+		const DWORD chunk = DWORD(std::min<size_t>(buf.size() - readTotal, 64ull * 1024ull * 1024ull));
+		DWORD got = 0;
+		if (!ReadFile(hFile, buf.data() + readTotal, chunk, &got, nullptr) || got == 0)
+		{
+			readOk = false;
+			break;
+		}
+		readTotal += got;
+	}
+	CloseHandle(hFile);
+	if (!readOk || readTotal != buf.size())
+		return;
+
+	const u8* cur = buf.data();
+	const u8* end = buf.data() + buf.size();
+
+	u32 magic = 0, version = 0, busVer = 0;
+	u32 vendor = 0, device = 0, revision = 0;
+	u64 driverVer = 0;
+	u32 lastSession = 0, count = 0;
+
+	if (!ReadPod(cur, end, magic) || magic != kDxilCacheMagic ||
+		!ReadPod(cur, end, version) || version != kDxilCacheVersion ||
+		!ReadPod(cur, end, busVer) ||
+		!ReadPod(cur, end, vendor) ||
+		!ReadPod(cur, end, device) ||
+		!ReadPod(cur, end, revision) ||
+		!ReadPod(cur, end, driverVer) ||
+		!ReadPod(cur, end, lastSession) ||
+		!ReadPod(cur, end, count))
+	{
+		Msg("! [ShaderCache] Corrupt or outdated dx12_dxil_cache.bin header; resetting DXIL cache cleanly.");
+		m_dxilCacheDirty.store(true, std::memory_order_relaxed);
+		return;
+	}
+
+	if (busVer != m_shaderBusVer ||
+		vendor != m_gpuVendorId ||
+		device != m_gpuDeviceId ||
+		revision != m_gpuRevision ||
+		driverVer != m_gpuDriverVer)
+	{
+		Msg("* [ShaderCache] GPU/driver or ShaderBus changed — rebuilding dx12_dxil_cache.bin automatically.");
+		m_dxilCacheDirty.store(true, std::memory_order_relaxed);
+		return;
+	}
+
+	m_dxilSessionCounter = lastSession + 1u;
+
+	const size_t maxPossibleEntries = static_cast<size_t>(end - cur) / 29u;
+	if (count > maxPossibleEntries)
+	{
+		Msg("! [ShaderCache] Corrupt dx12_dxil_cache.bin entry count (%u > max %zu); rebuilding.", count, maxPossibleEntries);
+		m_dxilCacheDirty.store(true, std::memory_order_relaxed);
+		return;
+	}
+
+	std::unique_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+	m_dxilEntries.reserve(count);
+	u32 loaded = 0;
+	for (u32 i = 0; i < count; ++i)
+	{
+		SKey key{};
+		u32 entrySession = 0, entryCrc = 0, byteSize = 0;
+		if (!ReadPod(cur, end, key.h1) ||
+			!ReadPod(cur, end, key.h2) ||
+			!ReadPod(cur, end, entrySession) ||
+			!ReadPod(cur, end, entryCrc) ||
+			!ReadPod(cur, end, byteSize) ||
+			byteSize == 0 ||
+			size_t(end - cur) < byteSize)
+		{
+			Msg("! [ShaderCache] Truncated dx12_dxil_cache.bin at entry %u/%u; keeping %u valid entries.", i, count, loaded);
+			m_dxilCacheDirty.store(true, std::memory_order_relaxed);
+			break;
+		}
+
+		if (crc32(cur, byteSize) == entryCrc)
+		{
+			SCacheEntry e;
+			e.bytecode.assign(cur, cur + byteSize);
+			e.crc = entryCrc;
+			e.lastSession = entrySession;
+			m_dxilEntries[key] = std::move(e);
+			++loaded;
+		}
+		else
+		{
+			m_dxilCacheDirty.store(true, std::memory_order_relaxed);
+		}
+		cur += byteSize;
+	}
+
+	Msg("* [ShaderCache] Loaded %u compiled SM 6.6 DXIL shaders from %s (%.1f MB)",
+		loaded, m_dxilCacheFilePath, double(buf.size()) / (1024.0 * 1024.0));
+}
+
+void CDX11ShaderCache::PruneDxilCacheLocked()
+{
+	if (m_dxilSessionCounter > kKeepRecentSessions)
+	{
+		const u32 minSession = m_dxilSessionCounter - kKeepRecentSessions;
+		for (auto it = m_dxilEntries.begin(); it != m_dxilEntries.end(); )
+		{
+			if (it->second.lastSession < minSession)
+				it = m_dxilEntries.erase(it);
+			else
+				++it;
+		}
+	}
+
+	size_t totalBytes = 0;
+	for (const auto& kv : m_dxilEntries)
+		totalBytes += kv.second.bytecode.size();
+
+	if (totalBytes > kMaxCacheBytes)
+	{
+		struct SOrder { SKey key; u32 session; size_t size; };
+		std::vector<SOrder> order;
+		order.reserve(m_dxilEntries.size());
+		for (const auto& kv : m_dxilEntries)
+			order.push_back({ kv.first, kv.second.lastSession, kv.second.bytecode.size() });
+
+		std::sort(order.begin(), order.end(), [](const SOrder& a, const SOrder& b)
+		{
+			return a.session < b.session;
+		});
+
+		for (const SOrder& o : order)
+		{
+			if (totalBytes <= kPruneTargetBytes)
+				break;
+			m_dxilEntries.erase(o.key);
+			totalBytes = (totalBytes > o.size) ? (totalBytes - o.size) : 0;
+		}
+	}
+}
+
+void CDX11ShaderCache::SaveDxilCacheToDisk()
+{
+	std::vector<u8> out;
+	u32 count = 0;
+
+	{
+		std::unique_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+		PruneDxilCacheLocked();
+		count = u32(m_dxilEntries.size());
+
+		size_t estSize = 64u;
+		for (const auto& kv : m_dxilEntries)
+			estSize += 28u + kv.second.bytecode.size();
+		out.reserve(estSize);
+
+		AppendPod(out, kDxilCacheMagic);
+		AppendPod(out, kDxilCacheVersion);
+		AppendPod(out, m_shaderBusVer);
+		AppendPod(out, m_gpuVendorId);
+		AppendPod(out, m_gpuDeviceId);
+		AppendPod(out, m_gpuRevision);
+		AppendPod(out, m_gpuDriverVer);
+		AppendPod(out, m_dxilSessionCounter);
+		AppendPod(out, count);
+
+		for (const auto& kv : m_dxilEntries)
+		{
+			AppendPod(out, kv.first.h1);
+			AppendPod(out, kv.first.h2);
+			AppendPod(out, kv.second.lastSession);
+			AppendPod(out, kv.second.crc);
+			const u32 sz = u32(kv.second.bytecode.size());
+			AppendPod(out, sz);
+			out.insert(out.end(), kv.second.bytecode.begin(), kv.second.bytecode.end());
+		}
+	}
+
+	if (AtomicWriteFile(m_dxilCacheFilePath, out))
+	{
+		Msg("* [ShaderCache] Saved %u SM 6.6 DXIL shaders to %s (%.1f MB)",
+			count, m_dxilCacheFilePath, double(out.size()) / (1024.0 * 1024.0));
+	}
+	else
+	{
+		Msg("! [ShaderCache] Failed to write %s", m_dxilCacheFilePath);
+	}
+}
+#endif // USE_DX12
+
 // -----------------------------------------------------------------------------
 // Parallel TBB Pre-Warm: All Built-In Native DX11 Shaders
 // -----------------------------------------------------------------------------
@@ -1161,6 +1618,7 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 	struct SNativeJobDesc
 	{
 		LPCSTR file;
+		LPCSTR entryPoint;
 		LPCSTR target;
 		LPCSTR macroName;
 		LPCSTR macroVal;
@@ -1168,84 +1626,78 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 		bool useGBufMacros;
 	};
 
-	auto buildJobMacros = [&](const SNativeJobDesc& d, D3D_SHADER_MACRO outMacros[4]) -> const D3D_SHADER_MACRO*
-	{
-		u32 idx = 0;
-		if (d.macroName)
-			outMacros[idx++] = { d.macroName, d.macroVal };
-		if (d.useGBufMacros)
-		{
-			if (m_gbufStereographic) outMacros[idx++] = { "GBUF_NORMAL_STEREOGRAPHIC", "1" };
-			if (m_gbufHemiSq)        outMacros[idx++] = { "GBUF_HEMI_SQRT", "1" };
-		}
-		outMacros[idx] = { nullptr, nullptr };
-		return idx > 0 ? outMacros : nullptr;
-	};
-
 	static const SNativeJobDesc kNativeList[] = {
-		// CNativeGraphics CS (23)
-		{ "native_hiz_build.cs",               "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_hiz_build.cs",               "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_hiz_reduce.cs",              "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_gtao.cs",                    "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_gtao.cs",                    "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_gtao_denoise.cs",            "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_gtao_denoise.cs",            "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_contact_shadows.cs",         "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_contact_shadows.cs",         "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_contact_shadows_denoise.cs", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_contact_shadows_denoise.cs", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_ssr_trace.cs",               "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_ssr_trace.cs",               "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_ssr_resolve.cs",             "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_ssr_resolve.cs",             "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_taa.cs",                     "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_taa.cs",                     "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_mv_prepare.cs",              "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_mv_prepare.cs",              "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_bloom_down.cs",              "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_bloom_up.cs",                "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_histogram_build.cs",         "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_histogram_adapt.cs",         "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		// CNativeGraphics CS (24)
+		{ "native_hiz_build.cs",               "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_hiz_build.cs",               "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_hiz_reduce.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_gtao.cs",                    "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_gtao.cs",                    "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_gtao_denoise.cs",            "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_gtao_denoise.cs",            "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_contact_shadows.cs",         "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_contact_shadows.cs",         "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_contact_shadows_denoise.cs", "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_contact_shadows_denoise.cs", "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_ssr_trace.cs",               "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_ssr_trace.cs",               "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_ssr_resolve.cs",             "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_ssr_resolve.cs",             "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_taa.cs",                     "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_taa.cs",                     "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_mv_prepare.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_mv_prepare.cs",              "main", "cs_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_reactive_delta.cs",          "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_bloom_down.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_bloom_up.cs",                "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_histogram_build.cs",         "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_histogram_adapt.cs",         "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+
+		// GPU Grass & Meshlet Culling CS (5)
+		{ "native_grass_cull.cs",              "CSClearArgs",         "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+		{ "native_grass_cull.cs",              "CSCullGrass",         "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+		{ "native_grass_cull.cs",              "CSCullGrassResident", "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+		{ "native_meshlet_cull.cs",            "CSClearVisualArgs",   "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+		{ "native_meshlet_cull.cs",            "CSCullMeshlets",      "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
 
 		// CNativeGraphics VS (1)
-		{ "native_apply.vs",                   "vs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "native_apply.vs",                   "main", "vs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
 
 		// CNativeGraphics PS (10)
-		{ "native_apply.ps",                   "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_apply.ps",                   "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_ssr_apply.ps",               "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "native_rcas_apply.ps",              "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "native_rcas_apply.ps",              "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, false },
-		{ "native_pos_heat_upscale.ps",        "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
-		{ "native_pos_heat_upscale.ps",        "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
-		{ "native_pos_heat_upscale.ps",        "ps_5_0", "DEPTH_ONLY",     "1",     kNativeStrictFlags, false },
-		{ "native_bloom_export.ps",            "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "native_exposure_export.ps",         "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "native_apply.ps",                   "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_apply.ps",                   "main", "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_ssr_apply.ps",               "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "native_rcas_apply.ps",              "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "native_rcas_apply.ps",              "main", "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, false },
+		{ "native_pos_heat_upscale.ps",        "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+		{ "native_pos_heat_upscale.ps",        "main", "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, true  },
+		{ "native_pos_heat_upscale.ps",        "main", "ps_5_0", "DEPTH_ONLY",     "1",     kNativeStrictFlags, false },
+		{ "native_bloom_export.ps",            "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "native_exposure_export.ps",         "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
 
 		// CNativeLighting (3)
-		{ "native_apply.vs",                   "vs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
-		{ "native_light_cull.cs",              "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
-		{ "native_forward_lights.ps",          "ps_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
+		{ "native_apply.vs",                   "main", "vs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
+		{ "native_light_cull.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
+		{ "native_forward_lights.ps",          "main", "ps_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
 
 		// CNativeWorldGI (4)
-		{ "native_gi_decay.cs",                "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
-		{ "native_gi_inject.cs",               "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
-		{ "native_gi_inject.cs",               "cs_5_0", "MSAA_SAMPLES",   "1",     kNativeFastFlags,   true  },
-		{ "native_gi_propagate.cs",            "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
+		{ "native_gi_decay.cs",                "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
+		{ "native_gi_inject.cs",               "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
+		{ "native_gi_inject.cs",               "main", "cs_5_0", "MSAA_SAMPLES",   "1",     kNativeFastFlags,   true  },
+		{ "native_gi_propagate.cs",            "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
 
 		// CNativeWindField (1)
-		{ "native_wind_field.cs",              "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
+		{ "native_wind_field.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
 
 		// CVolumetricFroxels (8)
-		{ "froxel_sun_shadow.cs",              "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_spot_shadow.cs",             "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_inject.cs",                  "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_light.cs",                   "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_integrate.cs",               "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_apply.vs",                   "vs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_apply.ps",                   "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
-		{ "froxel_apply.ps",                   "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, false },
+		{ "froxel_sun_shadow.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_spot_shadow.cs",             "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_inject.cs",                  "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_light.cs",                   "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_integrate.cs",               "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_apply.vs",                   "main", "vs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_apply.ps",                   "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
+		{ "froxel_apply.ps",                   "main", "ps_5_0", "USE_MSAA",       "1",     kNativeStrictFlags, false },
 	};
 
 	struct SCompiledJob
@@ -1254,7 +1706,20 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 		std::shared_ptr<const SCachedSourceFile> file;
 		std::string parentDir;
 		SKey key;
+#if defined(USE_DX12)
+		bool isDxil = false;
+#endif
 	};
+
+#if defined(USE_DX12)
+	const auto& dx12Dev = xrDX12::CDx12Device::Instance();
+	const auto& dx12Caps = dx12Dev.GetCaps();
+	const bool prewarmDxcCompute = (ps_r5_dxc_compute != 0) &&
+		dx12Caps.supportsShaderModel66 &&
+		(xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig() != nullptr) &&
+		xrShaderCompiler::IsDxcAvailable();
+	const bool dx12Enable16Bit = dx12Caps.supportsNative16BitOps;
+#endif
 
 	std::unordered_set<std::string> visitedFiles;
 	std::unordered_set<SKey, SKeyHash> queuedKeys;
@@ -1268,6 +1733,7 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 #if defined(USE_DX12)
 		if (d.macroName && (strcmp(d.macroName, "USE_MSAA") == 0 || strcmp(d.macroName, "MSAA_SAMPLES") == 0))
 			continue;
+		const bool isCompute = (d.target && strcmp(d.target, "cs_5_0") == 0);
 #endif
 		const std::string normPath = ResolveNativeRelPath(d.file);
 		PreloadFileTree(normPath, visitedFiles);
@@ -1276,15 +1742,52 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 			continue;
 
 		++totalExisting;
+		const std::string parentDir = GetDirPrefix(f->normRelPath);
+
+#if defined(USE_DX12)
+		if (isCompute && prewarmDxcCompute)
+		{
+			D3D_SHADER_MACRO baseMacros[3]{};
+			u32 mIdx = 0;
+			if (d.macroName)
+				baseMacros[mIdx++] = { d.macroName, d.macroVal };
+			baseMacros[mIdx++] = { "USE_DX12_BINDLESS", "1" };
+			baseMacros[mIdx] = { nullptr, nullptr };
+			std::vector<D3D_SHADER_MACRO> mergedMacros;
+			BuildNativeMacros(baseMacros, mergedMacros);
+			const D3D_SHADER_MACRO* pDefs = (mergedMacros.size() > 1) ? mergedMacros.data() : nullptr;
+			const u32 dxcFlags = (dx12Enable16Bit ? 1u : 0u) | 2u;
+			const SKey key = ComputeDxilShaderKey(
+				f->bytes.data(), f->dataSize, f->includes, parentDir,
+				d.entryPoint, "cs_6_6", pDefs, dxcFlags);
+
+			{
+				std::shared_lock<std::shared_mutex> lock(m_dxilCacheMutex);
+				if (m_dxilEntries.find(key) != m_dxilEntries.end())
+				{
+					++alreadyCached;
+					continue;
+				}
+			}
+
+			if (queuedKeys.insert(key).second)
+				jobs.push_back({ d, std::move(f), parentDir, key, true });
+			continue;
+		}
+#endif
+
 		D3D_SHADER_MACRO baseMacros[2] = { { d.macroName, d.macroVal }, { nullptr, nullptr } };
 		std::vector<D3D_SHADER_MACRO> mergedMacros;
 		BuildNativeMacros(d.macroName ? baseMacros : nullptr, mergedMacros);
 		const D3D_SHADER_MACRO* pDefs = (mergedMacros.size() > 1) ? mergedMacros.data() : nullptr;
-		(void)buildJobMacros;
-		const std::string parentDir = GetDirPrefix(f->normRelPath);
+#if defined(USE_DX12)
+		const UINT effectiveFlags = kNativeStrictFlags;
+#else
+		const UINT effectiveFlags = d.flags;
+#endif
 		const SKey key = ComputeShaderKey(
 			f->bytes.data(), f->dataSize, f->includes, parentDir,
-			"main", d.target, pDefs, d.flags);
+			d.entryPoint, d.target, pDefs, effectiveFlags);
 
 		{
 			std::shared_lock<std::shared_mutex> lock(m_cacheMutex);
@@ -1297,7 +1800,13 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 
 		if (queuedKeys.insert(key).second)
 		{
-			jobs.push_back({ d, std::move(f), parentDir, key });
+			SNativeJobDesc jobDesc = d;
+			jobDesc.flags = effectiveFlags;
+#if defined(USE_DX12)
+			jobs.push_back({ jobDesc, std::move(f), parentDir, key, false });
+#else
+			jobs.push_back({ jobDesc, std::move(f), parentDir, key });
+#endif
 		}
 	}
 
@@ -1318,6 +1827,29 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 			for (size_t i = r.begin(); i != r.end(); ++i)
 			{
 				const SCompiledJob& job = jobs[i];
+#if defined(USE_DX12)
+				if (job.isDxil)
+				{
+					D3D_SHADER_MACRO baseMacros[3]{};
+					u32 mIdx = 0;
+					if (job.desc.macroName)
+						baseMacros[mIdx++] = { job.desc.macroName, job.desc.macroVal };
+					baseMacros[mIdx++] = { "USE_DX12_BINDLESS", "1" };
+					baseMacros[mIdx] = { nullptr, nullptr };
+					std::vector<u8> dxilOut;
+					if (CompileOrLoadFileDXIL(
+						job.desc.file, job.desc.entryPoint, "cs_6_6", baseMacros,
+						dx12Enable16Bit, dxilOut, "DXILPrewarm"))
+					{
+						compiledOk.fetch_add(1, std::memory_order_relaxed);
+					}
+					else
+					{
+						compiledFail.fetch_add(1, std::memory_order_relaxed);
+					}
+					continue;
+				}
+#endif
 				D3D_SHADER_MACRO baseMacros[2] = { { job.desc.macroName, job.desc.macroVal }, { nullptr, nullptr } };
 				std::vector<D3D_SHADER_MACRO> mergedMacros;
 				BuildNativeMacros(job.desc.macroName ? baseMacros : nullptr, mergedMacros);
@@ -1332,7 +1864,7 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 					job.desc.file,
 					pDefs,
 					&includer,
-					"main",
+					job.desc.entryPoint,
 					job.desc.target,
 					job.desc.flags,
 					0,

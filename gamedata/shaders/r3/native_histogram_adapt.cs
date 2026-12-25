@@ -3,9 +3,11 @@
 // Single-Group 256-Bin Percentile-Trimmed Log-Luminance Auto-Exposure Adaptation
 // Trims bottom 12% dark floor & top 12% glare spikes so campfires/sky glances never pump exposure
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4>   g_PrevLumTex  : register(t0);
 RWByteAddressBuffer g_Histogram   : register(u0);
 RWTexture2D<float>  g_ExposureOut : register(u1);
+#endif
 
 static const float HIST_MIN_LOG = -8.0f;
 static const float HIST_MAX_LOG =  4.0f;
@@ -15,6 +17,12 @@ groupshared uint gs_Count[256];
 [numthreads(256, 1, 1)]
 void main(uint gIdx : SV_GroupIndex)
 {
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_PrevLumTex  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWByteAddressBuffer g_Histogram   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture2D<float>  g_ExposureOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
+
     uint c = g_Histogram.Load(gIdx * 4u);
     gs_Count[gIdx] = c;
     // Clear histogram bin in-place for the next frame

@@ -1,9 +1,11 @@
 #include "native_lighting_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 StructuredBuffer<SNativeClusterLight> tLights : register(t0);
 
 RWStructuredBuffer<uint2> uClusterGrid    : register(u0); // x = base offset, y = light count
 RWStructuredBuffer<uint>  uClusterIndices : register(u1); // flat light index list
+#endif
 
 static const uint MAX_LIGHTS_PER_CLUSTER = 64u;
 
@@ -27,6 +29,12 @@ void main(uint3 cid : SV_DispatchThreadID)
     uint gz = (uint)vClusterParams.z;
     if (cid.x >= gx || cid.y >= gy || cid.z >= gz)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<SNativeClusterLight> tLights         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWStructuredBuffer<uint2>             uClusterGrid    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWStructuredBuffer<uint>              uClusterIndices = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
 
     uint clusterIdx = cid.x + cid.y * gx + cid.z * (gx * gy);
     uint baseOffset = clusterIdx * MAX_LIGHTS_PER_CLUSTER;

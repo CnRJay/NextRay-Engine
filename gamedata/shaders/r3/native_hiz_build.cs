@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 #ifdef USE_MSAA
 Texture2DMS<float4> g_Position      : register(t0);
 Texture2DMS<float4> g_MotionVectors : register(t1);
@@ -13,6 +14,7 @@ RWTexture2D<float2> g_HiZMip1 : register(u1);
 RWTexture2D<float2> g_HiZMip2 : register(u2);
 RWTexture2D<float2> g_HiZMip3 : register(u3);
 RWTexture2D<float2> g_HiZMip4 : register(u4);
+#endif
 
 groupshared float2 s_tile[16][16];
 
@@ -26,6 +28,16 @@ float2 CombineMinMax(float2 a, float2 b, float2 c, float2 d)
 [numthreads(16, 16, 1)]
 void main(uint3 dispatchID : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID)
 {
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_Position      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture2D<float2> g_HiZMip0       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    RWTexture2D<float2> g_HiZMip1       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture2D<float2> g_HiZMip2       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    RWTexture2D<float2> g_HiZMip3       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+    RWTexture2D<float2> g_HiZMip4       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
+#endif
+
     uint2 srcDims = uint2(vScreenParams.xy);
     uint2 clampedPix = min(dispatchID.xy, srcDims - 1u);
 

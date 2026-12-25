@@ -7,6 +7,7 @@
 // - Outputs u_react_out (R8_UNORM): DLSS kBufferTypeBiasCurrentColorHint & FSR 3.1 reactive mask
 // - Outputs u_comp_out  (R8_UNORM): FSR 3.1 transparencyAndComposition mask (breaks temporal locks on particles/water/foliage/HUD edges)
 
+#ifndef USE_DX12_BINDLESS
 #ifdef USE_MSAA
 Texture2DMS<float4> g_Position      : register(t0);
 Texture2DMS<float4> g_RawMotionVec  : register(t1);
@@ -19,10 +20,14 @@ Texture2D<float>    g_EffectDelta   : register(t2); // Optional pre-LUT transluc
 RWTexture2D<float2>      u_mv_out    : register(u0); // R16G16_FLOAT UV motion vectors (cur - prev)
 RWTexture2D<unorm float> u_react_out : register(u1); // R8_UNORM reactive / DLSS bias-current-color mask
 RWTexture2D<unorm float> u_comp_out  : register(u2); // R8_UNORM FSR 3.1 transparency & composition mask
+#endif
 
 float4 LoadRawMV(int2 p)
 {
-#ifdef USE_MSAA
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4> g_RawMotionVec = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    return g_RawMotionVec.Load(int3(p, 0));
+#elif defined(USE_MSAA)
     return g_RawMotionVec.Load(p, 0);
 #else
     return g_RawMotionVec.Load(int3(p, 0));
@@ -35,6 +40,14 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint2 dims = uint2(vScreenParams.xy);
     if (tid.x >= dims.x || tid.y >= dims.y)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>        g_Position    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float>         g_EffectDelta = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    RWTexture2D<float2>      u_mv_out      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture2D<unorm float> u_react_out   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    RWTexture2D<unorm float> u_comp_out    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
     int2 pix = int2(tid.xy);
     int2 maxPix = int2(dims) - 1;

@@ -3,8 +3,10 @@
 // 256-Bin Center-Weighted Log-Luminance Histogram Builder
 // Reads rt_Bloom_1 (256x256) RGB using X-Ray's exact luminance scale (LUMINANCE_VECTOR * def_hdr)
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4>   g_BloomLum  : register(t0);
 RWByteAddressBuffer g_Histogram : register(u0);
+#endif
 
 static const float HIST_MIN_LOG = -8.0f;
 static const float HIST_MAX_LOG =  4.0f;
@@ -15,6 +17,11 @@ groupshared uint gs_Hist[256];
 [numthreads(16, 16, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint gIdx : SV_GroupIndex)
 {
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_BloomLum  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWByteAddressBuffer g_Histogram = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
+
     gs_Hist[gIdx] = 0u;
     GroupMemoryBarrierWithGroupSync();
 

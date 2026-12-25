@@ -1,9 +1,11 @@
 #include "froxel_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float> g_SpotAtlas : register(t0);
 StructuredBuffer<SFroxelShadowSpot> g_ShadowSpots : register(t1);
 SamplerComparisonState g_SmpShadowCmp : register(s0);
 RWTexture3D<float4> g_SpotAccum : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -15,6 +17,13 @@ void main(uint3 id : SV_DispatchThreadID)
     uint spotCount = uint(vCascadeAndLights.w);
     if (spotCount == 0)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float>                    g_SpotAtlas    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    StructuredBuffer<SFroxelShadowSpot> g_ShadowSpots  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4>                 g_SpotAccum    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    SamplerComparisonState              g_SmpShadowCmp = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
 
     float jitter = FroxelIGN(id, vWindAndJitter.w);
     float3 worldPos = FroxelToWorldPos(id, jitter);

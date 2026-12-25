@@ -142,6 +142,7 @@ namespace xrDX12
 		uint32_t GetSamplerTableCount() const { return m_samplerTableCount.load(std::memory_order_relaxed); }
 		SDescriptorIndex GetNullSrv() const { return m_nullSrv; }
 		SDescriptorIndex GetNullUav() const { return m_nullUav; }
+		D3D12_GPU_VIRTUAL_ADDRESS GetNullCbvAddr() const { return m_nullCbv.GetGpuAddress(); }
 
 	private:
 		CDx12Backend() = default;

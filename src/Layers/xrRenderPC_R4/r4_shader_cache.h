@@ -77,6 +77,16 @@ public:
 	void PrewarmManifest(u64 settingsSig);
 
 #if defined(USE_DX12)
+	// Compile or load from dedicated DXIL disk cache (shaders_cache\dx12_dxil_cache.bin, magic 'XDX1').
+	bool CompileOrLoadFileDXIL(
+		LPCSTR relPathOrName,
+		LPCSTR pEntryPoint,
+		LPCSTR pTarget,
+		const D3D_SHADER_MACRO* pDefines,
+		bool enable16BitTypes,
+		std::vector<u8>& outBytecode,
+		LPCSTR logTag);
+
 	std::vector<std::vector<u8>> CopyBytecodes();
 #endif
 
@@ -185,6 +195,23 @@ private:
 	bool LookupBytecode(const SKey& key, std::vector<u8>& outBytecode);
 	void StoreBytecode(const SKey& key, const void* bytecode, size_t size);
 
+#if defined(USE_DX12)
+	SKey ComputeDxilShaderKey(
+		const void* srcData,
+		size_t srcLen,
+		const std::vector<std::string>& topIncludes,
+		const std::string& parentDir,
+		LPCSTR entryPoint,
+		LPCSTR target,
+		const D3D_SHADER_MACRO* defines,
+		u32 dxcFlags) const;
+	bool LookupDxilBytecode(const SKey& key, std::vector<u8>& outBytecode);
+	void StoreDxilBytecode(const SKey& key, const void* bytecode, size_t size);
+	void LoadDxilCacheFromDisk();
+	void SaveDxilCacheToDisk();
+	void PruneDxilCacheLocked();
+#endif
+
 	// Manifest recording
 	void RecordManifestEntry(
 		LPCSTR shaderName,
@@ -234,6 +261,16 @@ private:
 
 	std::shared_mutex m_cacheMutex;
 	std::unordered_map<SKey, SCacheEntry, SKeyHash> m_entries;
+
+#if defined(USE_DX12)
+	string_path m_dxilCacheFilePath{};
+	u32 m_dxilSessionCounter = 1;
+	std::atomic<bool> m_dxilCacheDirty{ false };
+	std::atomic<u32> m_dxilStatsHits{ 0 };
+	std::atomic<u32> m_dxilStatsMisses{ 0 };
+	std::shared_mutex m_dxilCacheMutex;
+	std::unordered_map<SKey, SCacheEntry, SKeyHash> m_dxilEntries;
+#endif
 
 	std::mutex m_manifestMutex;
 	std::vector<SManifestEntry> m_manifest;

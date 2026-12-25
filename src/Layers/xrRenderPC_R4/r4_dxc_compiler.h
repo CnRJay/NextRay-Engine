@@ -47,8 +47,11 @@ namespace xrShaderCompiler
 	bool IsDxcAvailable();
 	const char* GetLoadedDxcPath();
 
+	// Optional thread-safe include resolver callback (avoids USVFS contention during TBB prewarm).
+	using IncludeResolverFn = bool(*)(const char* incName, void* userCtx, const void*& outData, size_t& outSize);
+
 	// Compile an HLSL source buffer to SM 6.6 DXIL (e.g. "cs_6_6", "vs_6_6", "ps_6_6", "as_6_6", "ms_6_6").
-	// Resolves #include directives through X-Ray's FS ($game_shaders$ + r3/).
+	// Resolves #include directives through X-Ray's FS ($game_shaders$ + r3/) or optional RAM resolver.
 	SCompileResult CompileSourceDXIL(
 		const char* sourceName,
 		const char* sourceCode,
@@ -56,7 +59,10 @@ namespace xrShaderCompiler
 		const char* entryPoint,
 		const char* targetProfile,
 		const SShaderDefine* defines = nullptr,
-		u32 defineCount = 0);
+		u32 defineCount = 0,
+		bool enable16BitTypes = false,
+		IncludeResolverFn includeResolver = nullptr,
+		void* includeUserCtx = nullptr);
 
 	// Load a shader file from $game_shaders$ (e.g. "native_meshlet_cull.cs") and compile to DXIL.
 	SCompileResult CompileFileDXIL(
@@ -64,7 +70,8 @@ namespace xrShaderCompiler
 		const char* entryPoint,
 		const char* targetProfile,
 		const SShaderDefine* defines = nullptr,
-		u32 defineCount = 0);
+		u32 defineCount = 0,
+		bool enable16BitTypes = false);
 
 	// Console command (r4_dxc_test): validates DXC SM 6.6 DXIL compilation of native engine
 	// compute shaders + an inline SM 6.6 Bindless + Mesh Shader (ms_6_6) smoke test.

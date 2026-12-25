@@ -492,7 +492,7 @@ bool CGpuGrassCuller::DispatchResident(
 	};
 
 	xrDX12::NativePass::DispatchCS(
-		m_csClearArgs.get(), cbSlice, {}, srvs, 8, uavs, 2, nullptr, 0,
+		m_csClearArgs.get(), cbSlice, {}, srvs, 3, uavs, 2, nullptr, 0,
 		(bucketCount + 63u) / 64u, 1u, 1u);
 
 	xrDX12::NativePass::DispatchCS(

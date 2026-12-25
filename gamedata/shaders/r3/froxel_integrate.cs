@@ -1,7 +1,9 @@
 #include "froxel_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4> g_LightVolume : register(t0);
 RWTexture3D<float4> g_IntegratedOut : register(u0);
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -9,6 +11,11 @@ void main(uint3 id : SV_DispatchThreadID)
     uint3 dims = uint3(vGridParams.xyz);
     if (id.x >= dims.x || id.y >= dims.y)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_LightVolume   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture3D<float4> g_IntegratedOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
 
     float3 accumScatter = float3(0.0f, 0.0f, 0.0f);
     float accumTrans = 1.0f;

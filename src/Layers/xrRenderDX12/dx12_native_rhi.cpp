@@ -4,7 +4,9 @@
 #include "dx12_backend.h"
 #include "dx12_pso_cache.h"
 #include "dx12_state.h"
+#include "../xrRenderPC_R4/r4_dxc_compiler.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
+#include "../xrRenderPC_R5/r5_console.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -814,7 +816,53 @@ namespace xrDX12
 				return nullptr;
 			const char* ep = (entryPoint && entryPoint[0]) ? entryPoint : "main";
 
-			// Route through unified DX12 shader cache (shaders_cache\dx12_cache.bin)
+			// Native SM 6.6 Bindless Compute path (DXC cs_6_6 + RootSig B + dx12_dxil_cache.bin)
+			if (stage == EShaderStage::Compute)
+			{
+				const auto& dev = CDx12Device::Instance();
+				const auto& caps = dev.GetCaps();
+				ID3D12RootSignature* bindlessRS = CDx12PsoCache::Instance().GetBindlessRootSig();
+				if (ps_r5_dxc_compute != 0 && caps.supportsShaderModel66 && bindlessRS && xrShaderCompiler::IsDxcAvailable())
+				{
+					D3D_SHADER_MACRO dxilMacros[33]{};
+					const uint32_t clampedCount = std::min<uint32_t>(macroCount, 31u);
+					for (uint32_t i = 0; i < clampedCount; ++i)
+					{
+						dxilMacros[i].Name = macros[i].name;
+						dxilMacros[i].Definition = macros[i].value ? macros[i].value : "1";
+					}
+					dxilMacros[clampedCount] = { "USE_DX12_BINDLESS", "1" };
+					dxilMacros[clampedCount + 1] = { nullptr, nullptr };
+
+					std::vector<u8> dxilBytes;
+					const bool enable16Bit = caps.supportsNative16BitOps;
+					if (CDX11ShaderCache::Instance().CompileOrLoadFileDXIL(
+						relPath, ep, "cs_6_6", dxilMacros, enable16Bit, dxilBytes, "DX12 Native DXC") && !dxilBytes.empty())
+					{
+						auto mod = std::make_unique<CDx12ShaderModule>();
+						if (mod->InitFromBytecode(dxilBytes.data(), dxilBytes.size(),
+							stage, EShaderFormat::DXC_DXIL_SM66, relPath))
+						{
+							SComputePsoKey psoKey{};
+							psoKey.csHash = mod->GetHash();
+							psoKey.usesBindlessRootSig = true;
+							D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+							psoDesc.pRootSignature = bindlessRS;
+							psoDesc.CS = mod->GetBytecode();
+							if (CDx12PsoCache::Instance().GetOrCreateComputePso(psoKey, psoDesc) != nullptr)
+								return mod;
+
+							Msg("! [DX12 Native] SM 6.6 Bindless PSO creation failed for %s:%s — falling back to FXC cs_5_0.", relPath, ep);
+						}
+					}
+					else
+					{
+						Msg("! [DX12 Native] DXC cs_6_6 compilation failed for %s:%s — falling back to FXC cs_5_0.", relPath, ep);
+					}
+				}
+			}
+
+			// Route through unified DX12 FXC shader cache (shaders_cache\dx12_cache.bin)
 			const char* target = "ps_5_0";
 			switch (stage)
 			{
@@ -897,17 +945,36 @@ namespace xrDX12
 			if (!dev.IsFrameActive() || !cs || !cs->IsValid() || groupX == 0 || groupY == 0 || groupZ == 0)
 				return;
 
+			auto& be = CDx12Backend::Instance();
+			const bool isBindless = (cs->GetFormat() == EShaderFormat::DXC_DXIL_SM66);
+
+			auto packBindlessRootConstants = [&](uint32_t rc[16])
+			{
+				VERIFY(srvCount + uavCount + samplerCount <= 16u);
+				uint32_t dst = 0u;
+				for (uint32_t i = 0; i < srvCount && dst < 16u; ++i)
+					rc[dst++] = (srvs && srvs[i].srv.IsValid()) ? srvs[i].srv.index : be.GetNullSrv().index;
+				for (uint32_t i = 0; i < uavCount && dst < 16u; ++i)
+					rc[dst++] = (uavs && uavs[i].uav.IsValid()) ? uavs[i].uav.index : be.GetNullUav().index;
+				for (uint32_t i = 0; i < samplerCount && dst < 16u; ++i)
+					rc[dst++] = (samplers && samplers[i].IsValid()) ? samplers[i].index : kSamplerLinearClamp;
+				while (dst < 16u)
+					rc[dst++] = 0u;
+			};
+
 			// Dedicated Async Compute Queue dispatch path (zero Direct queue / CDx12Backend mutations)
 			if (overrideCmd != nullptr && overrideCmd != dev.GetCommandList())
 			{
-				ID3D12RootSignature* rs = CDx12PsoCache::Instance().GetModCompatComputeRootSig();
+				ID3D12RootSignature* rs = isBindless
+					? CDx12PsoCache::Instance().GetBindlessRootSig()
+					: CDx12PsoCache::Instance().GetModCompatComputeRootSig();
 				ID3D12Device* d3d = dev.GetDevice();
 				if (!rs || !d3d)
 					return;
 
 				SComputePsoKey key{};
 				key.csHash = cs->GetHash();
-				key.usesBindlessRootSig = false;
+				key.usesBindlessRootSig = isBindless;
 				D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 				psoDesc.pRootSignature = rs;
 				psoDesc.CS = cs->GetBytecode();
@@ -940,87 +1007,103 @@ namespace xrDX12
 				overrideCmd->SetComputeRootSignature(rs);
 				overrideCmd->SetPipelineState(pso);
 
-				const uint32_t frameSlot = dev.GetFrameIndex();
-				auto& srvHeap = dev.GetSrvUavHeap();
-				auto& be = CDx12Backend::Instance();
-				const uint32_t srvInc = srvHeap.GetDescriptorSize();
-				const uint32_t reqCbv = std::min<uint32_t>(cs->GetRequiredCbvSlots(), CDx12Backend::kMaxCbvs);
-				const uint32_t reqSrv = std::min<uint32_t>(cs->GetRequiredSrvSlots(), CDx12Backend::kMaxPsSrvs);
-				const uint32_t reqUav = std::min<uint32_t>(cs->GetRequiredUavSlots(), CDx12Backend::kMaxUavs);
-				const uint32_t reqSmp = cs->GetRequiredSamplerSlots();
+				if (isBindless)
+				{
+					// Zero CopyDescriptors / zero descriptor table allocations!
+					uint32_t rc[16]{};
+					packBindlessRootConstants(rc);
+					overrideCmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+					const D3D12_GPU_VIRTUAL_ADDRESS nullCb = be.GetNullCbvAddr();
+					const D3D12_GPU_VIRTUAL_ADDRESS cb0Addr = cb0.IsValid() ? cb0.gpuAddr : nullCb;
+					const D3D12_GPU_VIRTUAL_ADDRESS cb1Addr = cb1.IsValid() ? cb1.gpuAddr : nullCb;
+					if (cb0Addr != 0)
+						overrideCmd->SetComputeRootConstantBufferView(1, cb0Addr);
+					if (cb1Addr != 0)
+						overrideCmd->SetComputeRootConstantBufferView(2, cb1Addr);
+				}
+				else
+				{
+					const uint32_t frameSlot = dev.GetFrameIndex();
+					auto& srvHeap = dev.GetSrvUavHeap();
+					const uint32_t srvInc = srvHeap.GetDescriptorSize();
+					const uint32_t reqCbv = std::min<uint32_t>(cs->GetRequiredCbvSlots(), CDx12Backend::kMaxCbvs);
+					const uint32_t reqSrv = std::min<uint32_t>(cs->GetRequiredSrvSlots(), CDx12Backend::kMaxPsSrvs);
+					const uint32_t reqUav = std::min<uint32_t>(cs->GetRequiredUavSlots(), CDx12Backend::kMaxUavs);
+					const uint32_t reqSmp = cs->GetRequiredSamplerSlots();
 
-				if (reqCbv > 0)
-				{
-					SDescriptorSlice slice = srvHeap.AllocateFrameTable(frameSlot, reqCbv);
-					if (!slice.IsValid())
-						return;
-					for (uint32_t i = 0; i < reqCbv; ++i)
+					if (reqCbv > 0)
 					{
-						D3D12_CONSTANT_BUFFER_VIEW_DESC cv{};
-						const SCbvSlice& c = (i == 0) ? cb0 : ((i == 1) ? cb1 : SCbvSlice{});
-						if (c.IsValid())
+						SDescriptorSlice slice = srvHeap.AllocateFrameTable(frameSlot, reqCbv);
+						if (!slice.IsValid())
+							return;
+						for (uint32_t i = 0; i < reqCbv; ++i)
 						{
-							cv.BufferLocation = c.gpuAddr;
-							cv.SizeInBytes = c.sizeBytes;
+							D3D12_CONSTANT_BUFFER_VIEW_DESC cv{};
+							const SCbvSlice& c = (i == 0) ? cb0 : ((i == 1) ? cb1 : SCbvSlice{});
+							if (c.IsValid())
+							{
+								cv.BufferLocation = c.gpuAddr;
+								cv.SizeInBytes = c.sizeBytes;
+							}
+							else if (cb0.IsValid())
+							{
+								cv.BufferLocation = cb0.gpuAddr;
+								cv.SizeInBytes = cb0.sizeBytes;
+							}
+							D3D12_CPU_DESCRIPTOR_HANDLE dst = slice.cpuStart;
+							dst.ptr += SIZE_T(i) * srvInc;
+							d3d->CreateConstantBufferView(&cv, dst);
 						}
-						else if (cb0.IsValid())
+						overrideCmd->SetComputeRootDescriptorTable(0, slice.gpuStart);
+					}
+					if (reqSrv > 0)
+					{
+						SDescriptorSlice slice = srvHeap.AllocateFrameTable(frameSlot, reqSrv);
+						if (!slice.IsValid())
+							return;
+						D3D12_CPU_DESCRIPTOR_HANDLE srcH[CDx12Backend::kMaxPsSrvs];
+						UINT srcSz[CDx12Backend::kMaxPsSrvs];
+						for (uint32_t i = 0; i < reqSrv; ++i)
 						{
-							cv.BufferLocation = cb0.gpuAddr;
-							cv.SizeInBytes = cb0.sizeBytes;
+							const uint32_t idx = (i < srvCount && srvs[i].srv.IsValid()) ? srvs[i].srv.index : be.GetNullSrv().index;
+							srcH[i] = srvHeap.GetCpuMirrorHandle(idx);
+							srcSz[i] = 1;
 						}
-						D3D12_CPU_DESCRIPTOR_HANDLE dst = slice.cpuStart;
-						dst.ptr += SIZE_T(i) * srvInc;
-						d3d->CreateConstantBufferView(&cv, dst);
+						UINT dstSz = reqSrv;
+						d3d->CopyDescriptors(1, &slice.cpuStart, &dstSz, reqSrv, srcH, srcSz, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+						overrideCmd->SetComputeRootDescriptorTable(1, slice.gpuStart);
 					}
-					overrideCmd->SetComputeRootDescriptorTable(0, slice.gpuStart);
-				}
-				if (reqSrv > 0)
-				{
-					SDescriptorSlice slice = srvHeap.AllocateFrameTable(frameSlot, reqSrv);
-					if (!slice.IsValid())
-						return;
-					D3D12_CPU_DESCRIPTOR_HANDLE srcH[CDx12Backend::kMaxPsSrvs];
-					UINT srcSz[CDx12Backend::kMaxPsSrvs];
-					for (uint32_t i = 0; i < reqSrv; ++i)
+					if (reqSmp > 0)
 					{
-						const uint32_t idx = (i < srvCount && srvs[i].srv.IsValid()) ? srvs[i].srv.index : be.GetNullSrv().index;
-						srcH[i] = srvHeap.GetCpuMirrorHandle(idx);
-						srcSz[i] = 1;
+						// Use the shared persistent hash-cached sampler table pool — NEVER AllocateFrameTable()
+						// on m_samplerHeap, which would overwrite cached ModCompat persistent sampler tables!
+						SDescriptorIndex resolved[CDx12Backend::kMaxSamplers]{};
+						for (uint32_t i = 0; i < CDx12Backend::kMaxSamplers; ++i)
+						{
+							const uint32_t idx = (i < samplerCount && samplers && samplers[i].IsValid())
+								? samplers[i].index : kSamplerLinearClamp;
+							resolved[i] = { idx };
+						}
+						const D3D12_GPU_DESCRIPTOR_HANDLE smpGpu = be.GetOrCreateSamplerTable(resolved);
+						overrideCmd->SetComputeRootDescriptorTable(2, smpGpu);
 					}
-					UINT dstSz = reqSrv;
-					d3d->CopyDescriptors(1, &slice.cpuStart, &dstSz, reqSrv, srcH, srcSz, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-					overrideCmd->SetComputeRootDescriptorTable(1, slice.gpuStart);
-				}
-				if (reqSmp > 0)
-				{
-					// Use the shared persistent hash-cached sampler table pool — NEVER AllocateFrameTable()
-					// on m_samplerHeap, which would overwrite cached ModCompat persistent sampler tables!
-					SDescriptorIndex resolved[CDx12Backend::kMaxSamplers]{};
-					for (uint32_t i = 0; i < CDx12Backend::kMaxSamplers; ++i)
+					if (reqUav > 0)
 					{
-						const uint32_t idx = (i < samplerCount && samplers && samplers[i].IsValid())
-							? samplers[i].index : kSamplerLinearClamp;
-						resolved[i] = { idx };
+						SDescriptorSlice slice = srvHeap.AllocateFrameTable(frameSlot, reqUav);
+						if (!slice.IsValid())
+							return;
+						D3D12_CPU_DESCRIPTOR_HANDLE srcH[CDx12Backend::kMaxUavs];
+						UINT srcSz[CDx12Backend::kMaxUavs];
+						for (uint32_t i = 0; i < reqUav; ++i)
+						{
+							const uint32_t idx = (i < uavCount && uavs[i].uav.IsValid()) ? uavs[i].uav.index : be.GetNullUav().index;
+							srcH[i] = srvHeap.GetCpuMirrorHandle(idx);
+							srcSz[i] = 1;
+						}
+						UINT dstSz = reqUav;
+						d3d->CopyDescriptors(1, &slice.cpuStart, &dstSz, reqUav, srcH, srcSz, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+						overrideCmd->SetComputeRootDescriptorTable(3, slice.gpuStart);
 					}
-					const D3D12_GPU_DESCRIPTOR_HANDLE smpGpu = be.GetOrCreateSamplerTable(resolved);
-					overrideCmd->SetComputeRootDescriptorTable(2, smpGpu);
-				}
-				if (reqUav > 0)
-				{
-					SDescriptorSlice slice = srvHeap.AllocateFrameTable(frameSlot, reqUav);
-					if (!slice.IsValid())
-						return;
-					D3D12_CPU_DESCRIPTOR_HANDLE srcH[CDx12Backend::kMaxUavs];
-					UINT srcSz[CDx12Backend::kMaxUavs];
-					for (uint32_t i = 0; i < reqUav; ++i)
-					{
-						const uint32_t idx = (i < uavCount && uavs[i].uav.IsValid()) ? uavs[i].uav.index : be.GetNullUav().index;
-						srcH[i] = srvHeap.GetCpuMirrorHandle(idx);
-						srcSz[i] = 1;
-					}
-					UINT dstSz = reqUav;
-					d3d->CopyDescriptors(1, &slice.cpuStart, &dstSz, reqUav, srcH, srcSz, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-					overrideCmd->SetComputeRootDescriptorTable(3, slice.gpuStart);
 				}
 
 				overrideCmd->Dispatch(groupX, groupY, groupZ);
@@ -1037,10 +1120,62 @@ namespace xrDX12
 			}
 
 			ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
-			auto& be = CDx12Backend::Instance();
 
 			// Unbind RTVs so no active RTV is read as CS SRV
 			be.SetRenderTargets(0, nullptr, nullptr);
+
+			if (isBindless)
+			{
+				// SM 6.6 Bindless RootSig B direct path (zero CopyDescriptors, exact resource transitions & UAV barriers)
+				for (uint32_t i = 0; i < srvCount; ++i)
+				{
+					const auto& s = srvs[i];
+					if (s.rt)
+					{
+						s.rt->TransitionTo(cmd, s.rt->IsDepth() ? EResourceState::DepthRead : EResourceState::ShaderResourceCS);
+					}
+					else if (s.res && s.statePtr)
+					{
+						const D3D12_RESOURCE_STATES target = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+						if (*s.statePtr != target)
+						{
+							dev.QueueTransition(cmd, s.res, *s.statePtr, target, s.isBuffer, s.isDepth);
+							*s.statePtr = target;
+						}
+					}
+				}
+				for (uint32_t i = 0; i < uavCount; ++i)
+				{
+					const auto& u = uavs[i];
+					if (u.rt)
+					{
+						u.rt->TransitionTo(cmd, EResourceState::UnorderedAccess);
+					}
+					else if (u.res && u.statePtr)
+					{
+						if (*u.statePtr != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+						{
+							dev.QueueTransition(cmd, u.res, *u.statePtr, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, u.isBuffer, false);
+							*u.statePtr = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+						}
+					}
+				}
+
+				uint32_t rc[16]{};
+				packBindlessRootConstants(rc);
+				const D3D12_GPU_VIRTUAL_ADDRESS nullCb = be.GetNullCbvAddr();
+				be.DispatchBindless(cs, groupX, groupY, groupZ, rc,
+					cb0.IsValid() ? cb0.gpuAddr : nullCb,
+					cb1.IsValid() ? cb1.gpuAddr : nullCb);
+
+				for (uint32_t i = 0; i < uavCount; ++i)
+				{
+					ID3D12Resource* r = uavs[i].rt ? uavs[i].rt->GetResource() : uavs[i].res;
+					if (r)
+						dev.QueueUavBarrier(cmd, r);
+				}
+				return;
+			}
 
 			be.SetStageCBV(EShaderStage::Compute, 0, cb0.IsValid() ? cb0.gpuAddr : 0, cb0.IsValid() ? cb0.sizeBytes : 0);
 			be.SetStageCBV(EShaderStage::Compute, 1, cb1.IsValid() ? cb1.gpuAddr : 0, cb1.IsValid() ? cb1.sizeBytes : 0);

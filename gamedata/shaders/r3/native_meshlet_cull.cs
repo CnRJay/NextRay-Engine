@@ -20,7 +20,23 @@ struct VisualMetaGPU
     uint pad;
 };
 
-cbuffer MeshletCullCB : register(b0)
+#ifndef NATIVE_BINDLESS_CB_DEFINED
+#define NATIVE_BINDLESS_CB_DEFINED
+#ifdef USE_DX12_BINDLESS
+#define NATIVE_CB_FRAME register(b1)
+#define NATIVE_CB_PASS  register(b2)
+cbuffer NativeBindlessIndices : register(b0)
+{
+    uint4 g_Bindless[4];
+};
+#define NATIVE_BINDLESS_IDX(i) (g_Bindless[uint(i) >> 2u][uint(i) & 3u])
+#else
+#define NATIVE_CB_FRAME register(b0)
+#define NATIVE_CB_PASS  register(b1)
+#endif
+#endif
+
+cbuffer MeshletCullCB : NATIVE_CB_FRAME
 {
     row_major float4x4 mViewProj;
     row_major float4x4 mPrevView;
@@ -34,6 +50,7 @@ cbuffer MeshletCullCB : register(b0)
     uint4  vCounts;           // x = meshletCount, y = visualCount, z = gridStrideX, w = flags (bit0=cone, bit1=ortho)
 };
 
+#ifndef USE_DX12_BINDLESS
 StructuredBuffer<MeshletGPU>    t_meshlets    : register(t0);
 StructuredBuffer<uint>          t_srcIndices  : register(t1);
 StructuredBuffer<VisualMetaGPU> t_visualMeta  : register(t2);
@@ -41,14 +58,21 @@ Texture2D<float2>               t_prevHiZ     : register(t3);
 
 RWByteAddressBuffer u_culledIB     : register(u0);
 RWByteAddressBuffer u_indirectArgs : register(u1);
+#endif
 
 // Entry 1: Clear DrawIndexedInstancedIndirect arguments for all meshlet-enabled static visuals
+// Bindless layout (srvCount=4, uavCount=2): rc[0]=meshlets, rc[1]=srcIndices, rc[2]=visualMeta, rc[3]=prevHiZ, rc[4]=culledIB, rc[5]=args
 [numthreads(64, 1, 1)]
 void CSClearVisualArgs(uint3 tid : SV_DispatchThreadID)
 {
     uint v = tid.x;
     if (v >= vCounts.y)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<VisualMetaGPU> t_visualMeta   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    RWByteAddressBuffer             u_indirectArgs = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
     VisualMetaGPU meta = t_visualMeta[v];
     uint byteOff = v * 20u;
@@ -63,6 +87,10 @@ bool IsMeshletOccludedByPrevHiZ(float3 sphereCenter, float radius)
 {
     if (vHiZParams.w < 0.5f)
         return false;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float2> t_prevHiZ = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
 
     float4 prevView = mul(float4(sphereCenter, 1.0f), mPrevView);
     float zNear = prevView.z - radius;
@@ -139,6 +167,13 @@ void CSCullMeshlets(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID
     uint mIdx = groupID.y * vCounts.z + groupID.x;
     if (mIdx >= vCounts.x)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    StructuredBuffer<MeshletGPU> t_meshlets     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    StructuredBuffer<uint>       t_srcIndices   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWByteAddressBuffer          u_culledIB     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    RWByteAddressBuffer          u_indirectArgs = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
     if (localID.x == 0u)
     {

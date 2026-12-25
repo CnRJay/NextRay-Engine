@@ -1,8 +1,10 @@
 #include "froxel_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float> g_SunSmap : register(t0);
 SamplerComparisonState g_SmpShadowCmp : register(s0);
 RWTexture3D<float> g_SunVisOut : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -10,6 +12,12 @@ void main(uint3 id : SV_DispatchThreadID)
     uint3 dims = uint3(vGridParams.xyz);
     if (any(id >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float>       g_SunSmap      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture3D<float>     g_SunVisOut    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    SamplerComparisonState g_SmpShadowCmp = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
 
     float jitter = FroxelIGN(id, vWindAndJitter.w);
     float sliceNorm = (float(id.z) + jitter) * vInvGridParams.z;

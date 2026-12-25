@@ -1518,10 +1518,11 @@ namespace xrDX12
 		cmd->SetPipelineState(pso);
 		if (rootConstants16)
 			cmd->SetComputeRoot32BitConstants(0, 16, rootConstants16, 0);
-		if (frameCbAddr != 0)
-			cmd->SetComputeRootConstantBufferView(1, frameCbAddr);
-		if (passCbAddr != 0)
-			cmd->SetComputeRootConstantBufferView(2, passCbAddr);
+		const D3D12_GPU_VIRTUAL_ADDRESS nullCb = m_nullCbv.GetGpuAddress();
+		if (frameCbAddr != 0 || nullCb != 0)
+			cmd->SetComputeRootConstantBufferView(1, frameCbAddr != 0 ? frameCbAddr : nullCb);
+		if (passCbAddr != 0 || nullCb != 0)
+			cmd->SetComputeRootConstantBufferView(2, passCbAddr != 0 ? passCbAddr : nullCb);
 
 		dev.FlushBarriers(cmd);
 		cmd->Dispatch(groupX, groupY, groupZ);

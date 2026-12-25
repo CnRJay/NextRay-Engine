@@ -1,4 +1,20 @@
-cbuffer NativeWindCB : register(b0)
+#ifndef NATIVE_BINDLESS_CB_DEFINED
+#define NATIVE_BINDLESS_CB_DEFINED
+#ifdef USE_DX12_BINDLESS
+#define NATIVE_CB_FRAME register(b1)
+#define NATIVE_CB_PASS  register(b2)
+cbuffer NativeBindlessIndices : register(b0)
+{
+    uint4 g_Bindless[4];
+};
+#define NATIVE_BINDLESS_IDX(i) (g_Bindless[uint(i) >> 2u][uint(i) & 3u])
+#else
+#define NATIVE_CB_FRAME register(b0)
+#define NATIVE_CB_PASS  register(b1)
+#endif
+#endif
+
+cbuffer NativeWindCB : NATIVE_CB_FRAME
 {
     float4 vFieldOrigin;   // xy = world origin XZ, z = fieldWorldSize (128m), w = invFieldRes (1/256)
     float4 vWindGlobal;    // xy = windDir XZ, z = windSpeed (0..2), w = timeSec
@@ -7,8 +23,10 @@ cbuffer NativeWindCB : register(b0)
     float4 vShockwaves[4]; // xy = world XZ, z = currentRadius, w = impulseStrength
 };
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4> tPrevField : register(t0);
 RWTexture2D<float4> uWindOut : register(u0); // xy = bend XZ, z = crush/flatten, w = gust phase
+#endif
 
 float WindHash(float2 p)
 {
@@ -35,6 +53,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint2 pix = dtid.xy;
     if (pix.x >= 256u || pix.y >= 256u)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   tPrevField = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture2D<float4> uWindOut   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
 
     float2 uv = (float2(pix) + 0.5f) * vFieldOrigin.w;
     float2 worldXZ = vFieldOrigin.xy + (uv - 0.5f) * vFieldOrigin.z;

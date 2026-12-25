@@ -4,9 +4,11 @@
 // Propagates bounced light cleanly through open air and doorways while blocking light
 // transmission across opposing-normal solid walls (prevents bunker/room light leaks).
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   tRadIn   : register(t0);
 Texture3D<float4>   tNormIn  : register(t1);
 RWTexture3D<float4> uRadOut  : register(u0);
+#endif
 
 static const int3 kDirs[6] = {
     int3( 1,  0,  0),
@@ -22,6 +24,12 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= WGI_GRID_XZ || id.y >= WGI_GRID_Y || id.z >= WGI_GRID_XZ)
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   tRadIn  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float4>   tNormIn = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4> uRadOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
 
     float4 centerRad = tRadIn.Load(int4(id, 0));
     float4 centerNrm = tNormIn.Load(int4(id, 0));

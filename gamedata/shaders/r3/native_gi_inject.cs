@@ -4,6 +4,7 @@
 // Populates both 3D clipmaps with true physical exitant radiance (linear albedo * direct lighting)
 // and surface world normals for wall-leak-free 3D propagation.
 
+#ifndef USE_DX12_BINDLESS
 #ifdef MSAA_SAMPLES
 Texture2DMS<float4> tPosition      : register(t0);
 Texture2DMS<float4> tColor         : register(t1);
@@ -20,6 +21,7 @@ RWTexture3D<float4> uRad0  : register(u0);
 RWTexture3D<float4> uNorm0 : register(u1);
 RWTexture3D<float4> uRad1  : register(u2);
 RWTexture3D<float4> uNorm1 : register(u3);
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -28,6 +30,17 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 quarterDims = (fullDims + 3u) >> 2u;
     if (any(id.xy >= quarterDims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   tPosition      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   tColor         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture2D<float4>   tAccumulator   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture2D<float4>   tMotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture3D<float4> uRad0          = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    RWTexture3D<float4> uNorm0         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+    RWTexture3D<float4> uRad1          = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
+    RWTexture3D<float4> uNorm1         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(7)];
+#endif
 
     // 4x4 rotating offset covers 100% of screen pixels over 16 frames at 1/16th cost per frame
     uint f = uint(vParams.y) & 15u;

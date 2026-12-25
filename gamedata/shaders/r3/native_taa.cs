@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4> g_Current : register(t0);
 Texture2D<float4> g_History : register(t1);
 #ifdef USE_MSAA
@@ -13,6 +14,7 @@ Texture2D<float4>   g_MotionVectors : register(t3);
 SamplerState g_SmpLinear : register(s0);
 
 RWTexture2D<float4> g_TaaOut : register(u0);
+#endif
 
 float3 RGBToYCoCg(float3 c)
 {
@@ -80,7 +82,10 @@ float3 ClipTowardCurrent(float3 aabbMin, float3 aabbMax, float3 cur, float3 hist
 
 float LoadDepth(int2 p)
 {
-#ifdef USE_MSAA
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4> g_Position = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    float z = g_Position.Load(int3(p, 0)).z;
+#elif defined(USE_MSAA)
     float z = g_Position.Load(p, 0).z;
 #else
     float z = g_Position.Load(int3(p, 0)).z;
@@ -90,7 +95,10 @@ float LoadDepth(int2 p)
 
 float4 LoadMV(int2 p)
 {
-#ifdef USE_MSAA
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4> g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    return g_MotionVectors.Load(int3(p, 0));
+#elif defined(USE_MSAA)
     return g_MotionVectors.Load(p, 0);
 #else
     return g_MotionVectors.Load(int3(p, 0));
@@ -112,6 +120,13 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 dims = int2(vScreenParams.xy);
     if (any(int2(id.xy) >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_Current   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_History   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture2D<float4> g_TaaOut    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    SamplerState        g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
     int2 pix = int2(id.xy);
     float2 uv = (float2(pix) + 0.5f) * vScreenParams.zw;

@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float>    g_GtaoRaw     : register(t0);
 #ifdef USE_MSAA
 Texture2DMS<float4> g_Position      : register(t1);
@@ -13,6 +14,7 @@ Texture2D<float4>   g_GtaoHistory   : register(t2);
 SamplerState g_SmpLinear : register(s0);
 
 RWTexture2D<float4> g_GtaoResolved : register(u0);
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -20,6 +22,15 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dims = uint2(vScreenParams.xy);
     if (any(id.xy >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float>    g_GtaoRaw       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_Position      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture2D<float4>   g_GtaoHistory   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture2D<float4>   g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture2D<float4> g_GtaoResolved  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    SamplerState        g_SmpLinear     = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+#endif
 
 #ifdef USE_MSAA
     float4 centerPos = g_Position.Load(int2(id.xy), 0);

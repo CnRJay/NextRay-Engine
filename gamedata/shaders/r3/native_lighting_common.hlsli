@@ -1,7 +1,23 @@
 #ifndef NATIVE_LIGHTING_COMMON_HLSLI
 #define NATIVE_LIGHTING_COMMON_HLSLI
 
-cbuffer NativeLightingCB : register(b0)
+#ifndef NATIVE_BINDLESS_CB_DEFINED
+#define NATIVE_BINDLESS_CB_DEFINED
+#ifdef USE_DX12_BINDLESS
+#define NATIVE_CB_FRAME register(b1)
+#define NATIVE_CB_PASS  register(b2)
+cbuffer NativeBindlessIndices : register(b0)
+{
+    uint4 g_Bindless[4];
+};
+#define NATIVE_BINDLESS_IDX(i) (g_Bindless[uint(i) >> 2u][uint(i) & 3u])
+#else
+#define NATIVE_CB_FRAME register(b0)
+#define NATIVE_CB_PASS  register(b1)
+#endif
+#endif
+
+cbuffer NativeLightingCB : NATIVE_CB_FRAME
 {
     row_major float4x4 mView;
     row_major float4x4 mInvView;

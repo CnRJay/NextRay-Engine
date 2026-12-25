@@ -1,5 +1,6 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4>   g_SsrRaw     : register(t0);
 Texture2D<float4>   g_SsrMeta    : register(t1);
 #ifdef USE_MSAA
@@ -14,6 +15,7 @@ Texture2D<float4>   g_SsrHistory    : register(t3);
 SamplerState g_SmpLinear : register(s0);
 
 RWTexture2D<float4> g_SsrResolved : register(u0); // rgb = resolved reflection, a = reflectWeight
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -21,6 +23,16 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dims = uint2(vScreenParams.xy);
     if (any(id.xy >= dims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_SsrRaw        = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_SsrMeta       = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture2D<float4>   g_Position      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture2D<float4>   g_SsrHistory    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    Texture2D<float4>   g_MotionVectors = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+    RWTexture2D<float4> g_SsrResolved   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
+    SamplerState        g_SmpLinear     = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
+#endif
 
     float4 meta = g_SsrMeta.Load(int3(id.xy, 0));
     float reflectWeight = meta.r;

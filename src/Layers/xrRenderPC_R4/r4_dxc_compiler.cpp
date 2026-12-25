@@ -39,14 +39,17 @@ namespace xrShaderCompiler
 			return out;
 		}
 
-		// Custom IDxcIncludeHandler backed by X-Ray's VFS ($game_shaders$/r3/).
+		// Custom IDxcIncludeHandler backed by optional RAM resolver or X-Ray's VFS ($game_shaders$/r3/).
 		class CXrDxcIncludeHandler final : public IDxcIncludeHandler
 		{
 			std::atomic<ULONG> m_refCount{1};
 			IDxcUtils*         m_pUtils = nullptr;
+			IncludeResolverFn  m_resolver = nullptr;
+			void*              m_userCtx = nullptr;
 
 		public:
-			explicit CXrDxcIncludeHandler(IDxcUtils* pUtils) : m_pUtils(pUtils) {}
+			CXrDxcIncludeHandler(IDxcUtils* pUtils, IncludeResolverFn resolver = nullptr, void* userCtx = nullptr)
+				: m_pUtils(pUtils), m_resolver(resolver), m_userCtx(userCtx) {}
 
 			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
 			{
@@ -81,6 +84,21 @@ namespace xrShaderCompiler
 					rel.erase(0, 2);
 				for (char& c : rel)
 					if (c == '/') c = '\\';
+
+				if (m_resolver)
+				{
+					const void* ptr = nullptr;
+					size_t len = 0;
+					if (m_resolver(rel.c_str(), m_userCtx, ptr, len) && ptr)
+					{
+						ComPtr<IDxcBlobEncoding> blob;
+						const HRESULT hr = m_pUtils->CreateBlob(ptr, static_cast<UINT32>(len), DXC_CP_UTF8, &blob);
+						if (FAILED(hr))
+							return hr;
+						*ppIncludeSource = blob.Detach();
+						return S_OK;
+					}
+				}
 
 				string_path fullPath;
 				IReader* reader = nullptr;
@@ -226,7 +244,10 @@ namespace xrShaderCompiler
 		const char* entryPoint,
 		const char* targetProfile,
 		const SShaderDefine* defines,
-		u32 defineCount)
+		u32 defineCount,
+		bool enable16BitTypes,
+		IncludeResolverFn includeResolver,
+		void* includeUserCtx)
 	{
 		SCompileResult out;
 		out.backend = EShaderBackend::DXC_DXIL_SM66;
@@ -249,11 +270,11 @@ namespace xrShaderCompiler
 		}
 
 		ComPtr<IDxcIncludeHandler> pInclude;
-		pInclude.Attach(new CXrDxcIncludeHandler(pUtils.Get()));
+		pInclude.Attach(new CXrDxcIncludeHandler(pUtils.Get(), includeResolver, includeUserCtx));
 
 		// Build DXC command line arguments.
 		std::vector<std::wstring> argStorage;
-		argStorage.reserve(16 + defineCount);
+		argStorage.reserve(20 + defineCount);
 		argStorage.push_back(Utf8ToWide(sourceName ? sourceName : "shader.hlsl"));
 		argStorage.push_back(L"-E");
 		argStorage.push_back(Utf8ToWide(entryPoint ? entryPoint : "main"));
@@ -262,8 +283,14 @@ namespace xrShaderCompiler
 		argStorage.push_back(L"-HV");
 		argStorage.push_back(L"2021");
 		argStorage.push_back(L"-O3");
+		argStorage.push_back(L"-Zpr");
 		argStorage.push_back(L"-Qstrip_debug");
 		argStorage.push_back(L"-DUSE_DX12_DXIL=1");
+		if (enable16BitTypes)
+		{
+			argStorage.push_back(L"-enable-16bit-types");
+			argStorage.push_back(L"-DUSE_FP16=1");
+		}
 
 		if (defines && defineCount > 0)
 		{
@@ -336,7 +363,8 @@ namespace xrShaderCompiler
 		const char* entryPoint,
 		const char* targetProfile,
 		const SShaderDefine* defines,
-		u32 defineCount)
+		u32 defineCount,
+		bool enable16BitTypes)
 	{
 		SCompileResult out;
 		out.backend = EShaderBackend::DXC_DXIL_SM66;
@@ -369,7 +397,7 @@ namespace xrShaderCompiler
 
 		const char* src = static_cast<const char*>(reader->pointer());
 		const size_t len = static_cast<size_t>(reader->length());
-		out = CompileSourceDXIL(relativeShaderPath, src, len, entryPoint, targetProfile, defines, defineCount);
+		out = CompileSourceDXIL(relativeShaderPath, src, len, entryPoint, targetProfile, defines, defineCount, enable16BitTypes);
 		FS.r_close(reader);
 		return out;
 	}

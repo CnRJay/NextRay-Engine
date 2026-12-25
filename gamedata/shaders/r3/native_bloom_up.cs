@@ -1,10 +1,12 @@
 #include "native_common.hlsli"
 
+#ifndef USE_DX12_BINDLESS
 Texture2D<float4> g_BloomLow  : register(t0);
 Texture2D<float4> g_BloomHigh : register(t1);
 SamplerState g_SmpLinear      : register(s0);
 
 RWTexture2D<float4> g_BloomOut : register(u0);
+#endif
 
 // 9-tap progressive tent filter upsample (energy-conserving Dual-Kawase pyramid)
 [numthreads(8, 8, 1)]
@@ -13,6 +15,13 @@ void main(uint3 id : SV_DispatchThreadID)
     uint2 dstDims = uint2(vBloomPass.zw);
     if (any(id.xy >= dstDims))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture2D<float4>   g_BloomLow  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture2D<float4>   g_BloomHigh = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture2D<float4> g_BloomOut  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    SamplerState        g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
 
     float2 invLow = 1.0f / max(vBloomPass.xy, 1.0f);
     float2 uv = (float2(id.xy) + 0.5f) / max(vBloomPass.zw, 1.0f);

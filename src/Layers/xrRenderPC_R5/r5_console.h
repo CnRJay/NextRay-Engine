@@ -30,5 +30,6 @@ extern int ps_r5_dlss_rr;
 extern int ps_r5_dlss_fg;
 extern int ps_r5_fsr_fg;
 extern int ps_r5_transient_aliasing;
+extern int ps_r5_dxc_compute;
 
 void xrRenderR5_initconsole();
