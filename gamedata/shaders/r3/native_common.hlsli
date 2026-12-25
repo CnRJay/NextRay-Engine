@@ -1,6 +1,21 @@
 #ifndef NATIVE_COMMON_HLSLI
 #define NATIVE_COMMON_HLSLI
 
+#ifndef NATIVE_FP16_TYPES_DEFINED
+#define NATIVE_FP16_TYPES_DEFINED
+#ifdef USE_FP16
+typedef float16_t  hfloat;
+typedef float16_t2 hfloat2;
+typedef float16_t3 hfloat3;
+typedef float16_t4 hfloat4;
+#else
+typedef float  hfloat;
+typedef float2 hfloat2;
+typedef float3 hfloat3;
+typedef float4 hfloat4;
+#endif
+#endif
+
 #ifndef NATIVE_BINDLESS_CB_DEFINED
 #define NATIVE_BINDLESS_CB_DEFINED
 #ifdef USE_DX12_BINDLESS
@@ -168,6 +183,14 @@ float FastAcos(float x)
     float res = -0.156583f * ax + NATIVE_HALF_PI;
     res *= sqrt(max(1.0f - ax, 0.0f));
     return (x >= 0.0f) ? res : (NATIVE_PI - res);
+}
+
+hfloat FastAcosH(hfloat x)
+{
+    hfloat ax = abs(x);
+    hfloat res = hfloat(-0.156583) * ax + hfloat(NATIVE_HALF_PI);
+    res *= sqrt(max(hfloat(1.0) - ax, hfloat(0.0)));
+    return (x >= hfloat(0.0)) ? res : (hfloat(NATIVE_PI) - res);
 }
 
 // Jimenez multi-bounce colored AO approximation

@@ -29,34 +29,34 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
 
     float4 media = g_Media[id];
-    float3 albedo = media.rgb;
+    hfloat3 albedo = hfloat3(saturate(media.rgb));
     float extinction = media.a;
 
     float jitter = FroxelIGN(id, vWindAndJitter.w);
     float3 worldPos = FroxelToWorldPos(id, jitter);
     float3 viewDir = normalize(worldPos - vCameraPos.xyz);
-    float g = vSunColor.w;
+    hfloat g = hfloat(vSunColor.w);
 
     float3 totalLight = float3(0.0f, 0.0f, 0.0f);
 
     // 1. Multi-cascade shadowed Sun scattering (god-rays + Oz/Wrenninge dual-octave multi-scattering)
     if (vSunDir.w > 0.5f)
     {
-        float sunVis = g_SunVis[id];
+        hfloat sunVis = hfloat(saturate(g_SunVis[id]));
         // vSunDir.xyz points from sun toward scene (same direction as photon travel),
         // so forward scatter peaks when viewDir aligns with -vSunDir (looking toward sun)
-        float cosTheta = dot(viewDir, -vSunDir.xyz);
-        float phase1 = min(PhaseDualHG(cosTheta, g), 1.35f);
+        hfloat cosTheta = hfloat(dot(viewDir, -vSunDir.xyz));
+        hfloat phase1 = min(PhaseDualHG_H(cosTheta, g), hfloat(1.35));
         // Second softer scattering octave keeps dense Zone fog & sun shafts rich instead of flat grey
-        float phase2 = min(PhaseHG(cosTheta, g * 0.45f), 0.75f);
-        float msWeight = vFroxelV2.x * 0.38f;
-        float msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), 0.45f);
-        float volMult = lerp(1.0f, vFroxelV2.z, 0.5f);
-        totalLight += vSunColor.rgb * (sunVis * phase1 * 1.15f + msSunVis * phase2 * msWeight) * volMult;
+        hfloat phase2 = min(PhaseHG_H(cosTheta, g * hfloat(0.45)), hfloat(0.75));
+        hfloat msWeight = hfloat(vFroxelV2.x) * hfloat(0.38);
+        hfloat msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), hfloat(0.45));
+        hfloat volMult = lerp(hfloat(1.0), hfloat(vFroxelV2.z), hfloat(0.5));
+        totalLight += float3(hfloat3(min(max(vSunColor.rgb, 0.0f), 64.0f)) * (sunVis * phase1 * hfloat(1.15) + msSunVis * phase2 * msWeight) * volMult);
     }
 
-    // 2. Shadowed spotlights accumulated from the live DX11 shadow atlas
-    totalLight += g_SpotAccum[id].rgb * 1.6f;
+    // 2. Shadowed spotlights accumulated from the live shadow atlas
+    totalLight += float3(hfloat3(min(max(g_SpotAccum[id].rgb, 0.0f), 64.0f)) * hfloat(1.6));
 
     // 3. Dynamic point lights and unshadowed spotlights (campfires, anomalies, lamps, flashes)
     //    Also injects subtle localized volumetric haze around bright point emitters (campfires/anomalies)
@@ -69,19 +69,25 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 toFroxel = worldPos - L.posRange.xyz;
         float distSq = dot(toFroxel, toFroxel);
         float normDistSq = distSq * L.posRange.w;
-        if (normDistSq >= 1.0f)
+        bool inRange = (normDistSq < 1.0f);
+#ifdef USE_DX12_DXIL
+        // Wave-uniform early skip when no froxel in the wave intersects this light's bounding sphere
+        if (!WaveActiveAnyTrue(inRange))
+            continue;
+#endif
+        if (!inRange)
             continue;
 
         float dist = sqrt(max(distSq, 1e-4f));
         float3 lightToFroxel = toFroxel / dist;
 
-        float spotAtten = 1.0f;
+        hfloat spotAtten = hfloat(1.0);
         if (L.spotParams.z > 0.5f)
         {
             float c = dot(lightToFroxel, L.dirCone.xyz);
             if (c <= L.dirCone.w)
                 continue;
-            spotAtten = saturate((c - L.dirCone.w) * L.spotParams.x);
+            spotAtten = hfloat(saturate((c - L.dirCone.w) * L.spotParams.x));
             spotAtten *= spotAtten;
         }
         else
@@ -92,30 +98,30 @@ void main(uint3 id : SV_DispatchThreadID)
             localDensityBoost += core * core * plumeNoise * 0.0022f;
         }
 
-        float window = saturate(1.0f - normDistSq * normDistSq);
-        float distAtten = (window * window) / (1.0f + distSq * 0.45f);
-        float phase = (L.spotParams.z > 0.5f)
-            ? PhaseDualHG(dot(viewDir, lightToFroxel), g * 0.8f)
-            : (1.0f / (4.0f * FROXEL_PI));
+        hfloat window = hfloat(saturate(1.0f - normDistSq * normDistSq));
+        hfloat distAtten = (window * window) / hfloat(1.0f + distSq * 0.45f);
+        hfloat phase = (L.spotParams.z > 0.5f)
+            ? PhaseDualHG_H(hfloat(dot(viewDir, lightToFroxel)), g * hfloat(0.8))
+            : hfloat(1.0 / (4.0 * FROXEL_PI));
 
-        totalLight += L.colorVol.rgb * (spotAtten * distAtten * phase * L.spotParams.y * 1.6f);
+        totalLight += float3(hfloat3(min(max(L.colorVol.rgb, 0.0f), 64.0f)) * (spotAtten * distAtten * phase * hfloat(L.spotParams.y) * hfloat(1.6)));
     }
 
     // 4. Hemisphere / sky / weather-fog equilibrium scattering.
     // Keep shadowed & overcast fog converging toward the weather preset's fog_color (converted cleanly
     // from sRGB-like weather values) instead of attenuating the scene into dark black soot.
-    float3 fogLin  = pow(max(vFogColor.rgb, 0.0f), 1.55f);
-    float3 hemiLin = pow(max(vHemiColor.rgb, 0.0f), 1.40f);
-    float3 ambLin  = pow(max(vAmbientColor.rgb, 0.0f), 1.40f);
-    float3 ambientScatter = fogLin * 0.34f + hemiLin * 0.14f + ambLin * 0.08f;
-    totalLight += ambientScatter * (1.0f + vFroxelV2.x * 0.14f);
+    hfloat3 fogLin  = hfloat3(pow(max(min(vFogColor.rgb, 64.0f), 0.0f), 1.55f));
+    hfloat3 hemiLin = hfloat3(pow(max(min(vHemiColor.rgb, 64.0f), 0.0f), 1.40f));
+    hfloat3 ambLin  = hfloat3(pow(max(min(vAmbientColor.rgb, 64.0f), 0.0f), 1.40f));
+    hfloat3 ambientScatter = fogLin * hfloat(0.34) + hemiLin * hfloat(0.14) + ambLin * hfloat(0.08);
+    totalLight += float3(ambientScatter * (hfloat(1.0) + hfloat(vFroxelV2.x) * hfloat(0.14)));
 
     float totalExtinction = extinction + localDensityBoost;
-    float3 inScatter = totalLight * albedo * totalExtinction;
-    float4 currentVal = float4(inScatter, totalExtinction);
-    if (any(isnan(currentVal)) || any(isinf(currentVal)))
-        currentVal = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    currentVal = clamp(currentVal, float4(0.0f, 0.0f, 0.0f, 0.0f), float4(64.0f, 64.0f, 64.0f, 8.0f));
+    float3 inScatter = totalLight * float3(albedo) * totalExtinction;
+    float4 currentRaw = float4(inScatter, totalExtinction);
+    if (any(isnan(currentRaw)) || any(isinf(currentRaw)))
+        currentRaw = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    hfloat4 currentVal = hfloat4(clamp(currentRaw, float4(0.0f, 0.0f, 0.0f, 0.0f), float4(64.0f, 64.0f, 64.0f, 8.0f)));
 
     // 5. Temporal reprojection using unjittered froxel center to stabilize jittered shadow & noise samples
     float temporalBlend = vInvGridParams.w;
@@ -131,19 +137,19 @@ void main(uint3 id : SV_DispatchThreadID)
 
             if (all(prevUv > 0.0f) && all(prevUv < 1.0f) && prevSlice > 0.0f && prevSlice < 1.0f)
             {
-                float4 history = g_History.SampleLevel(g_SmpLinear, float3(prevUv, prevSlice), 0.0f);
-                if (!any(isnan(history)) && !any(isinf(history)))
+                float4 historyRaw = g_History.SampleLevel(g_SmpLinear, float3(prevUv, prevSlice), 0.0f);
+                if (!any(isnan(historyRaw)) && !any(isinf(historyRaw)))
                 {
-                    history = clamp(history, float4(0.0f, 0.0f, 0.0f, 0.0f), float4(64.0f, 64.0f, 64.0f, 8.0f));
+                    hfloat4 history = hfloat4(clamp(historyRaw, float4(0.0f, 0.0f, 0.0f, 0.0f), float4(64.0f, 64.0f, 64.0f, 8.0f)));
                     // Reduce history weight slightly near edges and on sharp brightness changes to avoid ghosting
                     float2 edgeDist = min(prevUv, 1.0f - prevUv);
                     float edgeWeight = saturate(min(edgeDist.x, edgeDist.y) * 16.0f);
-                    float blend = temporalBlend * edgeWeight;
+                    hfloat blend = hfloat(temporalBlend * edgeWeight);
                     currentVal = lerp(currentVal, history, blend);
                 }
             }
         }
     }
 
-    g_LightOut[id] = clamp(currentVal, float4(0.0f, 0.0f, 0.0f, 0.0f), float4(64.0f, 64.0f, 64.0f, 8.0f));
+    g_LightOut[id] = float4(clamp(currentVal, hfloat4(0.0, 0.0, 0.0, 0.0), hfloat4(64.0, 64.0, 64.0, 8.0)));
 }

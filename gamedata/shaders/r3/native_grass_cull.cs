@@ -224,6 +224,39 @@ bool IsOccludedByPrevHiZ(float3 sphereCenter, float radius)
     return closestZ > maxOccluderZ;
 }
 
+#ifdef USE_DX12_DXIL
+// Wave-coalesced per-bucket atomic slot allocation (supports Wave32, Wave64, and Wave128)
+uint WaveAllocBucketSlot(RWByteAddressBuffer indirectArgs, uint targetBucket)
+{
+    uint4 ballot = WaveMatch(targetBucket);
+    uint lane = WaveGetLaneIndex();
+    uint lowerMask = (1u << (lane & 31u)) - 1u;
+
+    uint prefix = 0u;
+    if (lane < 32u)
+        prefix = countbits(ballot.x & lowerMask);
+    else if (lane < 64u)
+        prefix = countbits(ballot.x) + countbits(ballot.y & lowerMask);
+    else if (lane < 96u)
+        prefix = countbits(ballot.x) + countbits(ballot.y) + countbits(ballot.z & lowerMask);
+    else
+        prefix = countbits(ballot.x) + countbits(ballot.y) + countbits(ballot.z) + countbits(ballot.w & lowerMask);
+
+    uint total = countbits(ballot.x) + countbits(ballot.y) + countbits(ballot.z) + countbits(ballot.w);
+    uint leader = (ballot.x != 0u) ? firstbitlow(ballot.x)
+                : ((ballot.y != 0u) ? (32u + firstbitlow(ballot.y))
+                : ((ballot.z != 0u) ? (64u + firstbitlow(ballot.z))
+                                    : (96u + firstbitlow(ballot.w))));
+
+    uint baseSlot = 0u;
+    if (lane == leader)
+        indirectArgs.InterlockedAdd(targetBucket * 20u + 4u, total, baseSlot);
+
+    baseSlot = WaveReadLaneAt(baseSlot, leader);
+    return baseSlot + prefix;
+}
+#endif
+
 // Entry 2: Cull all packed grass instances in parallel and compact survivors
 // Bindless layout (srvCount=3, uavCount=2): rc[0]=src, rc[1]=buckets, rc[2]=prevHiZ, rc[3]=culled, rc[4]=args
 [numthreads(64, 1, 1)]
@@ -313,7 +346,11 @@ void CSCullGrass(uint3 tid : SV_DispatchThreadID)
     if (targetBucket != b)
         dstMeta = t_buckets[targetBucket];
     uint localSlot = 0u;
+#ifdef USE_DX12_DXIL
+    localSlot = WaveAllocBucketSlot(u_indirectArgs, targetBucket);
+#else
     u_indirectArgs.InterlockedAdd(targetBucket * 20u + 4u, 1u, localSlot);
+#endif
     if (localSlot < dstMeta.srcCount)
     {
         u_culledInstances[dstMeta.dstBase + localSlot] = inst;
@@ -452,7 +489,11 @@ void CSCullGrassResident(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThr
     inst.ach = (inst.ach & 0xFFFF0000u) | (alphaU16 & 0xFFFFu);
 
     uint localSlot = 0u;
+#ifdef USE_DX12_DXIL
+    localSlot = WaveAllocBucketSlot(u_indirectArgs, targetBucket);
+#else
     u_indirectArgs.InterlockedAdd(targetBucket * 20u + 4u, 1u, localSlot);
+#endif
     if (localSlot < dstMeta.srcCount)
     {
         u_culledInstances[dstMeta.dstBase + localSlot] = inst;

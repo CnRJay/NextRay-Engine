@@ -175,9 +175,12 @@ void CSCullMeshlets(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID
     RWByteAddressBuffer          u_indirectArgs = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(5)];
 #endif
 
+    uint dstStart = 0xFFFFFFFFu;
+    uint srcStart = 0u;
+    uint count    = 0u;
+
     if (localID.x == 0u)
     {
-        s_writeIndexStart = 0xFFFFFFFFu;
         MeshletGPU m = t_meshlets[mIdx];
         float3 center = m.boundSphere.xyz;
         float radius = m.boundSphere.w;
@@ -226,20 +229,50 @@ void CSCullMeshlets(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID
         {
             uint localStart = 0u;
             u_indirectArgs.InterlockedAdd(m.ranges.z * 20u + 0u, m.ranges.y, localStart);
-            s_writeIndexStart = m.ranges.w + localStart;
-            s_srcIndexOffset = m.ranges.x;
-            s_indexCount = m.ranges.y;
+            dstStart = m.ranges.w + localStart;
+            srcStart = m.ranges.x;
+            count    = m.ranges.y;
         }
     }
 
+#ifdef USE_DX12_DXIL
+    // Wave64+ single-wave threadgroup: broadcast directly via wave registers with zero LDS/barrier stall.
+    // Wave32 (two waves per 64-thread group) falls back cleanly to groupshared broadcast.
+    if (WaveGetLaneCount() >= 64u)
+    {
+        dstStart = WaveReadLaneFirst(dstStart);
+        srcStart = WaveReadLaneFirst(srcStart);
+        count    = WaveReadLaneFirst(count);
+    }
+    else
+    {
+        if (localID.x == 0u)
+        {
+            s_writeIndexStart = dstStart;
+            s_srcIndexOffset  = srcStart;
+            s_indexCount      = count;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        dstStart = s_writeIndexStart;
+        srcStart = s_srcIndexOffset;
+        count    = s_indexCount;
+    }
+#else
+    if (localID.x == 0u)
+    {
+        s_writeIndexStart = dstStart;
+        s_srcIndexOffset  = srcStart;
+        s_indexCount      = count;
+    }
     GroupMemoryBarrierWithGroupSync();
+    dstStart = s_writeIndexStart;
+    srcStart = s_srcIndexOffset;
+    count    = s_indexCount;
+#endif
 
-    uint dstStart = s_writeIndexStart;
     if (dstStart == 0xFFFFFFFFu)
         return;
 
-    uint srcStart = s_srcIndexOffset;
-    uint count = s_indexCount;
     for (uint i = localID.x; i < count; i += 64u)
     {
         uint vIdx = t_srcIndices[srcStart + i];

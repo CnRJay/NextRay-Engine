@@ -38,18 +38,48 @@ void main(uint3 id : SV_DispatchThreadID, uint gIdx : SV_GroupIndex)
         float w = exp(-dot(d, d) * 0.55f) * skyDamp;
         uint weightInt = max(1u, uint(w * 16.0f + 0.5f));
 
+        // Keep dark/zero 8-bit pixels center-weighted in bin 0 so sparse bright anomaly particles
+        // on a dark scene cannot monopolize the histogram and cause a runaway blackout collapse.
+        uint bin = 0u;
         if (isfinite(lum) && lum > 1e-5f)
         {
             float logLum = clamp((log2(lum) - HIST_MIN_LOG) * HIST_INV_RANGE, 0.0f, 1.0f);
-            uint bin = min(255u, uint(logLum * 254.0f + 1.0f));
-            InterlockedAdd(gs_Hist[bin], weightInt);
+            bin = min(255u, uint(logLum * 254.0f + 1.0f));
+        }
+
+#ifdef USE_DX12_DXIL
+        // Wave-coalesced LDS accumulation: collapses uniform sky/dark tiles to 1 atomic per wave
+        // and scalarizes mixed tiles to 1 atomic per unique bin across the wave.
+        if (WaveActiveAllEqual(bin))
+        {
+            uint sumW = WaveActiveSum(weightInt);
+            if (WaveIsFirstLane())
+                InterlockedAdd(gs_Hist[bin], sumW);
         }
         else
         {
-            // Keep dark/zero 8-bit pixels center-weighted in bin 0 so sparse bright anomaly particles
-            // on a dark scene cannot monopolize the histogram and cause a runaway blackout collapse.
-            InterlockedAdd(gs_Hist[0], weightInt);
+            // Wave-uniform loop keeps all lanes locked in the loop so DXC/LLVM cannot hoist
+            // the per-bin WaveActiveSum + InterlockedAdd out to a post-loop reconvergence block.
+            bool pending = true;
+            [loop]
+            while (WaveActiveAnyTrue(pending))
+            {
+                if (pending)
+                {
+                    uint b = WaveReadLaneFirst(bin);
+                    if (bin == b)
+                    {
+                        uint sumW = WaveActiveSum(weightInt);
+                        if (WaveIsFirstLane())
+                            InterlockedAdd(gs_Hist[b], sumW);
+                        pending = false;
+                    }
+                }
+            }
         }
+#else
+        InterlockedAdd(gs_Hist[bin], weightInt);
+#endif
     }
 
     GroupMemoryBarrierWithGroupSync();

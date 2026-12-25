@@ -1,6 +1,21 @@
 #ifndef FROXEL_COMMON_HLSLI
 #define FROXEL_COMMON_HLSLI
 
+#ifndef NATIVE_FP16_TYPES_DEFINED
+#define NATIVE_FP16_TYPES_DEFINED
+#ifdef USE_FP16
+typedef float16_t  hfloat;
+typedef float16_t2 hfloat2;
+typedef float16_t3 hfloat3;
+typedef float16_t4 hfloat4;
+#else
+typedef float  hfloat;
+typedef float2 hfloat2;
+typedef float3 hfloat3;
+typedef float4 hfloat4;
+#endif
+#endif
+
 #ifndef NATIVE_BINDLESS_CB_DEFINED
 #define NATIVE_BINDLESS_CB_DEFINED
 #ifdef USE_DX12_BINDLESS
@@ -117,6 +132,19 @@ float PhaseHG(float cosTheta, float g)
 float PhaseDualHG(float cosTheta, float g)
 {
     return lerp(PhaseHG(cosTheta, g), PhaseHG(cosTheta, -0.25f), 0.18f);
+}
+
+hfloat PhaseHG_H(hfloat cosTheta, hfloat g)
+{
+    hfloat g2 = g * g;
+    hfloat om = hfloat(1.0) - g;
+    hfloat denom = max(om * om + hfloat(2.0) * g * (hfloat(1.0) - cosTheta), hfloat(2e-3));
+    return (hfloat(1.0) - g2) / ((hfloat(4.0 * FROXEL_PI) * denom) * sqrt(denom));
+}
+
+hfloat PhaseDualHG_H(hfloat cosTheta, hfloat g)
+{
+    return lerp(PhaseHG_H(cosTheta, g), PhaseHG_H(cosTheta, hfloat(-0.25)), hfloat(0.18));
 }
 
 // Fast 3D hash value noise for drifting mist/fog banks

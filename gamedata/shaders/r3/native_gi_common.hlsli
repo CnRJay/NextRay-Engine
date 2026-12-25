@@ -1,6 +1,21 @@
 #ifndef NATIVE_GI_COMMON_HLSLI
 #define NATIVE_GI_COMMON_HLSLI
 
+#ifndef NATIVE_FP16_TYPES_DEFINED
+#define NATIVE_FP16_TYPES_DEFINED
+#ifdef USE_FP16
+typedef float16_t  hfloat;
+typedef float16_t2 hfloat2;
+typedef float16_t3 hfloat3;
+typedef float16_t4 hfloat4;
+#else
+typedef float  hfloat;
+typedef float2 hfloat2;
+typedef float3 hfloat3;
+typedef float4 hfloat4;
+#endif
+#endif
+
 #ifndef NATIVE_BINDLESS_CB_DEFINED
 #define NATIVE_BINDLESS_CB_DEFINED
 #ifdef USE_DX12_BINDLESS

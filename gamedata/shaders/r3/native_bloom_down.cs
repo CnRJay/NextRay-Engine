@@ -11,44 +11,44 @@ SamplerState g_SmpLinear     : register(s0);
 RWTexture2D<float4> g_BloomDst : register(u0);
 #endif
 
-float3 SanitizeTap(float3 c)
+hfloat3 SanitizeTap(float3 c)
 {
-    // max(NaN, 0) -> 0 per DXBC/IEEE maxNum, then min clamps +Inf cleanly even without /Gis
+    // max(NaN, 0) -> 0 per DXBC/IEEE maxNum, then min clamps +Inf cleanly in FP32 before narrowing to FP16
     c = max(c, 0.0f);
-    return min(c, 12.0f);
+    return hfloat3(min(c, 12.0f));
 }
 
 // The scene is already tonemapped and clipped to display range, so white caps at 1.0 and a plain
 // threshold never sees a highlight. Undo the shoulder to recover how far above white it was.
-float3 ExpandHighlights(float3 c)
+hfloat3 ExpandHighlights(hfloat3 c)
 {
-    c = saturate(max(c, 0.0f));
+    c = saturate(max(c, hfloat(0.0)));
 #if defined(USE_DX12_DXIL)
-    float3 lin = select(c <= 0.04045f, c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f));
+    hfloat3 lin = select(c <= hfloat(0.04045), c / hfloat(12.92), pow((c + hfloat(0.055)) / hfloat(1.055), hfloat(2.4)));
 #else
-    float3 lin = (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
+    hfloat3 lin = (c <= hfloat(0.04045)) ? (c / hfloat(12.92)) : pow((c + hfloat(0.055)) / hfloat(1.055), hfloat(2.4));
 #endif
-    float q = max(lin.r, max(lin.g, lin.b));
-    if (q <= 0.8f)
+    hfloat q = max(lin.r, max(lin.g, lin.b));
+    if (q <= hfloat(0.8))
         return lin;
-    float p = min(0.04f / max(1.0f - q, 1e-4f) + 0.6f, 12.0f);
+    hfloat p = min(hfloat(0.04) / max(hfloat(1.0) - q, hfloat(1e-4)) + hfloat(0.6), hfloat(12.0));
     return lin * (p / q);
 }
 
-float KarisWeight(float3 c)
+hfloat KarisWeight(hfloat3 c)
 {
-    float l = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
-    return 1.0f / (1.0f + max(l, 0.0f));
+    hfloat l = dot(c, hfloat3(0.2126, 0.7152, 0.0722));
+    return hfloat(1.0) / (hfloat(1.0) + max(l, hfloat(0.0)));
 }
 
-float3 SoftThreshold(float3 c, float threshold, float knee)
+hfloat3 SoftThreshold(hfloat3 c, hfloat threshold, hfloat knee)
 {
-    c = SanitizeTap(c);
-    float br = max(c.r, max(c.g, c.b));
-    float rq = clamp(br - threshold + knee, 0.0f, 2.0f * knee);
-    rq = (rq * rq) / max(4.0f * knee, 1e-5f);
-    float contrib = max(rq, br - threshold) / max(br, 1e-4f);
-    return c * max(contrib, 0.0f);
+    c = min(max(c, hfloat(0.0)), hfloat(12.0));
+    hfloat br = max(c.r, max(c.g, c.b));
+    hfloat rq = clamp(br - threshold + knee, hfloat(0.0), hfloat(2.0) * knee);
+    rq = (rq * rq) / max(hfloat(4.0) * knee, hfloat(1e-4));
+    hfloat contrib = max(rq, br - threshold) / max(br, hfloat(1e-4));
+    return c * max(contrib, hfloat(0.0));
 }
 
 // 13-tap Call of Duty / Jimenez downsample with 5-group Karis average on mip 0
@@ -68,30 +68,30 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 invSrc = 1.0f / max(vBloomPass.xy, 1.0f);
     float2 uv = (float2(id.xy) + 0.5f) / max(vBloomPass.zw, 1.0f);
 
-    float3 a = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-2.0f, -2.0f) * invSrc, 0.0f).rgb);
-    float3 b = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 0.0f, -2.0f) * invSrc, 0.0f).rgb);
-    float3 c = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 2.0f, -2.0f) * invSrc, 0.0f).rgb);
+    hfloat3 a = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-2.0f, -2.0f) * invSrc, 0.0f).rgb);
+    hfloat3 b = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 0.0f, -2.0f) * invSrc, 0.0f).rgb);
+    hfloat3 c = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 2.0f, -2.0f) * invSrc, 0.0f).rgb);
 
-    float3 d = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-1.0f, -1.0f) * invSrc, 0.0f).rgb);
-    float3 e = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 1.0f, -1.0f) * invSrc, 0.0f).rgb);
+    hfloat3 d = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-1.0f, -1.0f) * invSrc, 0.0f).rgb);
+    hfloat3 e = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 1.0f, -1.0f) * invSrc, 0.0f).rgb);
 
-    float3 f = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-2.0f,  0.0f) * invSrc, 0.0f).rgb);
-    float3 g = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv,                                 0.0f).rgb);
-    float3 h = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 2.0f,  0.0f) * invSrc, 0.0f).rgb);
+    hfloat3 f = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-2.0f,  0.0f) * invSrc, 0.0f).rgb);
+    hfloat3 g = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv,                                 0.0f).rgb);
+    hfloat3 h = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 2.0f,  0.0f) * invSrc, 0.0f).rgb);
 
-    float3 i = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-1.0f,  1.0f) * invSrc, 0.0f).rgb);
-    float3 j = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 1.0f,  1.0f) * invSrc, 0.0f).rgb);
+    hfloat3 i = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-1.0f,  1.0f) * invSrc, 0.0f).rgb);
+    hfloat3 j = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 1.0f,  1.0f) * invSrc, 0.0f).rgb);
 
-    float3 k = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-2.0f,  2.0f) * invSrc, 0.0f).rgb);
-    float3 l = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 0.0f,  2.0f) * invSrc, 0.0f).rgb);
-    float3 m = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 2.0f,  2.0f) * invSrc, 0.0f).rgb);
+    hfloat3 k = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2(-2.0f,  2.0f) * invSrc, 0.0f).rgb);
+    hfloat3 l = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 0.0f,  2.0f) * invSrc, 0.0f).rgb);
+    hfloat3 m = SanitizeTap(g_BloomSrc.SampleLevel(g_SmpLinear, uv + float2( 2.0f,  2.0f) * invSrc, 0.0f).rgb);
 
-    float3 outColor;
+    hfloat3 outColor;
     if (vMisc.z > 0.5f)
     {
         // Mip 0: soft-knee extraction + 5-group Karis average kills sub-pixel specular fireflies
-        float thr = vBloomParams.x;
-        float knee = vBloomParams.y;
+        hfloat thr = hfloat(vBloomParams.x);
+        hfloat knee = hfloat(vBloomParams.y);
 
         a = ExpandHighlights(a); b = ExpandHighlights(b); c = ExpandHighlights(c);
         d = ExpandHighlights(d); e = ExpandHighlights(e);
@@ -109,12 +109,17 @@ void main(uint3 id : SV_DispatchThreadID)
         bool isHud = IsAtmosHudTag(g_MotionVectors.Load(int3(srcPix, 0)).b);
         bool isSky = !isHud && g_HiZ.Load(int3(srcPix, 0)).x >= HIZ_SKY_DEPTH * 0.99f;
 
-        float4 em = g_Emissive.SampleLevel(g_SmpLinear, uv + float2(-1.0f, -1.0f) * invSrc, 0.0f)
-                  + g_Emissive.SampleLevel(g_SmpLinear, uv + float2( 1.0f, -1.0f) * invSrc, 0.0f)
-                  + g_Emissive.SampleLevel(g_SmpLinear, uv + float2(-1.0f,  1.0f) * invSrc, 0.0f)
-                  + g_Emissive.SampleLevel(g_SmpLinear, uv + float2( 1.0f,  1.0f) * invSrc, 0.0f);
-        float emWeight = saturate((max(em.r, max(em.g, em.b)) + em.a) * 0.25f) * (isHud ? 0.01f : 1.0f);
-        float3 emissive = min((d + e + i + j) * (0.25f * 3.0f * emWeight), 12.0f);
+        float4 em0 = g_Emissive.SampleLevel(g_SmpLinear, uv + float2(-1.0f, -1.0f) * invSrc, 0.0f);
+        float4 em1 = g_Emissive.SampleLevel(g_SmpLinear, uv + float2( 1.0f, -1.0f) * invSrc, 0.0f);
+        float4 em2 = g_Emissive.SampleLevel(g_SmpLinear, uv + float2(-1.0f,  1.0f) * invSrc, 0.0f);
+        float4 em3 = g_Emissive.SampleLevel(g_SmpLinear, uv + float2( 1.0f,  1.0f) * invSrc, 0.0f);
+        em0 = (any(isnan(em0)) || any(isinf(em0))) ? float4(0.0f, 0.0f, 0.0f, 0.0f) : saturate(em0);
+        em1 = (any(isnan(em1)) || any(isinf(em1))) ? float4(0.0f, 0.0f, 0.0f, 0.0f) : saturate(em1);
+        em2 = (any(isnan(em2)) || any(isinf(em2))) ? float4(0.0f, 0.0f, 0.0f, 0.0f) : saturate(em2);
+        em3 = (any(isnan(em3)) || any(isinf(em3))) ? float4(0.0f, 0.0f, 0.0f, 0.0f) : saturate(em3);
+        hfloat4 em = hfloat4(em0) + hfloat4(em1) + hfloat4(em2) + hfloat4(em3);
+        hfloat emWeight = saturate((max(em.r, max(em.g, em.b)) + em.a) * hfloat(0.25)) * (isHud ? hfloat(0.01) : hfloat(1.0));
+        hfloat3 emissive = min((d + e + i + j) * (hfloat(0.25 * 3.0) * emWeight), hfloat(12.0));
 
         a = SoftThreshold(a, thr, knee); b = SoftThreshold(b, thr, knee); c = SoftThreshold(c, thr, knee);
         d = SoftThreshold(d, thr, knee); e = SoftThreshold(e, thr, knee);
@@ -122,31 +127,32 @@ void main(uint3 id : SV_DispatchThreadID)
         i = SoftThreshold(i, thr, knee); j = SoftThreshold(j, thr, knee);
         k = SoftThreshold(k, thr, knee); l = SoftThreshold(l, thr, knee); m = SoftThreshold(m, thr, knee);
 
-        float3 g0 = (d + e + i + j) * 0.25f;
-        float3 g1 = (a + b + f + g) * 0.25f;
-        float3 g2 = (b + c + g + h) * 0.25f;
-        float3 g3 = (f + g + k + l) * 0.25f;
-        float3 g4 = (g + h + l + m) * 0.25f;
+        hfloat3 g0 = (d + e + i + j) * hfloat(0.25);
+        hfloat3 g1 = (a + b + f + g) * hfloat(0.25);
+        hfloat3 g2 = (b + c + g + h) * hfloat(0.25);
+        hfloat3 g3 = (f + g + k + l) * hfloat(0.25);
+        hfloat3 g4 = (g + h + l + m) * hfloat(0.25);
 
-        float w0 = KarisWeight(g0) * 0.500f;
-        float w1 = KarisWeight(g1) * 0.125f;
-        float w2 = KarisWeight(g2) * 0.125f;
-        float w3 = KarisWeight(g3) * 0.125f;
-        float w4 = KarisWeight(g4) * 0.125f;
+        hfloat w0 = KarisWeight(g0) * hfloat(0.500);
+        hfloat w1 = KarisWeight(g1) * hfloat(0.125);
+        hfloat w2 = KarisWeight(g2) * hfloat(0.125);
+        hfloat w3 = KarisWeight(g3) * hfloat(0.125);
+        hfloat w4 = KarisWeight(g4) * hfloat(0.125);
 
-        outColor = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-4f);
-        outColor = max(outColor * (isSky ? vMisc.w : 1.0f), emissive);
+        outColor = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, hfloat(1e-4));
+        outColor = max(outColor * (isSky ? hfloat(vMisc.w) : hfloat(1.0)), emissive);
     }
     else
     {
-        outColor  = (d + e + i + j) * 0.125f;
-        outColor += (a + c + k + m) * 0.03125f;
-        outColor += (b + f + h + l) * 0.0625f;
-        outColor += g * 0.125f;
+        outColor  = (d + e + i + j) * hfloat(0.125);
+        outColor += (a + c + k + m) * hfloat(0.03125);
+        outColor += (b + f + h + l) * hfloat(0.0625);
+        outColor += g * hfloat(0.125);
     }
 
-    if (any(isnan(outColor)) || any(isinf(outColor)))
-        outColor = float3(0.0f, 0.0f, 0.0f);
+    float3 outF = float3(outColor);
+    if (any(isnan(outF)) || any(isinf(outF)))
+        outF = float3(0.0f, 0.0f, 0.0f);
 
-    g_BloomDst[id.xy] = float4(max(outColor, 0.0f), 1.0f);
+    g_BloomDst[id.xy] = float4(max(outF, 0.0f), 1.0f);
 }

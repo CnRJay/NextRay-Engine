@@ -31,47 +31,47 @@ void main(uint3 id : SV_DispatchThreadID)
     RWTexture3D<float4> uRadOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
 #endif
 
-    float4 centerRad = tRadIn.Load(int4(id, 0));
-    float4 centerNrm = tNormIn.Load(int4(id, 0));
-    bool isSolid = (centerRad.a > 0.12f);
-    float3 cN = centerNrm.xyz;
-    float cNLenSq = dot(cN, cN);
-    bool hasCN = isSolid && (cNLenSq > 0.04f);
+    hfloat4 centerRad = hfloat4(clamp(tRadIn.Load(int4(id, 0)), 0.0f, 6.0f));
+    hfloat4 centerNrm = hfloat4(tNormIn.Load(int4(id, 0)));
+    bool isSolid = (centerRad.a > hfloat(0.12));
+    hfloat3 cN = centerNrm.xyz;
+    hfloat cNLenSq = dot(cN, cN);
+    bool hasCN = isSolid && (cNLenSq > hfloat(0.04));
     if (hasCN)
         cN *= rsqrt(cNLenSq);
 
     uint3 mask = uint3(WGI_GRID_XZ - 1u, WGI_GRID_Y - 1u, WGI_GRID_XZ - 1u);
-    float3 gatherSum = float3(0.0f, 0.0f, 0.0f);
-    float weightSum = 0.0f;
+    hfloat3 gatherSum = hfloat3(0.0, 0.0, 0.0);
+    hfloat weightSum = hfloat(0.0);
 
     [unroll]
     for (int d = 0; d < 6; ++d)
     {
         uint3 nid = (id + uint3(kDirs[d] + int3(WGI_GRID_XZ, WGI_GRID_Y, WGI_GRID_XZ))) & mask;
-        float4 nRad = tRadIn.Load(int4(nid, 0));
-        float4 nNrm = tNormIn.Load(int4(nid, 0));
+        hfloat4 nRad = hfloat4(clamp(tRadIn.Load(int4(nid, 0)), 0.0f, 6.0f));
+        hfloat4 nNrm = hfloat4(tNormIn.Load(int4(nid, 0)));
 
-        float3 dirToNeighbor = float3(kDirs[d]);
-        float w = 1.0f;
+        hfloat3 dirToNeighbor = hfloat3(kDirs[d]);
+        hfloat w = hfloat(1.0);
 
         // If center is a solid surface, only gather from the front hemisphere of centerN (no rear-wall bleed)
         if (hasCN)
         {
-            float front = dot(cN, dirToNeighbor);
-            if (front <= 0.0f)
+            hfloat front = dot(cN, dirToNeighbor);
+            if (front <= hfloat(0.0))
                 continue;
             w *= saturate(front);
         }
 
         // If neighbor is a solid surface facing AWAY from center, block transmission through that wall!
-        if (nRad.a > 0.20f)
+        if (nRad.a > hfloat(0.20))
         {
-            float nLenSq = dot(nNrm.xyz, nNrm.xyz);
-            if (nLenSq > 0.04f)
+            hfloat nLenSq = dot(nNrm.xyz, nNrm.xyz);
+            if (nLenSq > hfloat(0.04))
             {
-                float3 nN = nNrm.xyz * rsqrt(nLenSq);
-                float facing = dot(nN, -dirToNeighbor);
-                if (facing < 0.05f)
+                hfloat3 nN = nNrm.xyz * rsqrt(nLenSq);
+                hfloat facing = dot(nN, -dirToNeighbor);
+                if (facing < hfloat(0.05))
                     continue;
                 w *= saturate(facing);
             }
@@ -81,15 +81,15 @@ void main(uint3 id : SV_DispatchThreadID)
         weightSum += w;
     }
 
-    float3 diffused = (weightSum > 1e-3f) ? (gatherSum / max(weightSum, 2.8f)) : float3(0.0f, 0.0f, 0.0f);
+    hfloat3 diffused = (weightSum > hfloat(1e-3)) ? (gatherSum / max(weightSum, hfloat(2.8))) : hfloat3(0.0, 0.0, 0.0);
 
     // Energy-conserving propagation:
     // - Solid voxels retain their direct injected exitance + subtle secondary bounce (< 1.0 prevents runaway!)
     // - Empty air voxels transport bounced light smoothly through open rooms without leaking around corners
-    float bounceGain = clamp(vCascadeSel.z * 0.72f, 0.15f, 0.56f);
-    float3 outRgb = isSolid
-        ? max(centerRad.rgb, diffused * (bounceGain * 0.45f))
-        : lerp(centerRad.rgb * 0.55f, diffused * bounceGain, 0.65f);
+    hfloat bounceGain = clamp(hfloat(vCascadeSel.z) * hfloat(0.72), hfloat(0.15), hfloat(0.56));
+    hfloat3 outRgb = isSolid
+        ? max(centerRad.rgb, diffused * (bounceGain * hfloat(0.45)))
+        : lerp(centerRad.rgb * hfloat(0.55), diffused * bounceGain, hfloat(0.65));
 
-    uRadOut[id] = float4(clamp(outRgb, 0.0f, 6.0f), centerRad.a);
+    uRadOut[id] = float4(float3(clamp(outRgb, hfloat(0.0), hfloat(6.0))), float(centerRad.a));
 }

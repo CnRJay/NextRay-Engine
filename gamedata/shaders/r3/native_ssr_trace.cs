@@ -69,15 +69,15 @@ float3 SampleGGXVNDF(float3 Ve, float alpha, float2 u)
 }
 
 // Exact physical Fresnel for dielectric water (IOR = 1.333)
-float FresnelDielectric(float cosI, float ior)
+hfloat FresnelDielectric(hfloat cosI, hfloat ior)
 {
-    float g2 = ior * ior - 1.0f + cosI * cosI;
-    if (g2 <= 0.0f)
-        return 1.0f;
-    float g = sqrt(g2);
-    float A = (g - cosI) / max(g + cosI, 1e-5f);
-    float B = (cosI * (g + cosI) - 1.0f) / max(cosI * (g - cosI) + 1.0f, 1e-5f);
-    return saturate(0.5f * A * A * (1.0f + B * B));
+    hfloat g2 = ior * ior - hfloat(1.0) + cosI * cosI;
+    if (g2 <= hfloat(0.0))
+        return hfloat(1.0);
+    hfloat g = sqrt(g2);
+    hfloat A = (g - cosI) / max(g + cosI, hfloat(1e-4));
+    hfloat B = (cosI * (g + cosI) - hfloat(1.0)) / max(cosI * (g - cosI) + hfloat(1.0), hfloat(1e-4));
+    return saturate(hfloat(0.5) * A * A * (hfloat(1.0) + B * B));
 }
 
 float UnpackMtl(float mtlHemi)
@@ -102,15 +102,15 @@ float3 SampleSceneColorBilinear(float2 uv, uint2 dims)
 }
 
 // Live rotated X-Ray upper-hemisphere skybox cubemap fallback (matches sky2.vs / sky2.ps exposure & tone curve!)
-float3 SampleSkyFallback(float3 worldReflDir, float roughness, float hemiVis, bool isPuddle)
+hfloat3 SampleSkyFallback(float3 worldReflDir, hfloat roughness, hfloat hemiVis, bool isPuddle)
 {
     if (vSsrFog.w > 0.5f)
-        return float3(0.0f, 0.0f, 0.0f);
+        return hfloat3(0.0, 0.0, 0.0);
 
-    float upMask = isPuddle ? smoothstep(-0.06f, 0.16f, worldReflDir.y) : smoothstep(-0.02f, 0.36f, worldReflDir.y);
-    float skyVis = (isPuddle ? smoothstep(0.04f, 0.35f, hemiVis) : smoothstep(0.06f, 0.50f, hemiVis)) * upMask;
-    if (skyVis <= 0.002f)
-        return float3(0.0f, 0.0f, 0.0f);
+    hfloat upMask = isPuddle ? smoothstep(hfloat(-0.06), hfloat(0.16), hfloat(worldReflDir.y)) : smoothstep(hfloat(-0.02), hfloat(0.36), hfloat(worldReflDir.y));
+    hfloat skyVis = (isPuddle ? smoothstep(hfloat(0.04), hfloat(0.35), hemiVis) : smoothstep(hfloat(0.06), hfloat(0.50), hemiVis)) * upMask;
+    if (skyVis <= hfloat(0.002))
+        return hfloat3(0.0, 0.0, 0.0);
 
 #ifdef USE_DX12_BINDLESS
     TextureCube<float4> g_Env0      = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(6)];
@@ -130,32 +130,32 @@ float3 SampleSkyFallback(float3 worldReflDir, float roughness, float hemiVis, bo
     float3 domeDir = skyDir / max(da.x, max(da.y, da.z));
     domeDir.y = domeDir.y * 2.0f - 1.0f;
 
-    float mip = isPuddle ? clamp(roughness * 2.0f, 0.0f, 1.5f) : clamp(roughness * 4.5f, 0.0f, 4.5f);
-    float3 e0 = g_Env0.SampleLevel(g_SmpLinear, domeDir, mip).rgb;
-    float3 e1 = g_Env1.SampleLevel(g_SmpLinear, domeDir, mip).rgb;
-    float3 env = lerp(e0, e1, saturate(vSsrConfig.w));
+    float mip = isPuddle ? clamp(float(roughness) * 2.0f, 0.0f, 1.5f) : clamp(float(roughness) * 4.5f, 0.0f, 4.5f);
+    hfloat3 e0 = hfloat3(min(max(g_Env0.SampleLevel(g_SmpLinear, domeDir, mip).rgb, 0.0f), 64.0f));
+    hfloat3 e1 = hfloat3(min(max(g_Env1.SampleLevel(g_SmpLinear, domeDir, mip).rgb, 0.0f), 64.0f));
+    hfloat3 env = lerp(e0, e1, hfloat(saturate(vSsrConfig.w)));
 
     // Match sky2.vs / sky2.ps calibration (sky_color * 1.7 + unclamped s_tonemap + Reinhard shoulder)
     // so pitching down (sky exiting top of screen) never drops from bright liveSky into a dark fallback cliff.
     // Note: skyVis is applied once in finalReflectWeight (skyFallbackWeight), NOT multiplied into color here.
-    float3 skyTint = max(vSkyColor.rgb, float3(0.002f, 0.002f, 0.002f)) * 1.7f;
-    float3 cubeSky = env * skyTint;
+    hfloat3 skyTint = max(hfloat3(min(max(vSkyColor.rgb, 0.0f), 64.0f)), hfloat3(0.002, 0.002, 0.002)) * hfloat(1.7);
+    hfloat3 cubeSky = env * skyTint;
 
     // Smoothly blend only the lowest horizon band into live weather fog (never wash out zenith blue sky)
-    float horizonBlend = 1.0f - smoothstep(0.0f, 0.14f, d.y);
-    cubeSky = lerp(cubeSky, vFogColorWorld.rgb * 1.35f, horizonBlend * 0.45f);
+    hfloat horizonBlend = hfloat(1.0) - smoothstep(hfloat(0.0), hfloat(0.14), hfloat(d.y));
+    cubeSky = lerp(cubeSky, hfloat3(min(max(vFogColorWorld.rgb, 0.0f), 64.0f)) * hfloat(1.35), horizonBlend * hfloat(0.45));
 
     float rawTm = g_Tonemap.Load(int3(0, 0, 0)).x;
-    float tmScale = (isnan(rawTm) || isinf(rawTm)) ? 1.0f : clamp(rawTm, 0.35f, 2.5f);
-    float3 exposedSky = cubeSky * tmScale;
-    float3 tonemappedSky = (exposedSky * (1.0f + exposedSky * (1.0f / 2.89f))) / (exposedSky + 1.0f);
+    hfloat tmScale = hfloat((isnan(rawTm) || isinf(rawTm)) ? 1.0f : clamp(rawTm, 0.35f, 2.5f));
+    hfloat3 exposedSky = min(max(cubeSky * tmScale, hfloat(0.0)), hfloat(64.0));
+    hfloat3 tonemappedSky = (exposedSky * (hfloat(1.0) + exposedSky * hfloat(1.0 / 2.89))) / (exposedSky + hfloat(1.0));
 
     // Gently rein in skybox reflection energy only on near-black midnight skies (zero penalty on overcast dusk/twilight)
-    float skyLuma = dot(vSkyColor.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-    float nightSkyDamp = lerp(0.55f, 1.0f, smoothstep(0.008f, 0.055f, skyLuma));
+    hfloat skyLuma = dot(hfloat3(min(max(vSkyColor.rgb, 0.0f), 64.0f)), hfloat3(0.2126, 0.7152, 0.0722));
+    hfloat nightSkyDamp = lerp(hfloat(0.55), hfloat(1.0), smoothstep(hfloat(0.008), hfloat(0.055), skyLuma));
 
-    float3 sky = tonemappedSky * (vSsrParams.y * nightSkyDamp);
-    return clamp(sky, 0.0f, 3.0f);
+    hfloat3 sky = tonemappedSky * (hfloat(vSsrParams.y) * nightSkyDamp);
+    return clamp(sky, hfloat(0.0), hfloat(3.0));
 }
 
 // World-Space Local Specular IBL from 2-cascade 3D Radiance Clipmap (used for indoor/non-puddle surfaces)
@@ -223,22 +223,22 @@ float TraceSkyVisibility(float3 originWorld, float3 worldRefl)
     return vis;
 }
 
-float4 TraceWorldGiSpecular(float3 originWorld, float3 worldRefl)
+hfloat4 TraceWorldGiSpecular(float3 originWorld, float3 worldRefl)
 {
     static const float kSpecDists[4] = { 1.15f, 2.85f, 6.50f, 14.0f };
-    float3 accumRad = float3(0.0f, 0.0f, 0.0f);
-    float trans = 1.0f;
+    hfloat3 accumRad = hfloat3(0.0, 0.0, 0.0);
+    hfloat trans = hfloat(1.0);
     [unroll]
     for (int s = 0; s < 4; ++s)
     {
-        float4 vox = SampleWgiClipmap(originWorld + worldRefl * kSpecDists[s]);
-        float occ = saturate(vox.a * 0.78f);
-        accumRad += trans * vox.rgb * (0.35f + 0.65f * occ);
-        trans *= (1.0f - occ * 0.85f);
-        if (trans < 0.05f)
+        hfloat4 vox = hfloat4(clamp(SampleWgiClipmap(originWorld + worldRefl * kSpecDists[s]), 0.0f, 16.0f));
+        hfloat occ = saturate(vox.a * hfloat(0.78));
+        accumRad += trans * vox.rgb * (hfloat(0.35) + hfloat(0.65) * occ);
+        trans *= (hfloat(1.0) - occ * hfloat(0.85));
+        if (trans < hfloat(0.05))
             break;
     }
-    return float4(clamp(accumRad * 0.42f, 0.0f, 2.5f), saturate(trans));
+    return hfloat4(clamp(accumRad * hfloat(0.42), hfloat(0.0), hfloat(2.5)), saturate(trans));
 }
 
 [numthreads(8, 8, 1)]
@@ -269,7 +269,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 gcol = g_Diffuse.Load(int3(id.xy, 0));
     float hudMask = g_MotionVectors.Load(int3(id.xy, 0)).b;
 #endif
-    float gloss = gcol.a;
+    hfloat gloss = hfloat(saturate(gcol.a));
 
     float viewZ = gpos.z;
     if (viewZ <= 0.001f || viewZ >= vSsrFog.z || isnan(viewZ) || isinf(viewZ))
@@ -279,8 +279,8 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    float puddleMask = 0.0f;
-    float puddleDepth = 0.0f;
+    hfloat puddleMask = hfloat(0.0);
+    hfloat puddleDepth = hfloat(0.0);
     bool isHud = IsAtmosHudTag(hudMask);
     bool isPuddle = false;
 
@@ -297,17 +297,17 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    float roughness = clamp(1.0f - saturate(gloss * 1.05f), 0.02f, 0.98f);
+    hfloat roughness = clamp(hfloat(1.0) - saturate(gloss * hfloat(1.05)), hfloat(0.02), hfloat(0.98));
 
     // Decode shader-pack (Atmos 2.69 / SSS 24) terrain puddles accurately and skip SSR on non-puddle
     // wet terrain so bumpy mud/gravel roads never get noisy grazing sky sheen.
     bool needExtTerrainCheck = (!isHud && isTerrain);
-    bool maybeExtNonTerrainPuddle = (!isHud && !isTerrain && !isFlora && gloss > 0.72f);
+    bool maybeExtNonTerrainPuddle = (!isHud && !isTerrain && !isFlora && gloss > hfloat(0.72));
 
-    if (!needExtTerrainCheck && !maybeExtNonTerrainPuddle && (roughness > vSsrConfig.y || gloss < 0.16f))
+    if (!needExtTerrainCheck && !maybeExtNonTerrainPuddle && (roughness > hfloat(vSsrConfig.y) || gloss < hfloat(0.16)))
     {
         g_SsrRaw[id.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        g_SsrMeta[id.xy] = float4(0.0f, roughness, 0.0f, 0.0f);
+        g_SsrMeta[id.xy] = float4(0.0f, float(roughness), 0.0f, 0.0f);
         return;
     }
 
@@ -316,95 +316,97 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 viewN = UnpackGBufNormal(gpos.xy);
     if (needExtTerrainCheck)
     {
-        float extPuddle = 0.0f;
+        hfloat extPuddle = hfloat(0.0);
         if (isAtmosPbrTerrain)
         {
-            // Atmos 2.69 PBR terrain packs exact puddle mask into the LSBs of G-Buffer normal.x
+            // Atmos 2.69 PBR terrain packs exact puddle mask into the LSBs of G-Buffer normal.x (strictly FP32!)
             uint a = f32tof16(gpos.x) & 0x7FFFu;
             uint span = (uint)clamp(13 - (int)(a >> 10), 1, 4);
             uint mBits = (1u << span) - 1u;
-            extPuddle = (float)(a & mBits) / (float)mBits;
+            extPuddle = hfloat((float)(a & mBits) / (float)mBits);
         }
         else
         {
             // Atmos 2.69 pseudo-PBR & SSS24 terrain encode standing puddles in gloss [0.52 .. 0.80]
             // with normals flattened upward (worldN.y > 0.90), separating them from damp bumpy dirt/mud.
             float3 worldN = normalize(mul(viewN, (float3x3)mInvView));
-            extPuddle = smoothstep(0.52f, 0.78f, gloss) * smoothstep(0.90f, 0.98f, worldN.y);
+            extPuddle = smoothstep(hfloat(0.52), hfloat(0.78), gloss) * smoothstep(hfloat(0.90), hfloat(0.98), hfloat(worldN.y));
         }
 
-        if (extPuddle <= 0.04f)
+        if (extPuddle <= hfloat(0.04))
         {
             g_SsrRaw[id.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-            g_SsrMeta[id.xy] = float4(0.0f, roughness, 0.0f, 0.0f);
+            g_SsrMeta[id.xy] = float4(0.0f, float(roughness), 0.0f, 0.0f);
             return;
         }
 
         puddleMask = extPuddle;
         puddleDepth = extPuddle;
         isPuddle = true;
-        roughness = lerp(roughness, 0.015f, smoothstep(0.04f, 0.35f, puddleMask));
+        roughness = lerp(roughness, hfloat(0.015), smoothstep(hfloat(0.04), hfloat(0.35), puddleMask));
     }
     else if (maybeExtNonTerrainPuddle)
     {
         // Flat standing water on non-terrain surfaces (asphalt/concrete)
         float3 worldN = normalize(mul(viewN, (float3x3)mInvView));
-        float extPuddle = smoothstep(0.76f, 0.90f, gloss) * smoothstep(0.94f, 0.99f, worldN.y);
-        if (extPuddle > 0.04f)
+        hfloat extPuddle = smoothstep(hfloat(0.76), hfloat(0.90), gloss) * smoothstep(hfloat(0.94), hfloat(0.99), hfloat(worldN.y));
+        if (extPuddle > hfloat(0.04))
         {
             puddleMask = extPuddle;
             puddleDepth = extPuddle;
             isPuddle = true;
-            roughness = lerp(roughness, 0.015f, smoothstep(0.04f, 0.35f, puddleMask));
+            roughness = lerp(roughness, hfloat(0.015), smoothstep(hfloat(0.04), hfloat(0.35), puddleMask));
         }
     }
     float3 viewDir = normalize(viewPos);
     float3 toCam = -viewDir;
 
-    float nDotV = saturate(dot(viewN, toCam));
+    hfloat nDotV = hfloat(saturate(dot(viewN, toCam)));
 
     float fogT = saturate((length(viewPos) - vSsrFog.x) * vSsrFog.y);
-    float fogFade = (1.0f - fogT) * (1.0f - fogT);
-    float distFade = 1.0f - smoothstep(vSsrFog.z * 0.72f, vSsrFog.z, viewZ);
+    hfloat fogFade = hfloat((1.0f - fogT) * (1.0f - fogT));
+    hfloat distFade = hfloat(1.0f - smoothstep(vSsrFog.z * 0.72f, vSsrFog.z, viewZ));
 
-    float waterFresnel = FresnelDielectric(nDotV, 1.333f);
-    float reflectWeight = 0.0f;
-    float steepSceneFloor = 0.0f;
-    float puddleSkyFloor = 0.0f;
+    hfloat waterFresnel = FresnelDielectric(nDotV, hfloat(1.333));
+    hfloat reflectWeight = hfloat(0.0);
+    hfloat steepSceneFloor = hfloat(0.0);
+    hfloat puddleSkyFloor = hfloat(0.0);
 
     if (isPuddle)
     {
         // Depth-graded physical water optics (IOR 1.333):
         //  - Steep lookdown: translucent water so mud/dirt/stones show underneath (no flooded mirror sheet)
         //  - Shallow grazing angles: crisp mirror reflection driven by physical dielectric Fresnel
-        steepSceneFloor = lerp(0.02f, 0.07f, puddleDepth);
-        puddleSkyFloor  = lerp(0.015f, 0.055f, puddleDepth);
-        float puddleFresnel = max(waterFresnel, steepSceneFloor);
-        float depthWeight = lerp(0.35f, 1.0f, puddleDepth);
-        reflectWeight = clamp(puddleMask * depthWeight * puddleFresnel * vSsrParams.x, 0.0f, 0.94f) * fogFade * distFade;
+        steepSceneFloor = lerp(hfloat(0.02), hfloat(0.07), puddleDepth);
+        puddleSkyFloor  = lerp(hfloat(0.015), hfloat(0.055), puddleDepth);
+        hfloat puddleFresnel = max(waterFresnel, steepSceneFloor);
+        hfloat depthWeight = lerp(hfloat(0.35), hfloat(1.0), puddleDepth);
+        reflectWeight = clamp(puddleMask * depthWeight * puddleFresnel * hfloat(vSsrParams.x), hfloat(0.0), hfloat(0.94)) * fogFade * distFade;
     }
     else
     {
         // Real grazing-angle Fresnel on genuinely smooth/wet roofs, metal, concrete, and asphalt
         // (attenuate rough bumpy surfaces so rough mud/gravel/plaster never get noisy grazing sky static)
-        float schlick = lerp(0.03f, 1.0f, pow(1.0f - nDotV, 5.0f));
-        float wetFresnel = lerp(schlick, waterFresnel, saturate(vSsrEnv.w * 0.5f + 0.35f));
-        float worldSmoothGate = smoothstep(0.24f, 0.55f, gloss) * smoothstep(0.62f, 0.18f, roughness);
-        float reflGloss = gloss * wetFresnel * (isFlora ? 0.16f : 1.0f);
-        float worldMask = clamp(reflGloss * worldSmoothGate * vSsrParams.x * 1.05f, 0.0f, 0.84f);
-        float wpnCap = vSsrParams.w + vSsrEnv.w * 0.12f;
-        float wpnSmoothMask = smoothstep(0.58f, 0.22f, roughness);
-        float wpnMask = clamp(gloss * schlick * vSsrParams.z * wpnSmoothMask, 0.0f, wpnCap);
+        hfloat f1 = hfloat(1.0) - nDotV;
+        hfloat f2 = f1 * f1;
+        hfloat schlick = lerp(hfloat(0.03), hfloat(1.0), (f2 * f2) * f1);
+        hfloat wetFresnel = lerp(schlick, waterFresnel, saturate(hfloat(vSsrEnv.w) * hfloat(0.5) + hfloat(0.35)));
+        hfloat worldSmoothGate = smoothstep(hfloat(0.24), hfloat(0.55), gloss) * smoothstep(hfloat(0.62), hfloat(0.18), roughness);
+        hfloat reflGloss = gloss * wetFresnel * (isFlora ? hfloat(0.16) : hfloat(1.0));
+        hfloat worldMask = clamp(reflGloss * worldSmoothGate * hfloat(vSsrParams.x) * hfloat(1.05), hfloat(0.0), hfloat(0.84));
+        hfloat wpnCap = hfloat(vSsrParams.w) + hfloat(vSsrEnv.w) * hfloat(0.12);
+        hfloat wpnSmoothMask = smoothstep(hfloat(0.58), hfloat(0.22), roughness);
+        hfloat wpnMask = clamp(gloss * schlick * hfloat(vSsrParams.z) * wpnSmoothMask, hfloat(0.0), wpnCap);
 
         reflectWeight = (isHud ? wpnMask : worldMask) * fogFade * distFade;
-        reflectWeight *= smoothstep(vSsrConfig.y, max(vSsrConfig.y - 0.14f, 0.05f), roughness);
+        reflectWeight *= smoothstep(hfloat(vSsrConfig.y), max(hfloat(vSsrConfig.y) - hfloat(0.14), hfloat(0.05)), roughness);
     }
 
-    float minReflectWeight = isPuddle ? 0.012f : 0.025f;
+    hfloat minReflectWeight = isPuddle ? hfloat(0.012) : hfloat(0.025);
     if (reflectWeight < minReflectWeight)
     {
         g_SsrRaw[id.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        g_SsrMeta[id.xy] = float4(0.0f, roughness, 0.0f, 0.0f);
+        g_SsrMeta[id.xy] = float4(0.0f, float(roughness), 0.0f, 0.0f);
         return;
     }
 
@@ -420,7 +422,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 T, B;
         BuildBasis(viewN, T, B);
         float3 Ve = float3(dot(toCam, T), dot(toCam, B), max(dot(toCam, viewN), 0.02f));
-        float ggxAlpha = clamp(roughness * roughness * 0.55f, 0.001f, 0.42f);
+        float ggxAlpha = clamp(float(roughness) * float(roughness) * 0.55f, 0.001f, 0.42f);
         float3 Hlocal = SampleGGXVNDF(Ve, ggxAlpha, noise.xy);
         float3 Hview = normalize(T * Hlocal.x + B * Hlocal.y + viewN * Hlocal.z);
         reflDir = reflect(viewDir, Hview);
@@ -431,74 +433,75 @@ void main(uint3 id : SV_DispatchThreadID)
 
     float3 worldPos = mul(float4(viewPos, 1.0f), mInvView).xyz;
     float3 worldN = normalize(mul(float4(viewN, 0.0f), mInvView).xyz);
-    float hemiVis = UnpackGBufHemi(gpos.w);
+    hfloat hemiVis = hfloat(UnpackGBufHemi(gpos.w));
     float3 worldRefl = normalize(mul(float4(reflDir, 0.0f), mInvView).xyz);
 
-    float3 fallbackSky = SampleSkyFallback(worldRefl, roughness, hemiVis, isPuddle);
-    float skyFallbackWeight = isPuddle
-        ? (smoothstep(0.04f, 0.35f, hemiVis) * smoothstep(-0.06f, 0.16f, worldRefl.y))
-        : (smoothstep(0.06f, 0.50f, hemiVis) * smoothstep(-0.02f, 0.36f, worldRefl.y));
+    hfloat3 fallbackSky = SampleSkyFallback(worldRefl, roughness, hemiVis, isPuddle);
+    hfloat skyFallbackWeight = isPuddle
+        ? (smoothstep(hfloat(0.04), hfloat(0.35), hemiVis) * smoothstep(hfloat(-0.06), hfloat(0.16), hfloat(worldRefl.y)))
+        : (smoothstep(hfloat(0.06), hfloat(0.50), hemiVis) * smoothstep(hfloat(-0.02), hfloat(0.36), hfloat(worldRefl.y)));
 
     // Gentle shadow-sky grounding on sunlit days (keeps blue sky & clouds vivid while avoiding bright white
     // puddles inside deep building shadows; local object reflections are NEVER dimmed!)
-    float shadowSkyMod = 1.0f;
-    float rainSkyMod = 1.0f;
+    hfloat shadowSkyMod = hfloat(1.0);
+    hfloat rainSkyMod = hfloat(1.0);
     if (isPuddle)
     {
 #ifdef USE_MSAA
-        float3 curScene = g_SceneColor.Load(int2(id.xy), 0).rgb;
+        float3 curSceneRaw = g_SceneColor.Load(int2(id.xy), 0).rgb;
 #else
-        float3 curScene = g_SceneColor.Load(int3(id.xy, 0)).rgb;
+        float3 curSceneRaw = g_SceneColor.Load(int3(id.xy, 0)).rgb;
 #endif
-        float sceneLum = dot(curScene, float3(0.2126f, 0.7152f, 0.0722f));
-        float sunOut = smoothstep(0.05f, 0.18f, vSsrExtra.x);
-        float litGround = smoothstep(0.02f, 0.16f, sceneLum);
-        shadowSkyMod = lerp(1.0f, lerp(0.55f, 1.0f, litGround), sunOut);
-        rainSkyMod = lerp(1.0f, 0.85f, saturate(vSsrEnv.w));
+        hfloat3 curScene = hfloat3(min(max(curSceneRaw, 0.0f), 16.0f));
+        hfloat sceneLum = dot(curScene, hfloat3(0.2126, 0.7152, 0.0722));
+        hfloat sunOut = smoothstep(hfloat(0.05), hfloat(0.18), hfloat(vSsrExtra.x));
+        hfloat litGround = smoothstep(hfloat(0.02), hfloat(0.16), sceneLum);
+        shadowSkyMod = lerp(hfloat(1.0), lerp(hfloat(0.55), hfloat(1.0), litGround), sunOut);
+        rainSkyMod = lerp(hfloat(1.0), hfloat(0.85), hfloat(saturate(vSsrEnv.w)));
         fallbackSky *= shadowSkyMod * rainSkyMod;
     }
 
     // World-Space Local Specular IBL for indoor/sheltered glossy non-puddle surfaces and weapons.
     // On open outdoor upward-facing wet roads (high hemiVis + worldN.y), dark roadside/ground voxels
     // must NOT overwrite sky reflections and darken asphalt below its diffuse color.
-    if (!isPuddle && vWgiClip0Extra.y > 0.5f && viewZ < 32.0f && gloss > 0.30f && reflectWeight > 0.05f)
+    if (!isPuddle && vWgiClip0Extra.y > 0.5f && viewZ < 32.0f && gloss > hfloat(0.30) && reflectWeight > hfloat(0.05))
     {
-        float outdoorRoadMask = isHud ? 0.0f : (smoothstep(0.25f, 0.60f, hemiVis) * smoothstep(0.70f, 0.90f, worldN.y));
-        float wgiApply = 1.0f - outdoorRoadMask;
-        if (wgiApply > 0.01f)
+        hfloat outdoorRoadMask = isHud ? hfloat(0.0) : (smoothstep(hfloat(0.25), hfloat(0.60), hemiVis) * smoothstep(hfloat(0.70), hfloat(0.90), hfloat(worldN.y)));
+        hfloat wgiApply = hfloat(1.0) - outdoorRoadMask;
+        if (wgiApply > hfloat(0.01))
         {
             float3 wgiStart = isHud
                 ? (float3(mInvView._41, mInvView._42, mInvView._43) + worldN * 0.30f)
                 : (worldPos + worldN * 0.22f + worldRefl * 0.25f);
-            float4 localIbl = TraceWorldGiSpecular(wgiStart, worldRefl);
-            float localOcc = saturate(1.0f - localIbl.a) * wgiApply;
-            float glossGate = smoothstep(0.18f, 0.48f, gloss);
-            float iblLuma = dot(localIbl.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-            float iblWeightGate = saturate(iblLuma * 4.5f);
-            float skyTrans = lerp(1.0f, localIbl.a, wgiApply);
+            hfloat4 localIbl = TraceWorldGiSpecular(wgiStart, worldRefl);
+            hfloat localOcc = saturate(hfloat(1.0) - localIbl.a) * wgiApply;
+            hfloat glossGate = smoothstep(hfloat(0.18), hfloat(0.48), gloss);
+            hfloat iblLuma = dot(localIbl.rgb, hfloat3(0.2126, 0.7152, 0.0722));
+            hfloat iblWeightGate = saturate(iblLuma * hfloat(4.5));
+            hfloat skyTrans = lerp(hfloat(1.0), localIbl.a, wgiApply);
             fallbackSky = localIbl.rgb * (glossGate * wgiApply) + fallbackSky * skyTrans;
-            skyFallbackWeight = max(skyFallbackWeight * skyTrans, localOcc * 0.55f * glossGate * iblWeightGate);
+            skyFallbackWeight = max(skyFallbackWeight * skyTrans, localOcc * hfloat(0.55) * glossGate * iblWeightGate);
         }
     }
 
     // Puddles and open wet ground only, sheltered surfaces already use the clipmap above
-    float skyOpenMask = isHud ? 0.0f : (isPuddle ? 1.0f
-        : smoothstep(0.25f, 0.60f, hemiVis) * smoothstep(0.70f, 0.90f, worldN.y));
+    hfloat skyOpenMask = isHud ? hfloat(0.0) : (isPuddle ? hfloat(1.0)
+        : smoothstep(hfloat(0.25), hfloat(0.60), hemiVis) * smoothstep(hfloat(0.70), hfloat(0.90), hfloat(worldN.y)));
 
     // Rays pointing strongly toward the camera cannot reliably hit on-screen surfaces
-    float cameraFade = smoothstep(-0.72f, -0.15f, reflDir.z);
-    if (cameraFade <= 0.01f)
+    hfloat cameraFade = smoothstep(hfloat(-0.72), hfloat(-0.15), hfloat(reflDir.z));
+    if (cameraFade <= hfloat(0.01))
     {
-        float missWeight = reflectWeight * skyFallbackWeight;
+        hfloat missWeight = reflectWeight * skyFallbackWeight;
         if (isPuddle)
         {
-            float skyRatio = max(waterFresnel, puddleSkyFloor) / max(max(waterFresnel, steepSceneFloor), 1e-4f);
+            hfloat skyRatio = max(waterFresnel, puddleSkyFloor) / max(max(waterFresnel, steepSceneFloor), hfloat(1e-4));
             missWeight *= skyRatio;
         }
-        if (skyOpenMask > 0.01f && missWeight > 0.004f)
-            missWeight *= lerp(1.0f, TraceSkyVisibility(worldPos, worldRefl), skyOpenMask);
-        g_SsrRaw[id.xy] = float4(fallbackSky, 0.0f);
-        g_SsrMeta[id.xy] = float4(missWeight, roughness, 0.0f, 0.0f);
+        if (skyOpenMask > hfloat(0.01) && missWeight > hfloat(0.004))
+            missWeight *= lerp(hfloat(1.0), hfloat(TraceSkyVisibility(worldPos, worldRefl)), skyOpenMask);
+        g_SsrRaw[id.xy] = float4(float3(fallbackSky), 0.0f);
+        g_SsrMeta[id.xy] = float4(float(missWeight), float(roughness), 0.0f, 0.0f);
         return;
     }
 
@@ -535,7 +538,7 @@ void main(uint3 id : SV_DispatchThreadID)
     uint baseSteps = uint(clamp(vSsrConfig.x, 12.0f, 48.0f));
     uint numSteps = isPuddle
         ? min(baseSteps + (baseSteps >> 1), 60u)
-        : ((!isHud && (roughness > 0.30f || viewZ > 40.0f)) ? max(10u, baseSteps >> 1) : baseSteps);
+        : ((!isHud && (roughness > hfloat(0.30) || viewZ > 40.0f)) ? max(10u, baseSteps >> 1) : baseSteps);
     float invSteps = 1.0f / float(numSteps);
     float maxMip = clamp(vMisc.x - 1.0f, 0.0f, isPuddle ? 2.0f : 3.0f);
 
@@ -639,19 +642,22 @@ void main(uint3 id : SV_DispatchThreadID)
         prevT = t;
     }
 
-    float3 outColor = fallbackSky;
-    float hitConfidence = 0.0f;
+    hfloat3 outColor = fallbackSky;
+    hfloat hitConfidence = hfloat(0.0);
     float hitDist = 0.0f;
-    float skySeen = 0.0f; // how surely the reflected sky itself is on screen
-    float3 hitColor = float3(0.0f, 0.0f, 0.0f);
+    hfloat skySeen = hfloat(0.0); // how surely the reflected sky itself is on screen
+    hfloat3 hitColor = hfloat3(0.0, 0.0, 0.0);
     bool hitOnScreenSky = false;
 
     if (hitFound)
     {
-        float3 hitScene = SampleSceneColorBilinear(hitUV, dims);
+        float3 hitSceneRaw = SampleSceneColorBilinear(hitUV, dims);
+        hfloat3 hitScene = (!any(isnan(hitSceneRaw)) && !any(isinf(hitSceneRaw)))
+            ? hfloat3(clamp(hitSceneRaw, 0.0f, 16.0f))
+            : fallbackSky;
         float2 edge = min(hitUV, 1.0f - hitUV);
-        float edgeFade = saturate(min(edge.x, edge.y) * 14.0f);
-        float rayFade = 1.0f - smoothstep(0.86f, 1.0f, hitT);
+        hfloat edgeFade = hfloat(saturate(min(edge.x, edge.y) * 14.0f));
+        hfloat rayFade = hfloat(1.0f - smoothstep(0.86f, 1.0f, hitT));
         hitConfidence = saturate(edgeFade * rayFade * cameraFade);
 
         hitColor = hitScene;
@@ -675,13 +681,14 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
             if (skyZ >= HIZ_SKY_DEPTH * 0.5f && !IsAtmosHudTag(skyHud))
             {
-                float3 liveSky = SampleSceneColorBilinear(skyProj.xy, dims);
-                if (!any(isnan(liveSky)) && !any(isinf(liveSky)))
+                float3 liveSkyRaw = SampleSceneColorBilinear(skyProj.xy, dims);
+                if (!any(isnan(liveSkyRaw)) && !any(isinf(liveSkyRaw)))
                 {
+                    hfloat3 liveSky = hfloat3(clamp(liveSkyRaw, 0.0f, 16.0f));
                     float2 skyEdge = min(skyProj.xy, 1.0f - skyProj.xy);
-                    float skyFade = smoothstep(0.008f, 0.16f, skyEdge.x) * smoothstep(0.008f, 0.16f, skyEdge.y);
+                    hfloat skyFade = hfloat(smoothstep(0.008f, 0.16f, skyEdge.x) * smoothstep(0.008f, 0.16f, skyEdge.y));
                     // Apply identical shadowSkyMod * rainSkyMod to liveSky and fallbackSky so pitch transitions are seamless
-                    outColor = lerp(fallbackSky, liveSky * (shadowSkyMod * rainSkyMod), skyFade * 0.96f);
+                    outColor = lerp(fallbackSky, liveSky * (shadowSkyMod * rainSkyMod), skyFade * hfloat(0.96));
                     hitOnScreenSky = true;
                     skySeen = skyFade;
                     hitDist = 50.0f;
@@ -690,37 +697,38 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
 
-    float skyVisible = 1.0f;
-    if (skyOpenMask > 0.01f && hitConfidence < 0.98f && skySeen < 0.98f && skyFallbackWeight > 0.01f)
+    hfloat skyVisible = hfloat(1.0);
+    if (skyOpenMask > hfloat(0.01) && hitConfidence < hfloat(0.98) && skySeen < hfloat(0.98) && skyFallbackWeight > hfloat(0.01))
     {
-        skyVisible = lerp(1.0f, TraceSkyVisibility(worldPos, worldRefl), skyOpenMask * (1.0f - skySeen));
+        skyVisible = lerp(hfloat(1.0), hfloat(TraceSkyVisibility(worldPos, worldRefl)), skyOpenMask * (hfloat(1.0) - skySeen));
         if (hitFound)
-            outColor = lerp(fallbackSky, hitColor, hitConfidence / max(hitConfidence + (1.0f - hitConfidence) * skyVisible, 1e-3f));
+            outColor = lerp(fallbackSky, hitColor, hitConfidence / max(hitConfidence + (hfloat(1.0) - hitConfidence) * skyVisible, hfloat(1e-3)));
     }
 
-    if (any(isnan(outColor)) || any(isinf(outColor)))
+    float3 outF = float3(outColor);
+    if (any(isnan(outF)) || any(isinf(outF)))
         outColor = fallbackSky;
 
     if (isHud)
     {
-        float peak = max(outColor.r, max(outColor.g, outColor.b));
-        outColor *= 1.0f / (1.0f + peak * 0.45f);
-        outColor = min(outColor, float3(1.5f, 1.5f, 1.5f));
+        hfloat peak = max(outColor.r, max(outColor.g, outColor.b));
+        outColor *= hfloat(1.0) / (hfloat(1.0) + peak * hfloat(0.45));
+        outColor = min(outColor, hfloat3(1.5, 1.5, 1.5));
     }
 
-    float finalReflectWeight;
+    hfloat finalReflectWeight;
     if (isPuddle)
     {
         // Keep sky weight consistent across on-screen vs off-screen sky so pitching down never drops reflection alpha
-        float skyW = hitOnScreenSky ? max(skyFallbackWeight, smoothstep(0.04f, 0.35f, hemiVis)) : skyFallbackWeight;
-        float skyRatio = max(waterFresnel, puddleSkyFloor) / max(max(waterFresnel, steepSceneFloor), 1e-4f);
-        finalReflectWeight = reflectWeight * lerp(skyW * skyRatio * skyVisible, 1.0f, hitConfidence);
+        hfloat skyW = hitOnScreenSky ? max(skyFallbackWeight, smoothstep(hfloat(0.04), hfloat(0.35), hemiVis)) : skyFallbackWeight;
+        hfloat skyRatio = max(waterFresnel, puddleSkyFloor) / max(max(waterFresnel, steepSceneFloor), hfloat(1e-4));
+        finalReflectWeight = reflectWeight * lerp(skyW * skyRatio * skyVisible, hfloat(1.0), hitConfidence);
     }
     else
     {
-        finalReflectWeight = reflectWeight * lerp(skyFallbackWeight * skyVisible, 1.0f, hitConfidence);
+        finalReflectWeight = reflectWeight * lerp(skyFallbackWeight * skyVisible, hfloat(1.0), hitConfidence);
     }
 
-    g_SsrRaw[id.xy] = float4(clamp(outColor, 0.0f, 16.0f), hitZ);
-    g_SsrMeta[id.xy] = float4(finalReflectWeight, roughness, hitConfidence, saturate(hitDist * 0.02f));
+    g_SsrRaw[id.xy] = float4(float3(clamp(outColor, hfloat(0.0), hfloat(16.0))), hitZ);
+    g_SsrMeta[id.xy] = float4(float(finalReflectWeight), float(roughness), float(hitConfidence), saturate(hitDist * 0.02f));
 }

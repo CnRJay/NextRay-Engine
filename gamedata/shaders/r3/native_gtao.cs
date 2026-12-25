@@ -19,11 +19,11 @@ RWTexture2D<float> g_GtaoOut : register(u0);
 // Raise the horizon to the sample, or let it sink a little when a nearby sample shows open space
 // behind the current occluder. Solid walls keep raising it, so only wires, branches and fence bars
 // lose the wide dark halo a plain max() gives them.
-static const float THIN_OCCLUDER_DECAY = 0.30f;
+static const hfloat THIN_OCCLUDER_DECAY = hfloat(0.30);
 
-float UpdateHorizon(float horizon, float lowHorizon, float sampleCos, float weight)
+hfloat UpdateHorizon(hfloat horizon, hfloat lowHorizon, hfloat sampleCos, hfloat weight)
 {
-    float s = lerp(lowHorizon, sampleCos, weight);
+    hfloat s = lerp(lowHorizon, sampleCos, weight);
     return (s >= horizon) ? s : lerp(horizon, max(sampleCos, lowHorizon), weight * THIN_OCCLUDER_DECAY);
 }
 
@@ -64,13 +64,14 @@ void main(uint3 id : SV_DispatchThreadID)
 
     float2 uv = (float2(fullPix) + 0.5f) * vScreenParams.zw;
     float3 viewPos = ReconstructViewPos(uv, viewZ);
-    float3 viewNormal = UnpackGBufNormal(gpos.xy);
-    float3 viewVec = normalize(-viewPos);
+    hfloat3 viewNormal = hfloat3(UnpackGBufNormal(gpos.xy));
+    float3 viewVecF = normalize(-viewPos);
+    hfloat3 viewVec = hfloat3(viewVecF);
 
     // Ensure normal faces camera slightly to prevent self-occlusion on grazing/two-sided foliage
-    float nDotV = dot(viewNormal, viewVec);
-    if (nDotV < 0.0f)
-        viewNormal = normalize(viewNormal - viewVec * (nDotV - 0.05f));
+    hfloat nDotV = dot(viewNormal, viewVec);
+    if (nDotV < hfloat(0.0))
+        viewNormal = normalize(viewNormal - viewVec * (nDotV - hfloat(0.05)));
 
     bool isHud = IsAtmosHudTag(hudMask);
     float mtl = UnpackGBufMtl(gpos.w);
@@ -92,7 +93,7 @@ void main(uint3 id : SV_DispatchThreadID)
     uint stepsPerSlice = uint(clamp(vGtaoParams.w, 1.0f, 5.0f));
     float maxMip = max(vMisc.x - 1.0f, 0.0f);
 
-    float visibilitySum = 0.0f;
+    hfloat visibilitySum = hfloat(0.0);
 
     [loop]
     for (uint slice = 0; slice < sliceCount; ++slice)
@@ -103,28 +104,28 @@ void main(uint3 id : SV_DispatchThreadID)
 
         // Screen-space direction (Y inverted from view space)
         float2 omega = float2(cosPhi, -sinPhi);
-        float3 dirVec = float3(cosPhi, sinPhi, 0.0f);
+        hfloat3 dirVec = hfloat3(hfloat(cosPhi), hfloat(sinPhi), hfloat(0.0));
 
         // Project normal onto the slice plane spanned by (dirVec, viewVec)
-        float3 orthoDir = dirVec - dot(dirVec, viewVec) * viewVec;
-        float3 axisVec = normalize(cross(orthoDir, viewVec));
-        float3 projNormal = viewNormal - axisVec * dot(viewNormal, axisVec);
-        float projNormalLen = length(projNormal);
-        if (projNormalLen < 1e-4f)
+        hfloat3 orthoDir = dirVec - dot(dirVec, viewVec) * viewVec;
+        hfloat3 axisVec = normalize(cross(orthoDir, viewVec));
+        hfloat3 projNormal = viewNormal - axisVec * dot(viewNormal, axisVec);
+        hfloat projNormalLen = length(projNormal);
+        if (projNormalLen < hfloat(1e-4))
         {
-            visibilitySum += 1.0f;
+            visibilitySum += hfloat(1.0);
             continue;
         }
 
-        float cosNorm = clamp(dot(projNormal, viewVec) / projNormalLen, -1.0f, 1.0f);
-        float signNorm = sign(dot(projNormal, orthoDir));
-        float n = signNorm * FastAcos(cosNorm);
+        hfloat cosNorm = clamp(dot(projNormal, viewVec) / projNormalLen, hfloat(-1.0), hfloat(1.0));
+        hfloat signNorm = hfloat(sign(dot(projNormal, orthoDir)));
+        hfloat n = signNorm * FastAcosH(cosNorm);
 
-        float lowHorizonCos0 = cos(n + NATIVE_HALF_PI);
-        float lowHorizonCos1 = cos(n - NATIVE_HALF_PI);
+        hfloat lowHorizonCos0 = cos(n + hfloat(NATIVE_HALF_PI));
+        hfloat lowHorizonCos1 = cos(n - hfloat(NATIVE_HALF_PI));
 
-        float horizonCos0 = lowHorizonCos0;
-        float horizonCos1 = lowHorizonCos1;
+        hfloat horizonCos0 = lowHorizonCos0;
+        hfloat horizonCos1 = lowHorizonCos1;
         uint valid0 = 0u;
         uint valid1 = 0u;
 
@@ -169,9 +170,9 @@ void main(uint3 id : SV_DispatchThreadID)
                     float dist0 = length(delta0);
                     if (dist0 > 1e-4f)
                     {
-                        float hCos0 = dot(delta0, viewVec) / dist0;
+                        hfloat hCos0 = hfloat(dot(delta0, viewVecF) / dist0);
                         horizonCos0 = UpdateHorizon(horizonCos0, lowHorizonCos0, hCos0,
-                            saturate((effWorldRadius - dist0) * invFalloffRange));
+                            hfloat(saturate((effWorldRadius - dist0) * invFalloffRange)));
                     }
                 }
             }
@@ -207,51 +208,52 @@ void main(uint3 id : SV_DispatchThreadID)
                     float dist1 = length(delta1);
                     if (dist1 > 1e-4f)
                     {
-                        float hCos1 = dot(delta1, viewVec) / dist1;
+                        hfloat hCos1 = hfloat(dot(delta1, viewVecF) / dist1);
                         horizonCos1 = UpdateHorizon(horizonCos1, lowHorizonCos1, hCos1,
-                            saturate((effWorldRadius - dist1) * invFalloffRange));
+                            hfloat(saturate((effWorldRadius - dist1) * invFalloffRange)));
                     }
                 }
             }
         }
 
-        float h0 = -FastAcos(clamp(horizonCos1, -1.0f, 1.0f));
-        float h1 =  FastAcos(clamp(horizonCos0, -1.0f, 1.0f));
-        h0 = n + max(h0 - n, -NATIVE_HALF_PI);
-        h1 = n + min(h1 - n,  NATIVE_HALF_PI);
+        hfloat h0 = -FastAcosH(clamp(horizonCos1, hfloat(-1.0), hfloat(1.0)));
+        hfloat h1 =  FastAcosH(clamp(horizonCos0, hfloat(-1.0), hfloat(1.0)));
+        h0 = n + max(h0 - n, -hfloat(NATIVE_HALF_PI));
+        h1 = n + min(h1 - n,  hfloat(NATIVE_HALF_PI));
 
         // When one half of the horizon slice exits off-screen at a screen border, mirror the tangent-relative
         // occlusion angle from the in-bounds opposite side (exact for tilted normals; prevents bright border rims).
         if (valid0 < valid1)
         {
-            float clipFrac = float(valid1 - valid0) / float(stepsPerSlice);
-            float occ1 = saturate((h0 - (n - NATIVE_HALF_PI)) / NATIVE_HALF_PI);
-            float mirroredH1 = (n + NATIVE_HALF_PI) - occ1 * NATIVE_HALF_PI;
-            h1 = min(h1, lerp(n + NATIVE_HALF_PI, mirroredH1, clipFrac * 0.95f));
+            hfloat clipFrac = hfloat(float(valid1 - valid0) / float(stepsPerSlice));
+            hfloat occ1 = saturate((h0 - (n - hfloat(NATIVE_HALF_PI))) / hfloat(NATIVE_HALF_PI));
+            hfloat mirroredH1 = (n + hfloat(NATIVE_HALF_PI)) - occ1 * hfloat(NATIVE_HALF_PI);
+            h1 = min(h1, lerp(n + hfloat(NATIVE_HALF_PI), mirroredH1, clipFrac * hfloat(0.95)));
         }
         else if (valid1 < valid0)
         {
-            float clipFrac = float(valid0 - valid1) / float(stepsPerSlice);
-            float occ0 = saturate(((n + NATIVE_HALF_PI) - h1) / NATIVE_HALF_PI);
-            float mirroredH0 = (n - NATIVE_HALF_PI) + occ0 * NATIVE_HALF_PI;
-            h0 = max(h0, lerp(n - NATIVE_HALF_PI, mirroredH0, clipFrac * 0.95f));
+            hfloat clipFrac = hfloat(float(valid0 - valid1) / float(stepsPerSlice));
+            hfloat occ0 = saturate(((n + hfloat(NATIVE_HALF_PI)) - h1) / hfloat(NATIVE_HALF_PI));
+            hfloat mirroredH0 = (n - hfloat(NATIVE_HALF_PI)) + occ0 * hfloat(NATIVE_HALF_PI);
+            h0 = max(h0, lerp(n - hfloat(NATIVE_HALF_PI), mirroredH0, clipFrac * hfloat(0.95)));
         }
 
-        float iarc0 = (cosNorm + 2.0f * h0 * sin(n) - cos(2.0f * h0 - n)) * 0.25f;
-        float iarc1 = (cosNorm + 2.0f * h1 * sin(n) - cos(2.0f * h1 - n)) * 0.25f;
+        hfloat sinN = sin(n);
+        hfloat iarc0 = (cosNorm + hfloat(2.0) * h0 * sinN - cos(hfloat(2.0) * h0 - n)) * hfloat(0.25);
+        hfloat iarc1 = (cosNorm + hfloat(2.0) * h1 * sinN - cos(hfloat(2.0) * h1 - n)) * hfloat(0.25);
         visibilitySum += projNormalLen * (iarc0 + iarc1);
     }
 
-    float visibility = saturate(visibilitySum / float(sliceCount));
+    hfloat visibility = saturate(visibilitySum / hfloat(float(sliceCount)));
 
     // Smooth distance fadeout near maxDist so AO never pops out
-    float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
+    hfloat distFade = hfloat(1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ));
     // Physically grounded AO depth matching SSS/Atmospherics contrast without crushing shaded walls or foliage to black.
-    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.85f) : (isFlora ? 0.85f : 1.00f));
-    visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
-    float minOcc = clamp(vMisc.w, 0.14f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.30f) : (isFlora ? max(minOcc, 0.26f) : minOcc);
+    hfloat intensity = hfloat(vGtaoParams.y) * (isHud ? (hfloat(vGtaoExtra.y) * hfloat(0.85)) : (isFlora ? hfloat(0.85) : hfloat(1.00)));
+    visibility = lerp(hfloat(1.0), pow(max(visibility, hfloat(1e-4)), max(intensity, hfloat(0.01))), distFade);
+    hfloat minOcc = clamp(hfloat(vMisc.w), hfloat(0.14), hfloat(0.45));
+    hfloat occFloor = isHud ? max(minOcc, hfloat(0.30)) : (isFlora ? max(minOcc, hfloat(0.26)) : minOcc);
     visibility = max(visibility, occFloor);
 
-    g_GtaoOut[id.xy] = saturate(visibility);
+    g_GtaoOut[id.xy] = float(saturate(visibility));
 }

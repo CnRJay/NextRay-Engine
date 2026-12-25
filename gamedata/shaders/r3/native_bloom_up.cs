@@ -28,23 +28,23 @@ void main(uint3 id : SV_DispatchThreadID)
     float r = clamp(vBloomParams.w, 0.5f, 2.5f);
     float2 d = invLow * r;
 
-    float3 sum = float3(0.0f, 0.0f, 0.0f);
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2(-d.x, -d.y), 0.0f).rgb * 1.0f;
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( 0.0f, -d.y), 0.0f).rgb * 2.0f;
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( d.x, -d.y), 0.0f).rgb * 1.0f;
+    hfloat3 sum = hfloat3(0.0, 0.0, 0.0);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2(-d.x, -d.y), 0.0f).rgb);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( 0.0f, -d.y), 0.0f).rgb) * hfloat(2.0);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( d.x, -d.y), 0.0f).rgb);
 
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2(-d.x,  0.0f), 0.0f).rgb * 2.0f;
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv,                       0.0f).rgb * 4.0f;
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( d.x,  0.0f), 0.0f).rgb * 2.0f;
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2(-d.x,  0.0f), 0.0f).rgb) * hfloat(2.0);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv,                       0.0f).rgb) * hfloat(4.0);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( d.x,  0.0f), 0.0f).rgb) * hfloat(2.0);
 
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2(-d.x,  d.y), 0.0f).rgb * 1.0f;
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( 0.0f,  d.y), 0.0f).rgb * 2.0f;
-    sum += g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( d.x,  d.y), 0.0f).rgb * 1.0f;
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2(-d.x,  d.y), 0.0f).rgb);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( 0.0f,  d.y), 0.0f).rgb) * hfloat(2.0);
+    sum += hfloat3(g_BloomLow.SampleLevel(g_SmpLinear, uv + float2( d.x,  d.y), 0.0f).rgb);
 
-    float3 upsampled = min(max(sum * (1.0f / 16.0f), 0.0f), 12.0f);
-    float3 high = min(max(g_BloomHigh.Load(int3(id.xy, 0)).rgb, 0.0f), 12.0f);
+    hfloat3 upsampled = min(max(sum * hfloat(1.0 / 16.0), hfloat(0.0)), hfloat(12.0));
+    hfloat3 high = min(max(hfloat3(g_BloomHigh.Load(int3(id.xy, 0)).rgb), hfloat(0.0)), hfloat(12.0));
 
-    float3 res = min(max(high * 0.50f + upsampled * 0.50f, 0.0f), 12.0f);
+    hfloat3 res = min(max(high * hfloat(0.5) + upsampled * hfloat(0.5), hfloat(0.0)), hfloat(12.0));
 
-    g_BloomOut[id.xy] = float4(res, 1.0f);
+    g_BloomOut[id.xy] = float4(float3(res), 1.0f);
 }
