@@ -2,6 +2,10 @@
 #define SH_RT_H
 #pragma once
 
+#if defined(USE_DX12)
+namespace xrDX12 { class CDx12TransientHeap; }
+#endif
+
 //////////////////////////////////////////////////////////////////////////
 class CRT : public xr_resource_named
 {
@@ -10,6 +14,9 @@ public:
 	~CRT();
 #if defined(USE_DX11) || defined(USE_DX12)
 	void	create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false );
+#if defined(USE_DX12)
+	void	create_placed(LPCSTR Name, xrDX12::CDx12TransientHeap& heap, u64 heapOffset, u32 w, u32 h, D3DFORMAT f, bool useUAV = false, bool mips = false);
+#endif
 #elif defined(USE_DX10)
 	void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else
@@ -50,6 +57,9 @@ struct resptrcode_crt : public resptr_base<CRT>
 {
 #if defined(USE_DX11) || defined(USE_DX12)
 	void				create			(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false );
+#if defined(USE_DX12)
+	void				create_placed	(LPCSTR Name, xrDX12::CDx12TransientHeap& heap, u64 heapOffset, u32 w, u32 h, D3DFORMAT f, bool useUAV = false, bool mips = false);
+#endif
 #elif defined(USE_DX10)
 	void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else

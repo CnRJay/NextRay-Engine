@@ -26,6 +26,13 @@ namespace xrDX12
 		bool CreateColor(const char* name, uint32_t width, uint32_t height, DXGI_FORMAT format,
 			bool allowUav = false, uint32_t mipLevels = 1, const float clearColor[4] = nullptr);
 
+		bool CreatePlacedColor(CDx12TransientHeap& heap, uint64_t heapOffset, const char* name,
+			uint32_t width, uint32_t height, DXGI_FORMAT format,
+			bool allowUav = false, uint16_t mipLevels = 1, const float clearColor[4] = nullptr);
+
+		static uint64_t QueryColorAllocationInfo(uint32_t width, uint32_t height, DXGI_FORMAT format,
+			bool allowUav, uint16_t mipLevels, uint64_t& outAlignment);
+
 		bool CreateColor3D(const char* name, uint32_t width, uint32_t height, uint32_t depth,
 			DXGI_FORMAT format, const float clearColor[4] = nullptr);
 
@@ -36,6 +43,7 @@ namespace xrDX12
 
 		// State-tracked automatic resource barrier (no-op if already in targetState)
 		void TransitionTo(ID3D12GraphicsCommandList* cmdList, EResourceState targetState);
+		void BeginAliasedUse(ID3D12GraphicsCommandList* cmdList);
 		void AppendTransition(D3D12_RESOURCE_BARRIER* barriers, uint32_t& count, uint32_t maxBarriers, EResourceState targetState);
 		void ForceState(EResourceState state) { m_state = state; }
 
@@ -61,9 +69,10 @@ namespace xrDX12
 		static bool ReadbackResourceToFloatRGBA(ID3D12Resource* srcRes, EResourceState srcCurrentState,
 			uint32_t& outW, uint32_t& outH, std::vector<float>& outRGBA);
 
-		bool                        IsValid() const { return m_alloc.IsValid(); }
+		bool                        IsValid() const { return m_placedRes != nullptr || m_alloc.IsValid(); }
+		bool                        IsPlaced() const { return m_placedRes != nullptr; }
 		bool                        IsDepth() const { return m_isDepth; }
-		ID3D12Resource*             GetResource() const { return m_alloc.resource; }
+		ID3D12Resource*             GetResource() const { return m_placedRes ? m_placedRes.Get() : m_alloc.resource; }
 		uint32_t                    GetWidth() const { return m_width; }
 		uint32_t                    GetHeight() const { return m_height; }
 		uint32_t                    GetMipLevels() const { return m_mipLevels; }
@@ -79,9 +88,13 @@ namespace xrDX12
 		SDescriptorIndex            GetUavIndex() const { return m_uavIndex; }
 
 	private:
-		std::atomic<uint32_t> m_refCount{ 1 };
-		std::string           m_name;
-		SGpuAllocation        m_alloc;
+		void FillColorClearValue(DXGI_FORMAT format, const float clearColor[4], D3D12_CLEAR_VALUE& outCv) const;
+		bool CreateColorViews(uint32_t width, uint32_t height, DXGI_FORMAT format, bool allowUav, uint32_t mipLevels);
+
+		std::atomic<uint32_t>                  m_refCount{ 1 };
+		std::string                            m_name;
+		SGpuAllocation                         m_alloc;
+		Microsoft::WRL::ComPtr<ID3D12Resource> m_placedRes;
 		uint32_t              m_width = 0;
 		uint32_t              m_height = 0;
 		uint32_t              m_mipLevels = 1;

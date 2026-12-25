@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "r5_native_graphics.h"
 #include "r5.h"
+#include "r5_console.h"
 #include "r5_upscaler.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
@@ -223,6 +224,11 @@ void CNativeGraphics::ReleaseSizeResources()
 	for (u32 m = 0; m < BLOOM_MIPS - 1; ++m)
 		m_bloomUpTex[m].Destroy();
 	m_scratchTransientHeap.Destroy(CDx12Device::Instance().GetCurrentFrameFenceTarget());
+	if (RImplementation.TargetMain && RImplementation.TargetMain->m_native_gfx == this)
+	{
+		if (auto* pool = RImplementation.TargetMain->GetTransientPool())
+			pool->SetNativeGfxLogicalBytes(0);
+	}
 
 	m_width = 0;
 	m_height = 0;
@@ -241,6 +247,22 @@ void CNativeGraphics::ReleaseSizeResources()
 	m_ssrBuiltThisFrame = false;
 }
 
+void CNativeGraphics::ReleaseUpscaleScratch()
+{
+	m_upscaleMvTex.Destroy();
+	m_upscaleReactTex.Destroy();
+	m_upscaleCompTex.Destroy();
+	m_upscaleDeltaTex.Destroy();
+	m_upscaleInW = 0;
+	m_upscaleInH = 0;
+	m_upscaleDeltaValidThisFrame = false;
+	if (RImplementation.TargetMain && RImplementation.TargetMain->m_native_gfx == this)
+	{
+		if (auto* pool = RImplementation.TargetMain->GetTransientPool())
+			pool->SetUpscalerLogicalBytes(0);
+	}
+}
+
 void CNativeGraphics::Destroy()
 {
 	ReleaseSizeResources();
@@ -248,17 +270,11 @@ void CNativeGraphics::Destroy()
 	m_histBuf.Destroy();
 	m_exposureOutTex.Destroy();
 
-	m_upscaleMvTex.Destroy();
-	m_upscaleReactTex.Destroy();
-	m_upscaleCompTex.Destroy();
-	m_upscaleDeltaTex.Destroy();
+	ReleaseUpscaleScratch();
 	m_upscaleOutTex.Destroy();
-	m_upscaleInW = 0;
-	m_upscaleInH = 0;
 	m_upscaleOutW = 0;
 	m_upscaleOutH = 0;
 	m_upscaleOutFmt = DXGI_FORMAT_UNKNOWN;
-	m_upscaleDeltaValidThisFrame = false;
 
 	m_shared.reset();
 
@@ -469,81 +485,130 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 		return false;
 	}
 
-	// Alias non-overlapping transient scratch textures on a single placed DEFAULT heap:
-	//   Group A: m_contactRawTex (offset 0)
-	//   Group C: m_ssrRawTex (offset 0) + m_ssrMetaTex
-	//   Group D: m_bloomDownTex[0..5] + m_bloomUpTex[0..4] (offset 0)
-	// m_gtaoRawTex stays out, XeGTAO can run on the async queue while contact shadows run on Direct.
-	auto alignUp = [](uint64_t v, uint64_t a) -> uint64_t { return (v + a - 1ull) & ~(a - 1ull); };
-	uint64_t aContact = 0, aSsrRaw = 0, aSsrMeta = 0;
-	const uint64_t szContact = CDx12NativeTexture2D::QueryAllocationInfo(width, height, DXGI_FORMAT_R8_UNORM, 1, true, aContact);
-	const uint64_t szSsrRaw  = CDx12NativeTexture2D::QueryAllocationInfo(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true, aSsrRaw);
-	const uint64_t szSsrMeta = CDx12NativeTexture2D::QueryAllocationInfo(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true, aSsrMeta);
-	const uint64_t offSsrMeta = alignUp(szSsrRaw, aSsrMeta);
-	const uint64_t endGroupC  = offSsrMeta + szSsrMeta;
+	// Alias non-overlapping transient scratch textures on a placed DEFAULT heap:
+	//   Group 1a (T2a): m_contactRawTex (offset 0)
+	//   Group 2a (T6) : m_ssrRawTex (offset 0) + m_ssrMetaTex
+	//   Group 3  (T8) : m_bloomDownTex[0..5] + m_bloomUpTex[0..4] (offset 0)
+	// m_gtaoRawTex stays dedicated: XeGTAO can run on the AsyncCompute queue while Contact Shadows run on Direct.
+	// On TargetMain, place directly into the unified FrameGraph transient pool (shared with DXR + Upscaler + Post RTs).
+	// On TargetSVP, use a private m_scratchTransientHeap when r5_transient_aliasing != 0.
+	const bool isMainGfx = (RImplementation.TargetMain && RImplementation.TargetMain->m_native_gfx == this);
+	CR5TransientPool* fgPool = isMainGfx ? RImplementation.TargetMain->GetTransientPool() : nullptr;
+	const bool useSharedPool = (ps_r5_transient_aliasing != 0 && fgPool && fgPool->IsValidForUav(width, height));
 
-	uint64_t offBloomDown[BLOOM_MIPS]{};
-	uint64_t offBloomUp[BLOOM_MIPS - 1]{};
-	uint64_t curBloom = 0;
+	bool aliasedOk = false;
+	if (useSharedPool)
 	{
-		u32 bw = _max(1u, width / 2u);
-		u32 bh = _max(1u, height / 2u);
+		CDx12TransientHeap* uavHeap = fgPool->GetUavHeap();
 		for (u32 m = 0; m < BLOOM_MIPS; ++m)
 		{
-			m_bloomW[m] = bw;
-			m_bloomH[m] = bh;
-			uint64_t al = 0;
-			const uint64_t sz = CDx12NativeTexture2D::QueryAllocationInfo(bw, bh, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true, al);
-			curBloom = alignUp(curBloom, al);
-			offBloomDown[m] = curBloom;
-			curBloom += sz;
-			if (m < BLOOM_MIPS - 1)
-			{
-				curBloom = alignUp(curBloom, al);
-				offBloomUp[m] = curBloom;
-				curBloom += sz;
-			}
-			bw = _max(1u, bw / 2u);
-			bh = _max(1u, bh / 2u);
+			m_bloomW[m] = fgPool->bloomW[m];
+			m_bloomH[m] = fgPool->bloomH[m];
 		}
-	}
-	const uint64_t endGroupD = curBloom;
-	const uint64_t heapBytes = std::max<uint64_t>({ szContact, endGroupC, endGroupD });
-	const uint64_t logicalBytes = szContact + endGroupC + endGroupD;
-
-	bool aliasedOk = (heapBytes > 0) && m_scratchTransientHeap.Create("NativeScratchTransientHeap", heapBytes);
-	if (aliasedOk)
-	{
-		aliasedOk =
-			m_contactRawTex.CreatePlaced(m_scratchTransientHeap, 0, "NativeContactRaw", width, height, DXGI_FORMAT_R8_UNORM, 1, true) &&
-			m_ssrRawTex.CreatePlaced(m_scratchTransientHeap, 0, "NativeSsrRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
-			m_ssrMetaTex.CreatePlaced(m_scratchTransientHeap, offSsrMeta, "NativeSsrMeta", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true);
+		aliasedOk = uavHeap &&
+			m_contactRawTex.CreatePlaced(*uavHeap, fgPool->offContactRaw, "NativeContactRaw", width, height, DXGI_FORMAT_R8_UNORM, 1, true) &&
+			m_ssrRawTex.CreatePlaced(*uavHeap, fgPool->offSsrRaw, "NativeSsrRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+			m_ssrMetaTex.CreatePlaced(*uavHeap, fgPool->offSsrMeta, "NativeSsrMeta", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true);
 		for (u32 m = 0; m < BLOOM_MIPS && aliasedOk; ++m)
 		{
 			char nm[64];
 			xr_sprintf(nm, "NativeBloomDown%u", m);
-			aliasedOk = m_bloomDownTex[m].CreatePlaced(m_scratchTransientHeap, offBloomDown[m], nm,
+			aliasedOk = m_bloomDownTex[m].CreatePlaced(*uavHeap, fgPool->offBloomDown[m], nm,
 				m_bloomW[m], m_bloomH[m], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true);
 			if (aliasedOk && m < BLOOM_MIPS - 1)
 			{
 				xr_sprintf(nm, "NativeBloomUp%u", m);
-				aliasedOk = m_bloomUpTex[m].CreatePlaced(m_scratchTransientHeap, offBloomUp[m], nm,
+				aliasedOk = m_bloomUpTex[m].CreatePlaced(*uavHeap, fgPool->offBloomUp[m], nm,
 					m_bloomW[m], m_bloomH[m], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true);
 			}
 		}
 		if (aliasedOk)
 		{
-			m_scratchTransientHeap.ReportLogicalBytes(logicalBytes);
+			fgPool->SetNativeGfxLogicalBytes(fgPool->szContactRaw + fgPool->szSsrRaw + fgPool->szSsrMeta + fgPool->szBloomTotal);
 		}
 		else
 		{
-			// Fallback to independent allocations if placed resource creation failed
 			m_contactRawTex.Destroy();
 			m_ssrRawTex.Destroy();
 			m_ssrMetaTex.Destroy();
 			for (u32 m = 0; m < BLOOM_MIPS; ++m) m_bloomDownTex[m].Destroy();
 			for (u32 m = 0; m < BLOOM_MIPS - 1; ++m) m_bloomUpTex[m].Destroy();
-			m_scratchTransientHeap.Destroy(dev.GetCurrentFrameFenceTarget());
+			fgPool->SetNativeGfxLogicalBytes(0);
+		}
+	}
+	else
+	{
+		auto alignUp = [](uint64_t v, uint64_t a) -> uint64_t { return (v + a - 1ull) & ~(a - 1ull); };
+		uint64_t aContact = 0, aSsrRaw = 0, aSsrMeta = 0;
+		const uint64_t szContact = CDx12NativeTexture2D::QueryAllocationInfo(width, height, DXGI_FORMAT_R8_UNORM, 1, true, aContact);
+		const uint64_t szSsrRaw  = CDx12NativeTexture2D::QueryAllocationInfo(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true, aSsrRaw);
+		const uint64_t szSsrMeta = CDx12NativeTexture2D::QueryAllocationInfo(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true, aSsrMeta);
+		const uint64_t offSsrMeta = alignUp(szSsrRaw, aSsrMeta);
+		const uint64_t endGroupC  = offSsrMeta + szSsrMeta;
+
+		uint64_t offBloomDown[BLOOM_MIPS]{};
+		uint64_t offBloomUp[BLOOM_MIPS - 1]{};
+		uint64_t curBloom = 0;
+		{
+			u32 bw = _max(1u, width / 2u);
+			u32 bh = _max(1u, height / 2u);
+			for (u32 m = 0; m < BLOOM_MIPS; ++m)
+			{
+				m_bloomW[m] = bw;
+				m_bloomH[m] = bh;
+				uint64_t al = 0;
+				const uint64_t sz = CDx12NativeTexture2D::QueryAllocationInfo(bw, bh, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true, al);
+				curBloom = alignUp(curBloom, al);
+				offBloomDown[m] = curBloom;
+				curBloom += sz;
+				if (m < BLOOM_MIPS - 1)
+				{
+					curBloom = alignUp(curBloom, al);
+					offBloomUp[m] = curBloom;
+					curBloom += sz;
+				}
+				bw = _max(1u, bw / 2u);
+				bh = _max(1u, bh / 2u);
+			}
+		}
+		const uint64_t endGroupD = curBloom;
+		const uint64_t heapBytes = std::max<uint64_t>({ szContact, endGroupC, endGroupD });
+		const uint64_t logicalBytes = szContact + endGroupC + endGroupD;
+
+		aliasedOk = (ps_r5_transient_aliasing != 0) && (heapBytes > 0) &&
+			m_scratchTransientHeap.Create("NativeScratchTransientHeap_SVP", heapBytes);
+		if (aliasedOk)
+		{
+			aliasedOk =
+				m_contactRawTex.CreatePlaced(m_scratchTransientHeap, 0, "NativeContactRaw", width, height, DXGI_FORMAT_R8_UNORM, 1, true) &&
+				m_ssrRawTex.CreatePlaced(m_scratchTransientHeap, 0, "NativeSsrRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_ssrMetaTex.CreatePlaced(m_scratchTransientHeap, offSsrMeta, "NativeSsrMeta", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true);
+			for (u32 m = 0; m < BLOOM_MIPS && aliasedOk; ++m)
+			{
+				char nm[64];
+				xr_sprintf(nm, "NativeBloomDown%u", m);
+				aliasedOk = m_bloomDownTex[m].CreatePlaced(m_scratchTransientHeap, offBloomDown[m], nm,
+					m_bloomW[m], m_bloomH[m], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true);
+				if (aliasedOk && m < BLOOM_MIPS - 1)
+				{
+					xr_sprintf(nm, "NativeBloomUp%u", m);
+					aliasedOk = m_bloomUpTex[m].CreatePlaced(m_scratchTransientHeap, offBloomUp[m], nm,
+						m_bloomW[m], m_bloomH[m], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true);
+				}
+			}
+			if (aliasedOk)
+			{
+				m_scratchTransientHeap.ReportLogicalBytes(logicalBytes);
+			}
+			else
+			{
+				m_contactRawTex.Destroy();
+				m_ssrRawTex.Destroy();
+				m_ssrMetaTex.Destroy();
+				for (u32 m = 0; m < BLOOM_MIPS; ++m) m_bloomDownTex[m].Destroy();
+				for (u32 m = 0; m < BLOOM_MIPS - 1; ++m) m_bloomUpTex[m].Destroy();
+				m_scratchTransientHeap.Destroy(dev.GetCurrentFrameFenceTarget());
+			}
 		}
 	}
 
@@ -606,11 +671,13 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 	m_halfHeight = halfH;
 	m_hizMipCount = mips;
 	InvalidateHistory();
-	Msg("* [DX12 NATIVE_GFX] Allocated Hi-Z (%ux%u, %u mips), XeGTAO (%ux%u raw), Contact Shadows, GGX SSR, TAA+RCAS, and 6-Mip Karis Bloom (Transient Heap: %.1f MB phys / %.1f MB logical, saved %.1f MB).",
+	uint64_t trPhys = 0, trLogi = 0, trSaved = 0;
+	CDx12TransientHeap::GetGlobalStats(trPhys, trLogi, trSaved);
+	Msg("* [DX12 NATIVE_GFX] Allocated Hi-Z (%ux%u, %u mips), XeGTAO (%ux%u raw), Contact Shadows, GGX SSR, TAA+RCAS, and 6-Mip Karis Bloom (Global Transient Heaps: %.1f MB phys / %.1f MB logical, saved %.1f MB).",
 		width, height, mips, halfW, halfH,
-		double(m_scratchTransientHeap.GetHeapSizeBytes()) / (1024.0 * 1024.0),
-		double(m_scratchTransientHeap.GetLogicalBytes()) / (1024.0 * 1024.0),
-		double(m_scratchTransientHeap.GetSavedBytes()) / (1024.0 * 1024.0));
+		double(trPhys) / (1024.0 * 1024.0),
+		double(trLogi) / (1024.0 * 1024.0),
+		double(trSaved) / (1024.0 * 1024.0));
 	return true;
 }
 
@@ -1492,6 +1559,64 @@ bool CNativeGraphics::DispatchAndExportHistogramExposure(CDx12RenderTarget* bloo
 	return true;
 }
 
+bool CNativeGraphics::EnsureUpscaleScratch(u32 renderW, u32 renderH)
+{
+	if (m_upscaleInW == renderW && m_upscaleInH == renderH &&
+		m_upscaleMvTex.IsValid() && m_upscaleReactTex.IsValid() &&
+		m_upscaleCompTex.IsValid() && m_upscaleDeltaTex.IsValid())
+	{
+		return true;
+	}
+
+	ReleaseUpscaleScratch();
+
+	// Invariant #3 & #4: m_upscaleMvTex (read by DLSS-G/FSR-FG after combine_2/phase_pp) and
+	// m_upscaleDeltaTex (live across Bloom/Blur) MUST remain dedicated committed allocations.
+	if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
+		!m_upscaleDeltaTex.Create("NativeUpscaleDelta", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))
+	{
+		ReleaseUpscaleScratch();
+		return false;
+	}
+
+	// Group 4+5 (T9a): m_upscaleReactTex + m_upscaleCompTex placed on unified FrameGraph transient pool when active.
+	const bool isMainGfx = (RImplementation.TargetMain && RImplementation.TargetMain->m_native_gfx == this);
+	CR5TransientPool* fgPool = isMainGfx ? RImplementation.TargetMain->GetTransientPool() : nullptr;
+	bool reactPlaced = false;
+	if (ps_r5_transient_aliasing != 0 && fgPool && fgPool->IsValidForUav(renderW, renderH))
+	{
+		if (CDx12TransientHeap* uavHeap = fgPool->GetUavHeap())
+		{
+			reactPlaced =
+				m_upscaleReactTex.CreatePlaced(*uavHeap, fgPool->offUpscaleReact, "NativeUpscaleReact", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) &&
+				m_upscaleCompTex.CreatePlaced(*uavHeap, fgPool->offUpscaleComp, "NativeUpscaleComp", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true);
+			if (reactPlaced)
+			{
+				fgPool->SetUpscalerLogicalBytes(fgPool->szUpscaleReact + fgPool->szUpscaleComp);
+			}
+			else
+			{
+				m_upscaleReactTex.Destroy();
+				m_upscaleCompTex.Destroy();
+				fgPool->SetUpscalerLogicalBytes(0);
+			}
+		}
+	}
+	if (!reactPlaced)
+	{
+		if (!m_upscaleReactTex.Create("NativeUpscaleReact", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
+			!m_upscaleCompTex.Create("NativeUpscaleComp", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))
+		{
+			ReleaseUpscaleScratch();
+			return false;
+		}
+	}
+
+	m_upscaleInW = renderW;
+	m_upscaleInH = renderH;
+	return true;
+}
+
 void CNativeGraphics::AccumulateUpscalerReactiveDelta(CDx12RenderTarget* preRt, CDx12RenderTarget* postRt,
 	u32 renderW, u32 renderH, float threshold, float scale, float maxCap, bool accumulate)
 {
@@ -1501,32 +1626,8 @@ void CNativeGraphics::AccumulateUpscalerReactiveDelta(CDx12RenderTarget* preRt, 
 	if (!EnsureShaders() || !m_shared || !m_shared->csReactiveDelta)
 		return;
 
-	if (m_upscaleInW != renderW || m_upscaleInH != renderH ||
-		!m_upscaleMvTex.IsValid() || !m_upscaleReactTex.IsValid() ||
-		!m_upscaleCompTex.IsValid() || !m_upscaleDeltaTex.IsValid())
-	{
-		m_upscaleMvTex.Destroy();
-		m_upscaleReactTex.Destroy();
-		m_upscaleCompTex.Destroy();
-		m_upscaleDeltaTex.Destroy();
-		m_upscaleInW = 0;
-		m_upscaleInH = 0;
-		m_upscaleDeltaValidThisFrame = false;
-
-		if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
-			!m_upscaleReactTex.Create("NativeUpscaleReact", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
-			!m_upscaleCompTex.Create("NativeUpscaleComp", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
-			!m_upscaleDeltaTex.Create("NativeUpscaleDelta", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))
-		{
-			m_upscaleMvTex.Destroy();
-			m_upscaleReactTex.Destroy();
-			m_upscaleCompTex.Destroy();
-			m_upscaleDeltaTex.Destroy();
-			return;
-		}
-		m_upscaleInW = renderW;
-		m_upscaleInH = renderH;
-	}
+	if (!EnsureUpscaleScratch(renderW, renderH))
+		return;
 
 	m_cbData.vScreenParams.set(float(renderW), float(renderH), 1.0f / float(renderW), 1.0f / float(renderH));
 	m_cbData.vMisc.set(threshold, scale, maxCap, (accumulate && m_upscaleDeltaValidThisFrame) ? 1.0f : 0.0f);
@@ -1552,31 +1653,14 @@ bool CNativeGraphics::PrepareUpscalerMotionVectors(CDx12RenderTarget* posRt, CDx
 	if (!EnsureShaders() || !m_shared || !m_shared->csMvPrepare)
 		return false;
 
-	if (m_upscaleInW != renderW || m_upscaleInH != renderH ||
-		!m_upscaleMvTex.IsValid() || !m_upscaleReactTex.IsValid() ||
-		!m_upscaleCompTex.IsValid() || !m_upscaleDeltaTex.IsValid())
-	{
-		m_upscaleMvTex.Destroy();
-		m_upscaleReactTex.Destroy();
-		m_upscaleCompTex.Destroy();
-		m_upscaleDeltaTex.Destroy();
-		m_upscaleInW = 0;
-		m_upscaleInH = 0;
-		m_upscaleDeltaValidThisFrame = false;
+	if (!EnsureUpscaleScratch(renderW, renderH))
+		return false;
 
-		if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
-			!m_upscaleReactTex.Create("NativeUpscaleReact", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
-			!m_upscaleCompTex.Create("NativeUpscaleComp", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
-			!m_upscaleDeltaTex.Create("NativeUpscaleDelta", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))
-		{
-			m_upscaleMvTex.Destroy();
-			m_upscaleReactTex.Destroy();
-			m_upscaleCompTex.Destroy();
-			m_upscaleDeltaTex.Destroy();
-			return false;
-		}
-		m_upscaleInW = renderW;
-		m_upscaleInH = renderH;
+	if (m_upscaleReactTex.IsPlaced() || m_upscaleCompTex.IsPlaced())
+	{
+		ID3D12GraphicsCommandList* cmd = CDx12Device::Instance().GetCommandList();
+		m_upscaleReactTex.BeginAliasedUse(cmd);
+		m_upscaleCompTex.BeginAliasedUse(cmd);
 	}
 
 	const auto& RV = Device.m_rt_view;

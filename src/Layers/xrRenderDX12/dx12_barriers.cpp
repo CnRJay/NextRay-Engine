@@ -390,7 +390,13 @@ namespace xrDX12
 					}
 					continue;
 				}
-				aliasingGlobalEmittedForRun = false;
+				if (aliasingGlobalEmittedForRun)
+				{
+					// Flush UNDEFINED->COMMON (DISCARD) texture barriers before any subsequent transition on the same resource
+					// so one ID3D12GraphicsCommandList7::Barrier() call never contains duplicate subresource barriers.
+					flushEnhancedChunk();
+					aliasingGlobalEmittedForRun = false;
+				}
 				if (p.kind == EKind::Uav)
 				{
 					hasUavGlobal = true;

@@ -44,6 +44,7 @@ int ps_r5_gpu_driven_gbuf = 1;
 int ps_r5_dlss_rr = 0;
 int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
+int ps_r5_transient_aliasing = 1;
 
 namespace
 {
@@ -95,11 +96,11 @@ namespace
 				int(caps.supportsRaytracing11), int(dsAvail),
 				int(caps.supportsHeapTier2), int(caps.supportsNative16BitOps),
 				int(caps.supportsWaveOps), caps.waveLaneCountMin, caps.waveLaneCountMax);
-			Msg("* [DX12 R5] VRAM: %.1f / %.1f MB | D3D12MA: %.1f MB live, %.1f MB reserved | Outside: %.1f MB | TransientHeap: %.1f MB phys (saved %.1f MB) | Textures: %u",
+			Msg("* [DX12 R5] VRAM: %.1f / %.1f MB | D3D12MA: %.1f MB live, %.1f MB reserved | Outside: %.1f MB | TransientHeap: %.1f MB phys / %.1f MB logical (saved %.1f MB) | Textures: %u",
 				double(used) / (1024.0 * 1024.0), double(budget) / (1024.0 * 1024.0),
 				double(maLive) / (1024.0 * 1024.0), double(maReserved) / (1024.0 * 1024.0),
 				double(used > maReserved ? used - maReserved : 0) / (1024.0 * 1024.0),
-				double(trPhys) / (1024.0 * 1024.0), double(trSaved) / (1024.0 * 1024.0),
+				double(trPhys) / (1024.0 * 1024.0), double(trLogi) / (1024.0 * 1024.0), double(trSaved) / (1024.0 * 1024.0),
 				xrDX12::CDx12TextureManager::Instance().GetLoadedCount());
 			Msg("* [DX12 R5] Descriptors: %u/%u | PSOs: %uG/%uC/%uM | Barriers/frame: %u queued (%u coalesced, %u flushes, Enhanced=%s)",
 				dev.GetSrvUavHeap().GetAllocatedCount(), dev.GetSrvUavHeap().GetPersistentCapacity(),
@@ -194,4 +195,5 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_dlss_rr", &ps_r5_dlss_rr, 0, 2);
 	CMD4(CCC_Integer, "r5_dlss_fg", &ps_r5_dlss_fg, 0, 4);
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);
+	CMD4(CCC_Integer, "r5_transient_aliasing", &ps_r5_transient_aliasing, 0, 1);
 }

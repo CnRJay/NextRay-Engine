@@ -546,6 +546,35 @@ CRT* CResourceManager::_CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 Sam
 	return RT;
 }
 
+CRT* CResourceManager::_CreatePlacedRT(LPCSTR Name, xrDX12::CDx12TransientHeap& heap, u64 heapOffset, u32 w, u32 h, D3DFORMAT f, bool useUAV, bool mips)
+{
+	R_ASSERT(Name && Name[0] && w && h);
+	xrCriticalSectionGuard guard(creationGuard);
+
+	string_path name;
+	xr_strcpy(name, Name);
+
+	auto I = m_rtargets.find(name);
+	if (I != m_rtargets.end())
+	{
+		if (Device.b_is_Ready)
+		{
+			if (!I->second->pSurface)
+				I->second->create_placed(name, heap, heapOffset, w, h, f, useUAV, mips);
+			else
+				Msg("! [DX12] _CreatePlacedRT('%s'): existing surface still live; keeping previous RT", name);
+		}
+		return I->second;
+	}
+
+	CRT* RT = xr_new<CRT>();
+	RT->dwFlags |= xr_resource_flagged::RF_REGISTERED;
+	m_rtargets.insert(mk_pair(RT->set_name(name), RT));
+	if (Device.b_is_Ready)
+		RT->create_placed(name, heap, heapOffset, w, h, f, useUAV, mips);
+	return RT;
+}
+
 void CResourceManager::_DeleteRT(const CRT* RT)
 {
 	if (0 == (RT->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;

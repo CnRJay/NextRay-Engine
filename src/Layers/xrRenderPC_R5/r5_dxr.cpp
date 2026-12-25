@@ -3,6 +3,7 @@
 #if defined(USE_DX12)
 
 #include "r5_dxr.h"
+#include "r5.h"
 #include "r5_console.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
@@ -1132,7 +1133,7 @@ bool CDxrManagerDX12::EnsureSizeResources(u32 width, u32 height, bool allowAlloc
 	if (width == 0 || height == 0)
 		return false;
 	if (m_width == width && m_height == height && m_shadowOutTex.IsValid() && m_aoHistTex[0].IsValid() &&
-		m_reflHistTex[0].IsValid() && m_giHistTex[0].IsValid())
+		m_reflHistTex[0].IsValid() && m_giHistTex[0].IsValid() && m_dynLightRawTex.IsValid())
 	{
 		return true;
 	}
@@ -1144,24 +1145,65 @@ bool CDxrManagerDX12::EnsureSizeResources(u32 width, u32 height, bool allowAlloc
 	const u32 halfW = std::max(width / 2u, 1u);
 	const u32 halfH = std::max(height / 2u, 1u);
 
-	if (!m_shadowRawTex.Create("DxrShadowRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
-		!m_shadowHistTex[0].Create("DxrShadowHist0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+	// Dedicated history / output / concurrent textures (Invariants #1 & #2: m_aoRawTex runs on MT Worker 0
+	// concurrently with Direct T2a/T2b; m_reflHitDistTex is read by EvaluateDLSSRR after Bloom/Blur).
+	if (!m_shadowHistTex[0].Create("DxrShadowHist0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_shadowHistTex[1].Create("DxrShadowHist1", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_shadowOutTex.Create("DxrShadowOut", width, height, DXGI_FORMAT_R8_UNORM, 1, true) ||
 		!m_aoRawTex.Create("DxrAoRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_aoHistTex[0].Create("DxrAoHist0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_aoHistTex[1].Create("DxrAoHist1", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
-		!m_reflRawTex.Create("DxrReflRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
-		!m_reflMetaTex.Create("DxrReflMeta", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true) ||
 		!m_reflHitDistTex.Create("DxrReflHitDist", width, height, DXGI_FORMAT_R16_FLOAT, 1, true) ||
 		!m_reflHistTex[0].Create("DxrReflHist0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_reflHistTex[1].Create("DxrReflHist1", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
-		!m_giRawTex.Create("DxrGiRaw", halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_giHistTex[0].Create("DxrGiHist0", halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_giHistTex[1].Create("DxrGiHist1", halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
 	{
 		ReleaseSizeResources();
 		return false;
+	}
+
+	// Transient raw scratch textures placed in TargetMain's unified FrameGraph transient pool (Groups 1b, 1c, 1d, 2b)
+	CR5TransientPool* fgPool = RImplementation.TargetMain ? RImplementation.TargetMain->GetTransientPool() : nullptr;
+	bool dxrPlaced = false;
+	if (ps_r5_transient_aliasing != 0 && fgPool && fgPool->IsValidForUav(width, height))
+	{
+		if (xrDX12::CDx12TransientHeap* uavHeap = fgPool->GetUavHeap())
+		{
+			dxrPlaced =
+				m_shadowRawTex.CreatePlaced(*uavHeap, fgPool->offDxrShadowRaw, "DxrShadowRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_dynLightRawTex.CreatePlaced(*uavHeap, fgPool->offDxrDynLightRaw, "DxrDynLightRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_giRawTex.CreatePlaced(*uavHeap, fgPool->offDxrGiRaw, "DxrGiRaw", halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_reflRawTex.CreatePlaced(*uavHeap, fgPool->offDxrReflRaw, "DxrReflRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_reflMetaTex.CreatePlaced(*uavHeap, fgPool->offDxrReflMeta, "DxrReflMeta", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true);
+			if (dxrPlaced)
+			{
+				fgPool->SetDxrLogicalBytes(
+					fgPool->szDxrShadowRaw + fgPool->szDxrDynLightRaw + fgPool->szDxrGiRaw +
+					fgPool->szDxrReflRaw + fgPool->szDxrReflMeta);
+			}
+			else
+			{
+				m_shadowRawTex.Destroy();
+				m_dynLightRawTex.Destroy();
+				m_giRawTex.Destroy();
+				m_reflRawTex.Destroy();
+				m_reflMetaTex.Destroy();
+				fgPool->SetDxrLogicalBytes(0);
+			}
+		}
+	}
+	if (!dxrPlaced)
+	{
+		if (!m_shadowRawTex.Create("DxrShadowRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_dynLightRawTex.Create("DxrDynLightRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_giRawTex.Create("DxrGiRaw", halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_reflRawTex.Create("DxrReflRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_reflMetaTex.Create("DxrReflMeta", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true))
+		{
+			ReleaseSizeResources();
+			return false;
+		}
 	}
 
 	auto& dev = xrDX12::CDx12Device::Instance();
@@ -1199,12 +1241,39 @@ bool CDxrManagerDX12::EnsureGuideResources(u32 width, u32 height)
 
 	ReleaseGuideResources();
 
-	if (!m_rrDiffAlbedoTex.Create("DlssRRDiffAlbedo", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
-		!m_rrSpecAlbedoTex.Create("DlssRRSpecAlbedo", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
-		!m_rrNormRoughTex.Create("DlssRRNormRough", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
+	// Group 4+5 (T9b): DLSS-RR guide textures placed at disjoint sub-offsets after Upscaler Reactive/Comp
+	CR5TransientPool* fgPool = RImplementation.TargetMain ? RImplementation.TargetMain->GetTransientPool() : nullptr;
+	bool guidesPlaced = false;
+	if (ps_r5_transient_aliasing != 0 && fgPool && fgPool->IsValidForDlssRR(width, height))
 	{
-		ReleaseGuideResources();
-		return false;
+		if (xrDX12::CDx12TransientHeap* uavHeap = fgPool->GetUavHeap())
+		{
+			guidesPlaced =
+				m_rrDiffAlbedoTex.CreatePlaced(*uavHeap, fgPool->offRrDiffAlbedo, "DlssRRDiffAlbedo", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_rrSpecAlbedoTex.CreatePlaced(*uavHeap, fgPool->offRrSpecAlbedo, "DlssRRSpecAlbedo", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) &&
+				m_rrNormRoughTex.CreatePlaced(*uavHeap, fgPool->offRrNormRough, "DlssRRNormRough", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true);
+			if (guidesPlaced)
+			{
+				fgPool->SetDlssRRLogicalBytes(fgPool->szRrDiffAlbedo + fgPool->szRrSpecAlbedo + fgPool->szRrNormRough);
+			}
+			else
+			{
+				m_rrDiffAlbedoTex.Destroy();
+				m_rrSpecAlbedoTex.Destroy();
+				m_rrNormRoughTex.Destroy();
+				fgPool->SetDlssRRLogicalBytes(0);
+			}
+		}
+	}
+	if (!guidesPlaced)
+	{
+		if (!m_rrDiffAlbedoTex.Create("DlssRRDiffAlbedo", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_rrSpecAlbedoTex.Create("DlssRRSpecAlbedo", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_rrNormRoughTex.Create("DlssRRNormRough", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
+		{
+			ReleaseGuideResources();
+			return false;
+		}
 	}
 
 	m_guideW = width;
@@ -1230,8 +1299,14 @@ void CDxrManagerDX12::ReleaseSizeResources()
 	m_giHistTex[0].Destroy();
 	m_giHistTex[1].Destroy();
 	m_dynLightRawTex.Destroy();
+	m_dynLightSvpRawTex.Destroy();
 	m_dynLightHistTex[0].Destroy();
 	m_dynLightHistTex[1].Destroy();
+	if (RImplementation.TargetMain)
+	{
+		if (auto* pool = RImplementation.TargetMain->GetTransientPool())
+			pool->SetDxrLogicalBytes(0);
+	}
 	m_width = 0;
 	m_height = 0;
 	m_halfW = 0;
@@ -1244,6 +1319,11 @@ void CDxrManagerDX12::ReleaseGuideResources()
 	m_rrDiffAlbedoTex.Destroy();
 	m_rrSpecAlbedoTex.Destroy();
 	m_rrNormRoughTex.Destroy();
+	if (RImplementation.TargetMain)
+	{
+		if (auto* pool = RImplementation.TargetMain->GetTransientPool())
+			pool->SetDlssRRLogicalBytes(0);
+	}
 	m_guideW = 0;
 	m_guideH = 0;
 }
@@ -1805,11 +1885,27 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	{
 		return false;
 	}
-	// Main and scope views share raw tex (grows as needed); temporal history is Main-view sized
-	if ((m_dynLightRawTex.GetWidth() < width || m_dynLightRawTex.GetHeight() < height) &&
-		!m_dynLightRawTex.Create("DxrDynLightRaw", std::max(width, m_dynLightRawTex.GetWidth()),
-			std::max(height, m_dynLightRawTex.GetHeight()), DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
+	// Main view uses placed m_dynLightRawTex (Group 1c); SVP shares it when <= Main dims, else uses dedicated fallback.
+	if (!vc.isSVP && !EnsureSizeResources(width, height))
 		return false;
+	xrDX12::CDx12NativeTexture2D* dynRawPtr = &m_dynLightRawTex;
+	if (!m_dynLightRawTex.IsValid() || m_dynLightRawTex.GetWidth() < width || m_dynLightRawTex.GetHeight() < height)
+	{
+		if (vc.isSVP)
+		{
+			if ((m_dynLightSvpRawTex.GetWidth() < width || m_dynLightSvpRawTex.GetHeight() < height) &&
+				!m_dynLightSvpRawTex.Create("DxrDynLightSvpRaw", std::max(width, m_dynLightSvpRawTex.GetWidth()),
+					std::max(height, m_dynLightSvpRawTex.GetHeight()), DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
+				return false;
+			dynRawPtr = &m_dynLightSvpRawTex;
+		}
+		else
+		{
+			if (!m_dynLightRawTex.Create("DxrDynLightRaw", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
+				return false;
+		}
+	}
+	xrDX12::CDx12NativeTexture2D& dynRawTex = *dynRawPtr;
 
 	bool hasTemporalHist = false;
 	if (!vc.isSVP)
@@ -1853,7 +1949,9 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	lightRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
 	mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
 	stbnTex->TransitionTo(cmd, kSrvAll);
-	m_dynLightRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	if (dynRawTex.IsPlaced())
+		dynRawTex.BeginAliasedUse(cmd);
+	dynRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	if (hasTemporalHist)
 	{
 		m_dynLightHistTex[prevIdx].TransitionTo(cmd, kSrvAll);
@@ -1893,8 +1991,8 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	rc[3]  = mvRt->GetSrvIndex().index;
 	rc[4]  = stbnTex->GetSrv().index;
 	rc[5]  = m_rtDynLightsBuf.GetSrv().index;
-	rc[6]  = m_dynLightRawTex.GetSrv().index;
-	rc[7]  = m_dynLightRawTex.GetMipUav(0).index;
+	rc[6]  = dynRawTex.GetSrv().index;
+	rc[7]  = dynRawTex.GetMipUav(0).index;
 	rc[8]  = accumRt->GetUavIndex().index;
 	rc[9]  = width;
 	rc[10] = height;
@@ -1916,7 +2014,7 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	cmd->Dispatch(gx, gy, 1u);
 
 	// Pass 2: Temporal SVGF accumulation -> clean unblurred history (or direct raw->apply for SVP)
-	m_dynLightRawTex.TransitionTo(cmd, kSrvAll);
+	dynRawTex.TransitionTo(cmd, kSrvAll);
 	dev.FlushBarriers(cmd);
 	dev.WriteGpuTimestamp(timer + 1);
 
@@ -1936,7 +2034,7 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	}
 	else
 	{
-		rc[6] = m_dynLightRawTex.GetSrv().index;
+		rc[6] = dynRawTex.GetSrv().index;
 	}
 
 	// Pass 3: Dense 13-tap edge-stopping A-Trous spatial filter on temporally-stabilized visibility -> additive rt_Accumulator
@@ -2003,6 +2101,8 @@ bool CDxrManagerDX12::DispatchRayTracedShadows(
 		if (contactBind.srv.IsValid())
 			TransitionSrvBind(dev, cmd, contactBind);
 	}
+	if (m_shadowRawTex.IsPlaced())
+		m_shadowRawTex.BeginAliasedUse(cmd);
 	m_shadowRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_shadowHistTex[prevIdx].TransitionTo(cmd, kSrvAll);
 	dev.FlushBarriers(cmd);
@@ -2356,6 +2456,11 @@ bool CDxrManagerDX12::DispatchRayTracedReflections(
 		TransitionSrvBind(dev, cmd, wgiClip0Bind);
 		TransitionSrvBind(dev, cmd, wgiClip1Bind);
 	}
+	if (m_reflRawTex.IsPlaced() || m_reflMetaTex.IsPlaced())
+	{
+		m_reflRawTex.BeginAliasedUse(cmd);
+		m_reflMetaTex.BeginAliasedUse(cmd);
+	}
 	m_reflRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_reflMetaTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_reflHitDistTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2476,6 +2581,8 @@ bool CDxrManagerDX12::DispatchRayTracedGI(
 	if (aoBind.srv.IsValid()) TransitionSrvBind(dev, cmd, aoBind);
 	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
 	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
+	if (m_giRawTex.IsPlaced())
+		m_giRawTex.BeginAliasedUse(cmd);
 	m_giRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_giHistTex[prevIdx].TransitionTo(cmd, kSrvAll);
 	dev.FlushBarriers(cmd);
@@ -2624,6 +2731,12 @@ bool CDxrManagerDX12::DispatchDlssRRGuides(
 	posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
 	colRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
 	mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+	if (m_rrDiffAlbedoTex.IsPlaced() || m_rrSpecAlbedoTex.IsPlaced() || m_rrNormRoughTex.IsPlaced())
+	{
+		m_rrDiffAlbedoTex.BeginAliasedUse(cmd);
+		m_rrSpecAlbedoTex.BeginAliasedUse(cmd);
+		m_rrNormRoughTex.BeginAliasedUse(cmd);
+	}
 	m_rrDiffAlbedoTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_rrSpecAlbedoTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_rrNormRoughTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

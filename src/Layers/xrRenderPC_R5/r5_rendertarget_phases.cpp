@@ -1775,6 +1775,7 @@ void CRenderTarget::phase_combine()
 {
 	PIX_EVENT(phase_combine);
 	ensure_neutral_rts_cleared();
+	m_sceneFinalAliasedThisFrame = false;
 
 	const bool _menu_pp = g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
 	const Fmatrix& mInvView = GetActiveInvView();
@@ -2646,13 +2647,22 @@ void CRenderTarget::phase_combine()
 
 			if (auto* sceneFinalRt = rtPtr(rt_scene_final); sceneFinalRt && rt_scene_aa && rt_scene_aa->pSurface)
 			{
+				BeginSceneFinalAliasedUse();
 				m_native_gfx->CopyTextureToRtv(sceneFinalRt,
 					xrDX12::NativePass::SSrvBind::FromRT(rt_scene_aa->pSurface->renderTarget),
 					DisplayWidth, DisplayHeight);
 			}
 
 			if (rt_upscaled_pos_copy && rt_upscaled_pos_copy->pSurface && rt_upscaled_pos && rt_upscaled_pos->pSurface)
+			{
+				if (auto* pcRt = rt_upscaled_pos_copy->pSurface->renderTarget; pcRt && pcRt->IsPlaced())
+				{
+					auto& dxDev = xrDX12::CDx12Device::Instance();
+					if (dxDev.IsFrameActive())
+						pcRt->BeginAliasedUse(dxDev.GetCommandList());
+				}
 				copy_rt(rt_upscaled_pos_copy, rt_upscaled_pos);
+			}
 
 			const ref_texture& safePosTex = (rt_upscaled_pos_copy && rt_upscaled_pos_copy->pTexture)
 				? rt_upscaled_pos_copy->pTexture : rt_upscaled_pos->pTexture;
@@ -2836,7 +2846,10 @@ void CRenderTarget::phase_combine()
 	if (isScaledMain)
 	{
 		if (run_engine_pp)
+		{
+			BeginSceneFinalAliasedUse();
 			u_setrt(rt_scene_final, nullptr, nullptr, HW.secret_pBaseZB);
+		}
 		else
 			u_setrt(Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, HW.secret_pBaseRT, nullptr, nullptr, HW.secret_pBaseZB);
 	}

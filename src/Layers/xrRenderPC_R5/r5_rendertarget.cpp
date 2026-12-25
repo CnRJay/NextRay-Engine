@@ -6,6 +6,9 @@
 #include "r5_native_world_gi.h"
 #include "r5_volumetric_froxels.h"
 #include "r5_native_wind.h"
+#include "r5_console.h"
+#include "r5_dxr.h"
+#include "r5_streamline.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -155,12 +158,19 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		createMappedRT(rt_tempzb, "$user$temp_zb", dwWidth, dwHeight, D3DFMT_D24S8);
 		createMappedRT(rt_secondVP, r2_RT_secondVP, dwWidth, dwHeight, ldrFmt);
 
+		// Initialize unified Direct-queue FrameGraph transient heap(s) before creating placed Group 6 RTs
+		const bool wantAliasing = (ps_r5_transient_aliasing != 0);
+		const bool wantDlssRR = (ps_r4_native_graphics != 0 && ps_r4_upscaler == 2 && ps_r5_dlss_rr != 0 &&
+			CStreamlineManager::Instance().IsDlssRRSupported() &&
+			(ps_r5_dlss_rr == 2 || ps_r5_dxr != 0));
+		const DXGI_FORMAT ldrDxgiFmt = RImplementation.o.dx11_hdr10
+			? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+		m_transientPool.Init(dwWidth, dwHeight, dispW, dispH, ldrDxgiFmt, IsScaled(), wantDlssRR, wantAliasing);
+
 		// Display-resolution upscaler & 3DSS targets
 		rt_scene_aa.create(r2_RT_scene_aa, dispW, dispH, ldrFmt, 1, true);
-		rt_scene_final.create(r2_RT_scene_final, dispW, dispH, ldrFmt);
+		CreatePostUpscaleRTs();
 		rt_upscaled_pos.create(r2_RT_upscaled_pos, dispW, dispH, D3DFMT_A16B16G16R16F);
-		if (dispW != dwWidth || dispH != dwHeight)
-			rt_upscaled_pos_copy.create(r2_RT_upscaled_pos_copy, dispW, dispH, D3DFMT_A16B16G16R16F);
 		rt_upscaled_heat.create(r2_RT_upscaled_heat, dispW, dispH, D3DFMT_A8R8G8B8);
 		rt_3dssmask.create(r2_RT_3dssmask, dwWidth, dwHeight, D3DFMT_A8R8G8B8);
 	}
@@ -541,7 +551,19 @@ CRenderTarget::~CRenderTarget()
 	xr_delete(m_froxels);
 	xr_delete(m_native_world_gi);
 	xr_delete(m_native_lighting);
+	// Release all placed resources pointing into TargetMain's transient heap BEFORE destroying the heap
+	if (isMain)
+	{
+		CDxrManagerDX12::Instance().ReleaseSizeResources();
+		CDxrManagerDX12::Instance().ReleaseGuideResources();
+	}
 	xr_delete(m_native_gfx);
+	rt_scene_final.destroy();
+	rt_upscaled_pos_copy.destroy();
+	{
+		auto& dev = xrDX12::CDx12Device::Instance();
+		m_transientPool.Destroy(dev.IsCreated() ? dev.GetCurrentFrameFenceTarget() : 0);
+	}
 
 	accum_point_geom_destroy();
 	accum_omnip_geom_destroy();
@@ -1041,10 +1063,98 @@ BOOL CRenderTarget::u_need_PP()
 
 bool CRenderTarget::u_need_CM() { return m_pp_render.cm_influence > 0.001f; }
 
+void CRenderTarget::CreatePostUpscaleRTs()
+{
+	if (!isMain)
+		return;
+	const u32 dispW = DisplayWidth > 0 ? DisplayWidth : Width;
+	const u32 dispH = DisplayHeight > 0 ? DisplayHeight : Height;
+	const D3DFORMAT ldrFmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	const DXGI_FORMAT ldrDxgiFmt = RImplementation.o.dx11_hdr10
+		? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+	const bool scaled = IsScaled();
+
+	xrDX12::CDx12TransientHeap* rtHeap = m_transientPool.IsValidForRt(dispW, dispH, ldrDxgiFmt, scaled)
+		? m_transientPool.GetRtHeap() : nullptr;
+
+	uint64_t placedBytes = 0;
+	if (rtHeap)
+	{
+		rt_scene_final.create_placed(r2_RT_scene_final, *rtHeap, m_transientPool.offSceneFinal, dispW, dispH, ldrFmt);
+		if (rt_scene_final && rt_scene_final->pSurface && rt_scene_final->pSurface->renderTarget &&
+			rt_scene_final->pSurface->renderTarget->IsPlaced())
+		{
+			placedBytes += m_transientPool.szSceneFinal;
+		}
+		if (scaled)
+		{
+			rt_upscaled_pos_copy.create_placed(r2_RT_upscaled_pos_copy, *rtHeap, m_transientPool.offUpscaledPosCopy, dispW, dispH, D3DFMT_A16B16G16R16F);
+			if (rt_upscaled_pos_copy && rt_upscaled_pos_copy->pSurface && rt_upscaled_pos_copy->pSurface->renderTarget &&
+				rt_upscaled_pos_copy->pSurface->renderTarget->IsPlaced())
+			{
+				placedBytes += m_transientPool.szUpscaledPosCopy;
+			}
+		}
+	}
+	else
+	{
+		rt_scene_final.create(r2_RT_scene_final, dispW, dispH, ldrFmt);
+		if (scaled)
+			rt_upscaled_pos_copy.create(r2_RT_upscaled_pos_copy, dispW, dispH, D3DFMT_A16B16G16R16F);
+	}
+	m_transientPool.SetPostRTsLogicalBytes(placedBytes);
+}
+
+void CRenderTarget::RebuildTransientPool(bool aliasingOn, bool includeDlssRR)
+{
+	if (!isMain)
+		return;
+	// Caller has already flushed render thread and GPU queues.
+	CDxrManagerDX12::Instance().ReleaseSizeResources();
+	CDxrManagerDX12::Instance().ReleaseGuideResources();
+	if (m_native_gfx)
+	{
+		m_native_gfx->ReleaseSizeResources();
+		m_native_gfx->ReleaseUpscaleScratch();
+	}
+	rt_scene_final.destroy();
+	rt_upscaled_pos_copy.destroy();
+	auto& dev = xrDX12::CDx12Device::Instance();
+	const uint64_t retireFence = dev.IsCreated() ? dev.GetCurrentFrameFenceTarget() : 0;
+	m_transientPool.Destroy(retireFence);
+
+	const u32 dispW = DisplayWidth > 0 ? DisplayWidth : Width;
+	const u32 dispH = DisplayHeight > 0 ? DisplayHeight : Height;
+	const DXGI_FORMAT ldrDxgiFmt = RImplementation.o.dx11_hdr10
+		? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+	m_transientPool.Init(Width, Height, dispW, dispH, ldrDxgiFmt, IsScaled(), includeDlssRR, aliasingOn);
+	CreatePostUpscaleRTs();
+	m_neutralRTsCleared = false;
+}
+
+void CRenderTarget::BeginSceneFinalAliasedUse()
+{
+	if (m_sceneFinalAliasedThisFrame)
+		return;
+	auto& dev = xrDX12::CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.IsFrameActive() ? dev.GetCommandList() : nullptr;
+	if (!cmd)
+		return;
+	if (rt_scene_final && rt_scene_final->pSurface && rt_scene_final->pSurface->renderTarget &&
+		rt_scene_final->pSurface->renderTarget->IsPlaced())
+	{
+		rt_scene_final->pSurface->renderTarget->BeginAliasedUse(cmd);
+	}
+	m_sceneFinalAliasedThisFrame = true;
+}
+
 ref_rt& CRenderTarget::post_dest_rt()
 {
 	if (m_post_display_res && rt_scene_final)
+	{
+		BeginSceneFinalAliasedUse();
 		return rt_scene_final;
+	}
 	return rt_Generic;
 }
 
@@ -1214,9 +1324,13 @@ void CRenderTarget::ensure_neutral_rts_cleared()
 	if (rt_tempzb && rt_tempzb->pZRT)
 		clear_dsv(rt_tempzb->pZRT, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0);
 	clear_rt_neutral(rt_scene_aa, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_scene_final, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (!rt_scene_final || !rt_scene_final->pSurface || !rt_scene_final->pSurface->renderTarget ||
+		!rt_scene_final->pSurface->renderTarget->IsPlaced())
+		clear_rt_neutral(rt_scene_final, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_upscaled_pos, 0.0f, 0.0f, 0.0f, 0.0f);
-	clear_rt_neutral(rt_upscaled_pos_copy, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (!rt_upscaled_pos_copy || !rt_upscaled_pos_copy->pSurface || !rt_upscaled_pos_copy->pSurface->renderTarget ||
+		!rt_upscaled_pos_copy->pSurface->renderTarget->IsPlaced())
+		clear_rt_neutral(rt_upscaled_pos_copy, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_upscaled_heat, 0.0f, 0.0f, 0.0f, 0.0f);
 	clear_rt_neutral(rt_3dssmask, 0.0f, 0.0f, 0.0f, 0.0f);
 

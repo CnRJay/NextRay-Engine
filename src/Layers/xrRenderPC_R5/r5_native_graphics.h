@@ -27,6 +27,8 @@ public:
 	~CNativeGraphics();
 
 	void Destroy();
+	void ReleaseSizeResources();
+	void ReleaseUpscaleScratch();
 	void InvalidateHistory(bool cameraCut = false)
 	{
 		m_prevViewProjValid = false;
@@ -214,7 +216,7 @@ private:
 	bool EnsureSTBN(SSharedState& st);
 	bool EnsureExposureResources();
 	bool EnsureSizeResources(u32 width, u32 height);
-	void ReleaseSizeResources();
+	bool EnsureUpscaleScratch(u32 renderW, u32 renderH);
 	xrDX12::NativePass::SCbvSlice UploadFrameCB() const;
 	void DrawFullscreenApply(xrDX12::CDx12RenderTarget* targetRt,
 		const xrDX12::NativePass::SSrvBind& srcBind,

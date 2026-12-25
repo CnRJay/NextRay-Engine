@@ -8,6 +8,7 @@
 #include "../xrRender/light_db.h"
 #include "../xrRender/r__dsgraph_types.h"
 #include "../xrRenderPC_R4/r2_types.h"
+#include "r5_transient_heap.h"
 #include <functional>
 #include <memory>
 
@@ -125,6 +126,10 @@ public:
 	xr_vector<SRtRemapEntry> RenderTargetRemaps;
 	ID3DBaseTexture* m_neutralBlackSurf = nullptr;
 	ID3DBaseTexture* m_neutralWhiteSurf = nullptr;
+
+	// FrameGraph Direct-queue transient heap pool (declared BEFORE placed Group 6 RTs so C++ member teardown is safe)
+	CR5TransientPool m_transientPool;
+	bool             m_sceneFinalAliasedThisFrame = false;
 
 	// Display-resolution upscaler & 3DSS targets (Main only)
 	ref_rt rt_scene_aa;
@@ -429,6 +434,12 @@ public:
 	void SetActive(bool force = false);
 	void SnapshotPostprocess();
 	ID3DBaseTexture* GetNeutralSurface(bool neutralWhite);
+	CR5TransientPool* GetTransientPool() { return isMain ? &m_transientPool : nullptr; }
+	bool NeedsTransientPoolRebuild(bool aliasingOn, bool includeDlssRR) const { return isMain && m_transientPool.NeedsRebuild(aliasingOn, includeDlssRR); }
+	void CreatePostUpscaleRTs();
+	void RebuildTransientPool(bool aliasingOn, bool includeDlssRR);
+	void BeginSceneFinalAliasedUse();
+
 	bool EnsureLazyRT(ref_rt& rt, LPCSTR canonicalName, u32 w, u32 h, D3DFORMAT fmt, bool neutralWhite, bool useUAV = false, u32 mips = 1);
 	bool EnsureDxrLightsRt();
 	xrDX12::CDx12NativeTexture2D* EnsureFsrHudLessTex(u32 dispW, u32 dispH, DXGI_FORMAT fmt);

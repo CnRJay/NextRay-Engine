@@ -26,30 +26,11 @@ CRT::~CRT()
 		DEV->_DeleteRT(this);
 }
 
-void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 /*SampleCount*/, bool useUAV, bool mips)
+namespace
 {
-	if (pSurface)
-		return;
-	if (!Name || !Name[0] || w == 0 || h == 0)
-		return;
-
-	_order = CPU::GetCLK();
-	dwWidth = w;
-	dwHeight = h;
-	fmt = f;
-	m_useUAV = useUAV;
-	m_hasMips = mips;
-
-	const bool isDepth = xrDX12::IsDepthD3DFORMAT(fmt);
-	const DXGI_FORMAT dxgiFmt = xrDX12::ConvertD3DFORMAT(fmt);
-
-	auto* rt = new xrDX12::CDx12RenderTarget();
-	bool ok = false;
-	if (isDepth)
-		ok = rt->CreateDepthStencil(Name, w, h, dxgiFmt, 1.0f, 0);
-	else
+	void FillDefaultRtClearColor(LPCSTR Name, float clearCol[4])
 	{
-		float clearCol[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		clearCol[0] = clearCol[1] = clearCol[2] = clearCol[3] = 0.0f;
 		auto matchBase = [&](const char* base) -> bool
 		{
 			const size_t blen = strlen(base);
@@ -80,6 +61,34 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 /*SampleCount*/, bo
 		{
 			clearCol[3] = 1.0f;
 		}
+	}
+}
+
+void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 /*SampleCount*/, bool useUAV, bool mips)
+{
+	if (pSurface)
+		return;
+	if (!Name || !Name[0] || w == 0 || h == 0)
+		return;
+
+	_order = CPU::GetCLK();
+	dwWidth = w;
+	dwHeight = h;
+	fmt = f;
+	m_useUAV = useUAV;
+	m_hasMips = mips;
+
+	const bool isDepth = xrDX12::IsDepthD3DFORMAT(fmt);
+	const DXGI_FORMAT dxgiFmt = xrDX12::ConvertD3DFORMAT(fmt);
+
+	auto* rt = new xrDX12::CDx12RenderTarget();
+	bool ok = false;
+	if (isDepth)
+		ok = rt->CreateDepthStencil(Name, w, h, dxgiFmt, 1.0f, 0);
+	else
+	{
+		float clearCol[4];
+		FillDefaultRtClearColor(Name, clearCol);
 		u32 mipLevels = 1;
 		if (mips)
 		{
@@ -112,6 +121,56 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 /*SampleCount*/, bo
 	rt->Release();
 }
 
+void CRT::create_placed(LPCSTR Name, xrDX12::CDx12TransientHeap& heap, u64 heapOffset, u32 w, u32 h, D3DFORMAT f, bool useUAV, bool mips)
+{
+	if (pSurface)
+		return;
+	if (!Name || !Name[0] || w == 0 || h == 0)
+		return;
+
+	_order = CPU::GetCLK();
+	dwWidth = w;
+	dwHeight = h;
+	fmt = f;
+	m_useUAV = useUAV;
+	m_hasMips = mips;
+
+	const DXGI_FORMAT dxgiFmt = xrDX12::ConvertD3DFORMAT(fmt);
+	float clearCol[4];
+	FillDefaultRtClearColor(Name, clearCol);
+	u16 mipLevels = 1;
+	if (mips)
+	{
+		u32 dim = std::max(w, h);
+		while (dim > 1) { dim >>= 1; ++mipLevels; }
+	}
+
+	auto* rt = new xrDX12::CDx12RenderTarget();
+	bool ok = rt->CreatePlacedColor(heap, heapOffset, Name, w, h, dxgiFmt, useUAV, mipLevels, clearCol);
+	if (!ok)
+	{
+		Msg("~ [DX12] CRT::create_placed failed for '%s' (%ux%u, off=%llu); falling back to committed.",
+			Name, w, h, static_cast<unsigned long long>(heapOffset));
+		ok = rt->CreateColor(Name, w, h, dxgiFmt, useUAV, mipLevels, clearCol);
+	}
+	if (!ok)
+	{
+		Msg("! [DX12] CRT::create_placed fallback also failed for '%s' (%ux%u, fmt=%d)", Name, w, h, int(dxgiFmt));
+		rt->Release();
+		return;
+	}
+
+	pSurface = xrDX12::SDx12ResourceHandle::FromRenderTarget(rt);
+	pRT = xrDX12::SDx12RtvView::FromRenderTarget(rt);
+	if (useUAV && rt->GetUavIndex().IsValid())
+		pUAView = xrDX12::SDx12UavView::FromRenderTarget(rt);
+
+	pTexture = DEV->_CreateTexture(Name);
+	pTexture->surface_set(pSurface);
+
+	rt->Release();
+}
+
 void CRT::destroy()
 {
 	if (pTexture._get())
@@ -139,4 +198,9 @@ void CRT::reset_end()
 void resptrcode_crt::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
 	_set(DEV ? DEV->_CreateRT(Name, w, h, f, SampleCount, useUAV, mips) : nullptr);
+}
+
+void resptrcode_crt::create_placed(LPCSTR Name, xrDX12::CDx12TransientHeap& heap, u64 heapOffset, u32 w, u32 h, D3DFORMAT f, bool useUAV, bool mips)
+{
+	_set(DEV ? DEV->_CreatePlacedRT(Name, heap, heapOffset, w, h, f, useUAV, mips) : nullptr);
 }

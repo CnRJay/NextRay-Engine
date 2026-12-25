@@ -538,6 +538,7 @@ private:
 	xrDX12::CDx12NativeTexture2D m_giHistTex[2];
 
 	xrDX12::CDx12NativeTexture2D m_dynLightRawTex;
+	xrDX12::CDx12NativeTexture2D m_dynLightSvpRawTex; // dedicated fallback only when SVP extent exceeds Main render res
 	xrDX12::CDx12NativeTexture2D m_dynLightHistTex[2];
 
 	// DLSS Ray Reconstruction guide buffers (allocated on demand even without DXR BLAS!)

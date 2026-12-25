@@ -153,6 +153,8 @@ namespace xrDX12
 		desc.Flags = allowUav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
 
 		const D3D12_RESOURCE_ALLOCATION_INFO info = d3d->GetResourceAllocationInfo(0, 1, &desc);
+		if (info.SizeInBytes == UINT64_MAX)
+			return 0;
 		outAlignment = std::max<uint64_t>(info.Alignment, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
 		return info.SizeInBytes;
 	}

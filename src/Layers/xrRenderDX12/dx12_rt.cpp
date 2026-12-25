@@ -70,6 +70,11 @@ namespace xrDX12
 				dev.GetSrvUavHeap().FreeDeferred(s, retireFenceValue);
 		}
 		m_mipSrvs.clear();
+		if (m_placedRes)
+		{
+			ID3D12Resource* raw = m_placedRes.Detach();
+			CDx12Allocator::Instance().DeferReleaseObject(raw, retireFenceValue);
+		}
 		if (m_alloc.IsValid())
 		{
 			if (retireFenceValue > 0)
@@ -87,92 +92,65 @@ namespace xrDX12
 		m_state = EResourceState::Undefined;
 	}
 
-	bool CDx12RenderTarget::CreateColor(const char* name, uint32_t width, uint32_t height, DXGI_FORMAT format,
-		bool allowUav, uint32_t mipLevels, const float clearColor[4])
+	void CDx12RenderTarget::FillColorClearValue(DXGI_FORMAT format, const float clearColor[4], D3D12_CLEAR_VALUE& outCv) const
 	{
-		if (width == 0 || height == 0 || format == DXGI_FORMAT_UNKNOWN)
-			return false;
-
-		auto& dev = CDx12Device::Instance();
-		Destroy((m_alloc.IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
-		m_name = name ? name : "RT_Color";
-
-		ID3D12Device* d3d = dev.GetDevice();
-		if (!d3d)
-			return false;
-
-		D3D12_RESOURCE_DESC desc{};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		desc.Width = width;
-		desc.Height = height;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = static_cast<UINT16>(std::max(mipLevels, 1u));
-		desc.Format = format;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-		if (allowUav)
-			desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-
-		D3D12_CLEAR_VALUE cv{};
-		cv.Format = format;
-		const D3D12_CLEAR_VALUE* pClearVal = &cv;
+		outCv = {};
+		outCv.Format = format;
 		if (clearColor)
 		{
-			memcpy(cv.Color, clearColor, sizeof(cv.Color));
+			memcpy(outCv.Color, clearColor, sizeof(outCv.Color));
 		}
 		else if (m_name.find("generic1") != std::string::npos)
 		{
-			cv.Color[0] = 127.0f / 255.0f; cv.Color[1] = 127.0f / 255.0f; cv.Color[2] = 0.0f; cv.Color[3] = 127.0f / 255.0f;
+			outCv.Color[0] = 127.0f / 255.0f; outCv.Color[1] = 127.0f / 255.0f; outCv.Color[2] = 0.0f; outCv.Color[3] = 127.0f / 255.0f;
 		}
 		else if (m_name.find("ssfx_sss") != std::string::npos || m_name.find("ssfx_ao") != std::string::npos ||
 			m_name.find("ssao_temp") != std::string::npos)
 		{
-			cv.Color[0] = 1.0f; cv.Color[1] = 1.0f; cv.Color[2] = 1.0f; cv.Color[3] = 1.0f;
+			outCv.Color[0] = 1.0f; outCv.Color[1] = 1.0f; outCv.Color[2] = 1.0f; outCv.Color[3] = 1.0f;
 		}
 		else if (m_name.find("LUM_pool") != std::string::npos)
 		{
-			cv.Color[0] = 1.5f; cv.Color[1] = 1.5f; cv.Color[2] = 1.5f; cv.Color[3] = 1.5f;
+			outCv.Color[0] = 1.5f; outCv.Color[1] = 1.5f; outCv.Color[2] = 1.5f; outCv.Color[3] = 1.5f;
 		}
 		else if (m_name == "$user$ssfx" || m_name == "$user$ssfx_temp" ||
 			m_name == "$user$ssfx_temp2" || m_name == "$user$ssfx_water")
 		{
-			cv.Color[0] = 0.0f; cv.Color[1] = 0.0f; cv.Color[2] = 0.0f; cv.Color[3] = 1.0f;
+			outCv.Color[0] = 0.0f; outCv.Color[1] = 0.0f; outCv.Color[2] = 0.0f; outCv.Color[3] = 1.0f;
 		}
 		else
 		{
-			cv.Color[0] = 0.0f; cv.Color[1] = 0.0f; cv.Color[2] = 0.0f; cv.Color[3] = 0.0f;
+			outCv.Color[0] = 0.0f; outCv.Color[1] = 0.0f; outCv.Color[2] = 0.0f; outCv.Color[3] = 0.0f;
 		}
+	}
 
-		wchar_t wname[128]{};
-		MultiByteToWideChar(CP_UTF8, 0, m_name.c_str(), -1, wname, 128);
-
-		// Create in COMMON so first Enhanced Barrier transition has zero legacy/enhanced interop conflicts (ID=1350)
-		if (!CDx12Allocator::Instance().CreateResource(
-			desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, pClearVal, m_alloc, wname))
-		{
+	bool CDx12RenderTarget::CreateColorViews(uint32_t width, uint32_t height, DXGI_FORMAT format, bool allowUav, uint32_t mipLevels)
+	{
+		auto& dev = CDx12Device::Instance();
+		ID3D12Device* d3d = dev.GetDevice();
+		ID3D12Resource* res = GetResource();
+		if (!d3d || !res)
 			return false;
-		}
 
 		m_rtvSlot = dev.GetRtvHeap().Allocate();
 		if (m_rtvSlot == kInvalidDescriptor)
 		{
-			Msg("! [DX12] CDx12RenderTarget::CreateColor('%s') failed: RTV heap exhausted!", m_name.c_str());
+			Msg("! [DX12] CDx12RenderTarget::CreateColorViews('%s') failed: RTV heap exhausted!", m_name.c_str());
 			Destroy(0);
 			return false;
 		}
 		D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
 		rtvDesc.Format = format;
 		rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-		d3d->CreateRenderTargetView(m_alloc.resource, &rtvDesc, dev.GetRtvHeap().GetCpuHandle(m_rtvSlot));
+		d3d->CreateRenderTargetView(res, &rtvDesc, dev.GetRtvHeap().GetCpuHandle(m_rtvSlot));
 
 		m_srvIndex = dev.GetSrvUavHeap().Allocate();
 		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = format;
 		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		srvDesc.Texture2D.MipLevels = desc.MipLevels;
-		dev.GetSrvUavHeap().WriteSrv(d3d, m_srvIndex.index, m_alloc.resource, &srvDesc);
+		srvDesc.Texture2D.MipLevels = mipLevels;
+		dev.GetSrvUavHeap().WriteSrv(d3d, m_srvIndex.index, res, &srvDesc);
 
 		if (allowUav)
 		{
@@ -180,15 +158,15 @@ namespace xrDX12
 			D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 			uavDesc.Format = format;
 			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-			dev.GetSrvUavHeap().WriteUav(d3d, m_uavIndex.index, m_alloc.resource, nullptr, &uavDesc);
+			dev.GetSrvUavHeap().WriteUav(d3d, m_uavIndex.index, res, nullptr, &uavDesc);
 		}
 
 		// Per-mip RTVs & SRVs for hardware-format-agnostic GenerateMips()
-		if (desc.MipLevels > 1)
+		if (mipLevels > 1)
 		{
-			m_mipRtvSlots.resize(desc.MipLevels, kInvalidDescriptor);
-			m_mipSrvs.resize(desc.MipLevels);
-			for (uint32_t m = 0; m < desc.MipLevels; ++m)
+			m_mipRtvSlots.resize(mipLevels, kInvalidDescriptor);
+			m_mipSrvs.resize(mipLevels);
+			for (uint32_t m = 0; m < mipLevels; ++m)
 			{
 				m_mipRtvSlots[m] = dev.GetRtvHeap().Allocate();
 				if (m_mipRtvSlots[m] != kInvalidDescriptor)
@@ -197,7 +175,7 @@ namespace xrDX12
 					mrd.Format = format;
 					mrd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
 					mrd.Texture2D.MipSlice = m;
-					d3d->CreateRenderTargetView(m_alloc.resource, &mrd, dev.GetRtvHeap().GetCpuHandle(m_mipRtvSlots[m]));
+					d3d->CreateRenderTargetView(res, &mrd, dev.GetRtvHeap().GetCpuHandle(m_mipRtvSlots[m]));
 				}
 				m_mipSrvs[m] = dev.GetSrvUavHeap().Allocate();
 				if (m_mipSrvs[m].IsValid())
@@ -208,19 +186,131 @@ namespace xrDX12
 					msd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 					msd.Texture2D.MostDetailedMip = m;
 					msd.Texture2D.MipLevels = 1;
-					dev.GetSrvUavHeap().WriteSrv(d3d, m_mipSrvs[m].index, m_alloc.resource, &msd);
+					dev.GetSrvUavHeap().WriteSrv(d3d, m_mipSrvs[m].index, res, &msd);
 				}
 			}
 		}
 
 		m_width = width;
 		m_height = height;
-		m_mipLevels = desc.MipLevels;
+		m_mipLevels = mipLevels;
 		m_format = format;
 		m_srvFormat = format;
 		m_isDepth = false;
 		m_state = EResourceState::Undefined;
 		return true;
+	}
+
+	uint64_t CDx12RenderTarget::QueryColorAllocationInfo(uint32_t width, uint32_t height, DXGI_FORMAT format,
+		bool allowUav, uint16_t mipLevels, uint64_t& outAlignment)
+	{
+		outAlignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+		ID3D12Device* d3d = CDx12Device::Instance().GetDevice();
+		if (!d3d || width == 0 || height == 0 || format == DXGI_FORMAT_UNKNOWN)
+			return 0;
+
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		desc.Width = width;
+		desc.Height = height;
+		desc.DepthOrArraySize = 1;
+		desc.MipLevels = std::max<UINT16>(mipLevels, 1u);
+		desc.Format = format;
+		desc.SampleDesc.Count = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+		if (allowUav)
+			desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+		const D3D12_RESOURCE_ALLOCATION_INFO info = d3d->GetResourceAllocationInfo(0, 1, &desc);
+		if (info.SizeInBytes == UINT64_MAX)
+			return 0;
+		outAlignment = std::max<uint64_t>(info.Alignment, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+		return info.SizeInBytes;
+	}
+
+	bool CDx12RenderTarget::CreateColor(const char* name, uint32_t width, uint32_t height, DXGI_FORMAT format,
+		bool allowUav, uint32_t mipLevels, const float clearColor[4])
+	{
+		if (width == 0 || height == 0 || format == DXGI_FORMAT_UNKNOWN)
+			return false;
+
+		auto& dev = CDx12Device::Instance();
+		Destroy((IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
+		m_name = name ? name : "RT_Color";
+
+		ID3D12Device* d3d = dev.GetDevice();
+		if (!d3d)
+			return false;
+
+		const uint32_t mips = std::max(mipLevels, 1u);
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		desc.Width = width;
+		desc.Height = height;
+		desc.DepthOrArraySize = 1;
+		desc.MipLevels = static_cast<UINT16>(mips);
+		desc.Format = format;
+		desc.SampleDesc.Count = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+		if (allowUav)
+			desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+		D3D12_CLEAR_VALUE cv{};
+		FillColorClearValue(format, clearColor, cv);
+
+		wchar_t wname[128]{};
+		MultiByteToWideChar(CP_UTF8, 0, m_name.c_str(), -1, wname, 128);
+
+		// Create in COMMON so first Enhanced Barrier transition has zero legacy/enhanced interop conflicts (ID=1350)
+		if (!CDx12Allocator::Instance().CreateResource(
+			desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, &cv, m_alloc, wname))
+		{
+			return false;
+		}
+
+		return CreateColorViews(width, height, format, allowUav, mips);
+	}
+
+	bool CDx12RenderTarget::CreatePlacedColor(CDx12TransientHeap& heap, uint64_t heapOffset, const char* name,
+		uint32_t width, uint32_t height, DXGI_FORMAT format,
+		bool allowUav, uint16_t mipLevels, const float clearColor[4])
+	{
+		if (width == 0 || height == 0 || format == DXGI_FORMAT_UNKNOWN || !heap.IsValid())
+			return false;
+
+		auto& dev = CDx12Device::Instance();
+		Destroy((IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
+		m_name = name ? name : "RT_PlacedColor";
+
+		if (!dev.GetDevice())
+			return false;
+
+		const uint32_t mips = std::max<uint32_t>(mipLevels, 1u);
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		desc.Width = width;
+		desc.Height = height;
+		desc.DepthOrArraySize = 1;
+		desc.MipLevels = static_cast<UINT16>(mips);
+		desc.Format = format;
+		desc.SampleDesc.Count = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+		if (allowUav)
+			desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+		D3D12_CLEAR_VALUE cv{};
+		FillColorClearValue(format, clearColor, cv);
+
+		wchar_t wname[128]{};
+		MultiByteToWideChar(CP_UTF8, 0, m_name.c_str(), -1, wname, 128);
+
+		if (!heap.CreatePlacedResource(heapOffset, desc, D3D12_RESOURCE_STATE_COMMON, &cv, m_placedRes, wname))
+			return false;
+
+		return CreateColorViews(width, height, format, allowUav, mips);
 	}
 
 	bool CDx12RenderTarget::CreateColor3D(const char* name, uint32_t width, uint32_t height, uint32_t depth,
@@ -230,7 +320,7 @@ namespace xrDX12
 			return false;
 
 		auto& dev = CDx12Device::Instance();
-		Destroy((m_alloc.IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
+		Destroy((IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
 		m_name = name ? name : "RT_Color3D";
 
 		ID3D12Device* d3d = dev.GetDevice();
@@ -309,7 +399,7 @@ namespace xrDX12
 			return false;
 
 		auto& dev = CDx12Device::Instance();
-		Destroy((m_alloc.IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
+		Destroy((IsValid() && dev.IsCreated()) ? dev.GetCurrentFrameFenceTarget() : 0);
 		m_name = name ? name : "RT_Depth";
 
 		ID3D12Device* d3d = dev.GetDevice();
@@ -417,25 +507,37 @@ namespace xrDX12
 
 	void CDx12RenderTarget::TransitionTo(ID3D12GraphicsCommandList* cmdList, EResourceState targetState)
 	{
-		if (!cmdList || !m_alloc.resource || m_state == targetState)
+		ID3D12Resource* res = GetResource();
+		if (!cmdList || !res || m_state == targetState)
 			return;
 		// Already readable by every stage. Narrowing it would be a barrier on a texture async compute may be reading.
 		if (m_state == EResourceState::ShaderResourceAll &&
 			(targetState == EResourceState::ShaderResourcePS || targetState == EResourceState::ShaderResourceCS))
 			return;
-		CDx12Device::Instance().QueueTransition(cmdList, m_alloc.resource, m_state, targetState, m_isDepth);
+		CDx12Device::Instance().QueueTransition(cmdList, res, m_state, targetState, m_isDepth);
 		m_state = targetState;
+	}
+
+	void CDx12RenderTarget::BeginAliasedUse(ID3D12GraphicsCommandList* cmdList)
+	{
+		if (!IsPlaced() || !cmdList)
+			return;
+		auto& dev = CDx12Device::Instance();
+		dev.QueueAliasingBarrier(cmdList, nullptr, GetResource());
+		if (dev.IsEnhancedBarriersActive())
+			m_state = EResourceState::Undefined;
 	}
 
 	void CDx12RenderTarget::AppendTransition(D3D12_RESOURCE_BARRIER* barriers, uint32_t& count, uint32_t maxBarriers, EResourceState targetState)
 	{
-		if (!barriers || !m_alloc.resource || m_state == targetState || count >= maxBarriers)
+		ID3D12Resource* res = GetResource();
+		if (!barriers || !res || m_state == targetState || count >= maxBarriers)
 			return;
 		D3D12_RESOURCE_BARRIER& b = barriers[count++];
 		b = {};
 		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		b.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-		b.Transition.pResource = m_alloc.resource;
+		b.Transition.pResource = res;
 		b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 		b.Transition.StateBefore = ToLegacyResourceState(m_state);
 		b.Transition.StateAfter = ToLegacyResourceState(targetState);
@@ -486,25 +588,27 @@ namespace xrDX12
 
 	void CDx12RenderTarget::CopyFrom(ID3D12GraphicsCommandList* cmdList, CDx12RenderTarget& src)
 	{
-		if (!cmdList || !m_alloc.resource || !src.m_alloc.resource)
+		ID3D12Resource* dstRes = GetResource();
+		ID3D12Resource* srcRes = src.GetResource();
+		if (!cmdList || !dstRes || !srcRes)
 			return;
 		src.TransitionTo(cmdList, EResourceState::CopySrc);
 		TransitionTo(cmdList, EResourceState::CopyDst);
 		CDx12Device::Instance().FlushBarriers(cmdList);
 		if (m_mipLevels == src.m_mipLevels && m_width == src.m_width && m_height == src.m_height && m_format == src.m_format)
 		{
-			cmdList->CopyResource(m_alloc.resource, src.m_alloc.resource);
+			cmdList->CopyResource(dstRes, srcRes);
 		}
 		else
 		{
 			// Subresource 0 -> 0 copy when copying a single-mip RT into a mipmapped target (e.g. svp_nearblur)
 			D3D12_TEXTURE_COPY_LOCATION dstLoc{};
-			dstLoc.pResource = m_alloc.resource;
+			dstLoc.pResource = dstRes;
 			dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 			dstLoc.SubresourceIndex = 0;
 
 			D3D12_TEXTURE_COPY_LOCATION srcLoc{};
-			srcLoc.pResource = src.m_alloc.resource;
+			srcLoc.pResource = srcRes;
 			srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 			srcLoc.SubresourceIndex = 0;
 
@@ -514,7 +618,8 @@ namespace xrDX12
 
 	void CDx12RenderTarget::GenerateMips(ID3D12GraphicsCommandList* cmdList)
 	{
-		if (!cmdList || m_isDepth || !m_alloc.resource || m_mipLevels <= 1 ||
+		ID3D12Resource* res = GetResource();
+		if (!cmdList || m_isDepth || !res || m_mipLevels <= 1 ||
 			m_mipRtvSlots.size() < m_mipLevels || m_mipSrvs.size() < m_mipLevels)
 		{
 			return;
@@ -602,11 +707,11 @@ namespace xrDX12
 
 		// Transition mip 0 -> PIXEL_SHADER_RESOURCE, and mips 1..N-1 -> RENDER_TARGET in one batch
 		if (prevState != psSrvState)
-			dev.QueueTransition(cmdList, m_alloc.resource, prevState, psSrvState, false, false, 0);
+			dev.QueueTransition(cmdList, res, prevState, psSrvState, false, false, 0);
 		if (prevState != D3D12_RESOURCE_STATE_RENDER_TARGET)
 		{
 			for (uint32_t m = 1; m < m_mipLevels; ++m)
-				dev.QueueTransition(cmdList, m_alloc.resource, prevState, D3D12_RESOURCE_STATE_RENDER_TARGET, false, false, m);
+				dev.QueueTransition(cmdList, res, prevState, D3D12_RESOURCE_STATE_RENDER_TARGET, false, false, m);
 		}
 		dev.FlushBarriers(cmdList);
 
@@ -642,7 +747,7 @@ namespace xrDX12
 				cmdList->DrawInstanced(3, 1, 0, 0);
 			}
 
-			dev.QueueTransition(cmdList, m_alloc.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, psSrvState, false, false, m);
+			dev.QueueTransition(cmdList, res, D3D12_RESOURCE_STATE_RENDER_TARGET, psSrvState, false, false, m);
 			dev.FlushBarriers(cmdList);
 		}
 

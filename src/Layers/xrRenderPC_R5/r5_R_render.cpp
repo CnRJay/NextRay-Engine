@@ -435,9 +435,29 @@ void CRender::EnsureMainRenderScale()
 			activeHdr10 ? "HDR10 (FP16 -> R10G10B10A2 PQ)" : "SDR (RGBA8)");
 	}
 
+	const bool wantAliasing = (ps_r5_transient_aliasing != 0);
+	const bool wantDlssRR = (ps_r4_native_graphics != 0 && ps_r4_upscaler == 2 && ps_r5_dlss_rr != 0 &&
+		CStreamlineManager::Instance().IsDlssRRSupported() &&
+		(ps_r5_dlss_rr == 2 || ps_r5_dxr != 0));
+
 	if (!hdr10Changed && TargetMain->Width == renderW && TargetMain->Height == renderH &&
 		TargetMain->DisplayWidth == dispW && TargetMain->DisplayHeight == dispH)
+	{
+		if (TargetMain->NeedsTransientPoolRebuild(wantAliasing, wantDlssRR))
+		{
+			if (Device.IsDecoupledRenderBusy())
+				Device.FlushRenderThread();
+			xrDX12::CDx12Device::Instance().FlushAllQueues();
+			RCache.clear_TextureOverrides();
+			RCache.Invalidate();
+			TargetMain->RebuildTransientPool(wantAliasing, wantDlssRR);
+			if (TargetSVP && TargetSVP->m_native_gfx)
+				TargetSVP->m_native_gfx->ReleaseSizeResources();
+			TargetMain->SetActive(true);
+			TargetMain->SwitchToDisplayResolution();
+		}
 		return;
+	}
 
 	if (Device.IsDecoupledRenderBusy())
 		Device.FlushRenderThread();
@@ -456,6 +476,8 @@ void CRender::EnsureMainRenderScale()
 	CStreamlineManager::Instance().FreeViewportResources(1);
 	CFsr3Manager::Instance().PreResize();
 	CDxrManagerDX12::Instance().InvalidateHistory();
+	CDxrManagerDX12::Instance().ReleaseSizeResources();
+	CDxrManagerDX12::Instance().ReleaseGuideResources();
 
 	if (hdr10Changed && TargetSVP)
 	{
