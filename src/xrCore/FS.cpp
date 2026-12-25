@@ -145,6 +145,7 @@ void* FileDownload(LPCSTR file_name, const int& file_handle, u32& file_size)
 #ifdef DEBUG_MEMORY_NAME
         , "FILE in memory"
 #endif // DEBUG_MEMORY_NAME
+		, false
 	);
 
 	int r_bytes = _read(file_handle, buffer, file_size);
@@ -242,14 +243,18 @@ void CMemoryWriter::w(const void* ptr, u32 count)
 #ifdef DEBUG_MEMORY_NAME
             , "CMemoryWriter - storage"
 #endif // DEBUG_MEMORY_NAME
+			, false
 			);
 		else
 			data = (BYTE*)Memory.mem_realloc(data, mem_size
 #ifdef DEBUG_MEMORY_NAME
             , "CMemoryWriter - storage"
 #endif // DEBUG_MEMORY_NAME
+			, false
 			);
 	}
+	if (position > file_size)
+		memset(data + file_size, 0, position - file_size);
 	CopyMemory(data + position, ptr, count);
 	position += count;
 	if (position > file_size) file_size = position;

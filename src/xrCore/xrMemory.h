@@ -74,10 +74,10 @@ public:
 #ifdef DEBUG_MEMORY_NAME
     void mem_statistic(LPCSTR fn);
     void* mem_alloc(size_t size, const char* _name, bool zeroMemory = true);
-    void* mem_realloc(void* p, size_t size, const char* _name);
+    void* mem_realloc(void* p, size_t size, const char* _name, bool zeroMemory = true);
 #else // DEBUG_MEMORY_NAME
 	void* mem_alloc(size_t size, bool zeroMemory = true);
-	void* mem_realloc(void* p, size_t size);
+	void* mem_realloc(void* p, size_t size, bool zeroMemory = true);
 #endif // DEBUG_MEMORY_NAME
 	void mem_free(void* p);
 
@@ -109,12 +109,18 @@ extern XRCORE_API xrMemory Memory;
 template <class T>
 IC T* xr_alloc(u32 count) { return (T*)Memory.mem_alloc(count*sizeof(T), typeid(T).name()); }
 template <class T>
+IC T* xr_alloc_raw(size_t count) { return (T*)Memory.mem_alloc(count*sizeof(T), typeid(T).name(), false); }
+template <class T>
 IC void xr_free(T*& P) { if (P) { Memory.mem_free((void*)P); P = NULL; }; }
 IC void* xr_malloc(size_t size) { return Memory.mem_alloc(size, "xr_malloc"); }
+IC void* xr_malloc_raw(size_t size) { return Memory.mem_alloc(size, "xr_malloc", false); }
 IC void* xr_realloc(void* P, size_t size) { return Memory.mem_realloc(P, size, "xr_realloc"); }
+IC void* xr_realloc_raw(void* P, size_t size) { return Memory.mem_realloc(P, size, "xr_realloc", false); }
 #else // DEBUG_MEMORY_NAME
 template <class T>
 IC T* xr_alloc(u32 count) { return (T*)Memory.mem_alloc(count * sizeof(T)); }
+template <class T>
+IC T* xr_alloc_raw(size_t count) { return (T*)Memory.mem_alloc(count * sizeof(T), false); }
 
 template <class T>
 IC void xr_free(T*& P)
@@ -127,7 +133,9 @@ IC void xr_free(T*& P)
 }
 
 IC void* xr_malloc(size_t size) { return Memory.mem_alloc(size); }
+IC void* xr_malloc_raw(size_t size) { return Memory.mem_alloc(size, false); }
 IC void* xr_realloc(void* P, size_t size) { return Memory.mem_realloc(P, size); }
+IC void* xr_realloc_raw(void* P, size_t size) { return Memory.mem_realloc(P, size, false); }
 #endif // DEBUG_MEMORY_NAME
 
 XRCORE_API char* xr_strdup(const char* string);

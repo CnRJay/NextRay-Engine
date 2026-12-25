@@ -29,10 +29,12 @@ smem_value* smem_container::dock(u32 dwCRC, u32 dwLength, void* ptr)
 #ifdef DEBUG_MEMORY_NAME
                                                , "storage: smem"
 #endif // DEBUG_MEMORY_NAME
+                                               , false
 		);
 		result->dwReference.store(0, std::memory_order_relaxed);
 		result->dwCRC = dwCRC;
 		result->dwLength = dwLength;
+		result->_align_16 = 0;
 		CopyMemory(result->value, ptr, dwLength);
 		container.emplace(key{dwCRC, dwLength, result->value, content_hash}, result);
 	}

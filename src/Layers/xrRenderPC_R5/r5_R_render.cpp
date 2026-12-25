@@ -30,6 +30,7 @@
 #include "../../xrEngine/customhud.h"
 #include "../../xrEngine/shader_bus.h"
 #include "../../xrEngine/xr_object.h"
+#include "../../xrCore/FrameArena.h"
 #include "../../xrParticles/ParticlesAsyncManager.h"
 
 // Mirror 3DSS v5+ Shader Bus lanes into legacy C++ s3ds_param_* / markswitch_* globals
@@ -2100,7 +2101,8 @@ void CRender::extract_sun_cascades_static()
 	if (!fuckingsun || !TargetMain || !TargetMain->rt_smap_depth)
 		return;
 
-	xr_vector<u32> activeCascades;
+	FrameArena::Scope arenaScope;
+	xr_vector<u32, FrameArena::FrameArenaAllocator<u32>> activeCascades;
 	activeCascades.reserve(cascadeCount);
 
 	// Phase 2 Real-RT Sun: when hardware RT Sun replaces near/mid shadow cascades on Main View,
@@ -2136,14 +2138,20 @@ void CRender::extract_sun_cascades_static()
 	{
 		CSector* rootSec = pOutdoorSector ? pOutdoorSector : pLastSector;
 
-		if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled() && activeCascades.size() >= 2)
+		if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled() && activeCascades.size() >= 2 && activeCascades.size() <= 16)
 		{
-			tbb::parallel_for(tbb::blocked_range<size_t>(0, activeCascades.size(), 1),
-				[this, &activeCascades, rootSec](const tbb::blocked_range<size_t>& r)
+			// Copy cascade indices to stack so TBB workers never read parent-thread FrameArena memory.
+			u32 parallelCascades[16];
+			const size_t parallelCount = activeCascades.size();
+			for (size_t i = 0; i < parallelCount; ++i)
+				parallelCascades[i] = activeCascades[i];
+
+			tbb::parallel_for(tbb::blocked_range<size_t>(0, parallelCount, 1),
+				[this, &parallelCascades, rootSec](const tbb::blocked_range<size_t>& r)
 				{
 					for (size_t idx = r.begin(); idx < r.end(); ++idx)
 					{
-						sun::cascade& c = m_sun_cascades[activeCascades[idx]];
+						sun::cascade& c = m_sun_cascades[parallelCascades[idx]];
 						c.GMCascade.clear();
 						c.GMCascade.traverse(rootSec, c.cull_frustum, c.cull_COP, c.cull_xform);
 						c.GMCascade.r_dsgraph_capture_static();
@@ -2238,8 +2246,9 @@ bool CRender::prepare_sun_cascade(u32 cascade_ind)
 
 	m_rt_sun_cascade_reused[cascade_ind] = false;
 
+	FrameArena::Scope arenaScope;
 	CFrustum& cull_frustum = cascade.cull_frustum;
-	xr_vector<Fplane> cull_planes;
+	xr_vector<Fplane, FrameArena::FrameArenaAllocator<Fplane>> cull_planes;
 	Fvector3& cull_COP = cascade.cull_COP;
 	Fmatrix& cull_xform = cascade.cull_xform;
 

@@ -801,7 +801,7 @@ void CKinematicsAnimated::IBoneInstances_Create()
 {
 	inherited::IBoneInstances_Create();
 	u32 size = bones->size();
-	blend_instances = xr_alloc<CBlendInstance>(size);
+	blend_instances = xr_alloc_raw<CBlendInstance>(size);
 	for (u32 i = 0; i < size; i++)
 		blend_instances[i].construct();
 }

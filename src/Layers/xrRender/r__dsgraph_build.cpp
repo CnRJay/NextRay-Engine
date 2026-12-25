@@ -5,6 +5,7 @@
 #include "SkeletonX.h"
 #include "../../xrEngine/fmesh.h"
 #include "../../xrEngine/irenderable.h"
+#include "../../xrCore/FrameArena.h"
 
 #include "flod.h"
 #include "particlegroup.h"
@@ -997,22 +998,31 @@ void CDSGraphManager::add_Static_MultiFrustumImpl(IRenderVisual* piVisual, const
 		return;
 
 	// Check visibility against all active frustums and propagate per-frustum masks.
-	// Use a stack-inline buffer for the common case (<= 16 frustums) to avoid per-node heap allocations.
+	// Use a stack-inline buffer for the common case (<= 16 frustums) and thread-local FrameArena
+	// for overflow so recursive calls never allocate on the general heap.
 	vis_data& vis = pVisual->vis;
 	bool anyVisible = false;
 	bool hasFullyVisibleFrustum = false;
 	u32 inlineChildMasks[16];
-	xr_vector<u32> heapChildMasks;
 	u32* childMasks = inlineChildMasks;
+	struct ConditionalArenaGuard
+	{
+		bool active = false;
+		FrameArena::Mark mark{};
+		~ConditionalArenaGuard() noexcept
+		{
+			if (active)
+				FrameArena::Restore(mark);
+		}
+	} arenaGuard;
 	if (maskCount > std::size(inlineChildMasks))
 	{
-		heapChildMasks.resize(maskCount, 0);
-		childMasks = heapChildMasks.data();
+		arenaGuard.mark = FrameArena::Save();
+		arenaGuard.active = true;
+		childMasks = FrameArena::AllocArray<u32>(maskCount);
+		R_ASSERT(childMasks);
 	}
-	else
-	{
-		std::memset(inlineChildMasks, 0, maskCount * sizeof(u32));
-	}
+	std::memset(childMasks, 0, maskCount * sizeof(u32));
 
 	for (u32 i = 0; i < maskCount; ++i)
 	{

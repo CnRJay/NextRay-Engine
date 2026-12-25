@@ -6,6 +6,10 @@
 
 #include <malloc.h>
 
+#if defined(_WIN64) && !defined(__SANITIZE_ADDRESS__)
+#include <mimalloc.h>
+#endif
+
 xrMemory Memory;
 BOOL mem_initialized = FALSE;
 bool shared_str_initialized = false;
@@ -150,6 +154,9 @@ void xrMemory::_destroy()
 void xrMemory::mem_compact()
 {
 	PROF_EVENT("mem_compact", PROF_CAT(Debug));
+#if defined(_WIN64) && !defined(__SANITIZE_ADDRESS__)
+	mi_collect(false);
+#endif
 #ifdef DEBUG_MEMORY_MANAGER
 	RegFlushKey(HKEY_CLASSES_ROOT);
 	RegFlushKey(HKEY_CURRENT_USER);
@@ -280,7 +287,11 @@ char* xr_strdup(const char* string)
 		return nullptr;
 
 	const size_t len = xr_strlen(string) + 1;
-	char* memory = (char*)Memory.mem_alloc(len);
+	char* memory = (char*)Memory.mem_alloc(len
+#ifdef DEBUG_MEMORY_NAME
+		, "xr_strdup"
+#endif
+		, false);
 	CopyMemory(memory, string, len);
 	return memory;
 }

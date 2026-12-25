@@ -4,6 +4,10 @@
 #include "xrMemory_align.h"
 #include "xrMemory_pure.h"
 
+#if defined(_WIN64) && !defined(__SANITIZE_ADDRESS__)
+#include <mimalloc.h>
+#endif
+
 #ifndef __BORLANDC__
 
 #ifndef DEBUG_MEMORY_MANAGER
@@ -35,8 +39,9 @@ ICF u32 get_pool(size_t size)
 	else return pid;
 }
 
+#ifndef PURE_ALLOC
 #define PURE_ALLOC
-#define PURE_MEMORY_FILL_ZERO
+#endif
 #define PURE_MEMORY_ALIGNMENT 1 << 4
 
 void* xrMemory::mem_alloc(size_t size
@@ -49,16 +54,19 @@ void* xrMemory::mem_alloc(size_t size
 
 #ifdef PURE_ALLOC
 	{
-#ifdef _WIN64
-		// Win64 CRT malloc already guarantees 16-byte alignment; avoid _aligned_malloc header/indirection.
+#if defined(_WIN64) && !defined(__SANITIZE_ADDRESS__)
+		// mimalloc guarantees >=16-byte alignment for blocks >=16 bytes and full usable-block zeroing in mi_zalloc.
+		void* result = zeroMemory ? mi_zalloc(size) : mi_malloc(size);
+#elif defined(_WIN64)
+		// ASan / fallback: Win64 CRT malloc guarantees 16-byte alignment.
 		void* result = malloc(size);
-#else
-		void* result = _aligned_malloc(size, PURE_MEMORY_ALIGNMENT);
-#endif
-#ifdef PURE_MEMORY_FILL_ZERO
 		if (result && zeroMemory)
 			memset(result, 0, size);
-#endif // PURE_MEMORY_FILL_ZERO
+#else
+		void* result = _aligned_malloc(size, PURE_MEMORY_ALIGNMENT);
+		if (result && zeroMemory)
+			memset(result, 0, size);
+#endif
 
 #ifdef USE_MEMORY_MONITOR
         memory_monitor::monitor_alloc(result, size, _name);
@@ -141,7 +149,9 @@ void xrMemory::mem_free(void* P)
 
 #ifdef PURE_ALLOC
 	{
-#ifdef _WIN64
+#if defined(_WIN64) && !defined(__SANITIZE_ADDRESS__)
+		mi_free(P);
+#elif defined(_WIN64)
 		free(P);
 #else
 		_aligned_free(P);
@@ -183,7 +193,7 @@ void* xrMemory::mem_realloc(void* P, size_t size
 #ifdef DEBUG_MEMORY_NAME
                             , const char* _name
 #endif // DEBUG_MEMORY_NAME
-)
+                            , bool zeroMemory)
 {
 	note_stat_call();
 
@@ -193,24 +203,49 @@ void* xrMemory::mem_realloc(void* P, size_t size
 # ifdef DEBUG_MEMORY_NAME
 			, _name
 # endif // DEBUG_MEMORY_NAME
+			, zeroMemory
 		);
 	}
 
 #ifdef PURE_ALLOC
 	{
-#ifdef PURE_MEMORY_FILL_ZERO
-#ifdef _WIN64
-		size_t old_size = P ? _msize(P) : 0;
-#else
-		size_t old_size = P ? _aligned_msize(P, PURE_MEMORY_ALIGNMENT, 0) : 0;
-#endif
+#if defined(_WIN64) && !defined(__SANITIZE_ADDRESS__)
+		// Match MSVC CRT realloc(P, 0) contract: free P and return nullptr (mi_realloc(P, 0) allocates a 0-byte block).
+		if (0 == size)
+		{
+# ifdef USE_MEMORY_MONITOR
+			memory_monitor::monitor_free(P);
+# endif
+			mi_free(P);
+			return nullptr;
+		}
 
-		// A shrink can stay in place with _msize/_aligned_msize still reporting the old size,
-		// so the growth zeroing below would start past the bytes being dropped now.
-		// Zero them here so they come back clean when the block grows again.
-		if (P && size && size < old_size)
-			memset((u8*)P + size, 0, old_size - size);
-#endif // PURE_MEMORY_FILL_ZERO
+		void* result = nullptr;
+		if (!zeroMemory)
+		{
+			result = mi_realloc(P, size);
+		}
+		else
+		{
+			// mi_zalloc and mi_rezalloc_sized both maintain the invariant that [requested..usable) is zero.
+			// On relocation, mi_rezalloc_sized copies min(old_usable, size) and zeroes [copy_size..new_usable).
+			// On an in-place shrink (result == P && size < old_usable), zero the dropped tail [size..old_usable)
+			// after the call so subsequent growth within the same size class still sees clean zeroes and OOM leaves P intact.
+			const size_t old_usable = mi_usable_size(P);
+			result = mi_rezalloc_sized(P, old_usable, size);
+			if (result && result == P && size < old_usable)
+				memset((u8*)result + size, 0, old_usable - size);
+		}
+#else
+		size_t old_size = 0;
+		if (zeroMemory)
+		{
+#ifdef _WIN64
+			old_size = _msize(P);
+#else
+			old_size = _aligned_msize(P, PURE_MEMORY_ALIGNMENT, 0);
+#endif
+		}
 
 #ifdef _WIN64
 		void* result = realloc(P, size);
@@ -218,14 +253,20 @@ void* xrMemory::mem_realloc(void* P, size_t size
 		void* result = _aligned_realloc(P, size, PURE_MEMORY_ALIGNMENT);
 #endif
 
-#ifdef PURE_MEMORY_FILL_ZERO
-		if (result && size > old_size)
-			memset((u8*)result + old_size, 0, size - old_size);
-#endif // PURE_MEMORY_FILL_ZERO
+		if (zeroMemory && result)
+		{
+			if (size > old_size)
+				memset((u8*)result + old_size, 0, size - old_size);
+			else if (result == P && size && size < old_size)
+				memset((u8*)result + size, 0, old_size - size);
+		}
+#endif
 
 # ifdef USE_MEMORY_MONITOR
-        memory_monitor::monitor_free(P);
-        memory_monitor::monitor_alloc(result, size, _name);
+        if (result || size == 0)
+            memory_monitor::monitor_free(P);
+        if (result)
+            memory_monitor::monitor_alloc(result, size, _name);
 # endif // USE_MEMORY_MONITOR
 		return (result);
 	}

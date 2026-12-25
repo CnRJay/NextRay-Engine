@@ -101,9 +101,9 @@ static void* lua_alloc(void* ud, void* ptr, size_t osize, size_t nsize)
 	}
 	else
 #ifdef DEBUG_MEMORY_NAME
-        return Memory.mem_realloc		(ptr, nsize, "LUA");
+        return Memory.mem_realloc		(ptr, nsize, "LUA", false);
 #else // DEBUG_MEMORY_MANAGER
-		return Memory.mem_realloc(ptr, nsize);
+		return Memory.mem_realloc(ptr, nsize, false);
 #endif // DEBUG_MEMORY_MANAGER
 }
 

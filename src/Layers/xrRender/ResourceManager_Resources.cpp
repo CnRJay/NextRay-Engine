@@ -733,7 +733,7 @@ public:
 
 		// duplicate and zero-terminate
 		u32				size	= R->length();
-		u8*				data	= xr_alloc<u8>	(size + 1);
+		u8*				data	= xr_alloc_raw<u8>	(size + 1);
 		CopyMemory			(data,R->pointer(),size);
 		data[size]				= 0;
 		FS.r_close				(R);
@@ -792,7 +792,7 @@ SVS*	CResourceManager::_CreateVS		(LPCSTR _name)
 		else 														c_target="vs_1_1";
 
 		u32 needed_len				= fs->length() + 1;
-		LPSTR pfs					= xr_alloc<char>(needed_len);
+		LPSTR pfs					= xr_alloc_raw<char>(needed_len);
 		strncpy_s					(pfs, needed_len, (LPCSTR)fs->pointer(), fs->length());
 		pfs							[fs->length()] = 0;
 
@@ -890,7 +890,7 @@ SPS*	CResourceManager::_CreatePS			(LPCSTR name)
 		IReader*		R		= FS.r_open(cname);
 		R_ASSERT2				(R,cname);
 		u32				size	= R->length();
-		char*			data	= xr_alloc<char>(size + 1);
+		char*			data	= xr_alloc_raw<char>(size + 1);
 		CopyMemory			(data,R->pointer(),size);
 		data[size]				= 0;
 		FS.r_close				(R);

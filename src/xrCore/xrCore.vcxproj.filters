@@ -168,6 +168,12 @@
     <ClCompile Include="xrMemory.cpp">
       <Filter>Memory manager</Filter>
     </ClCompile>
+    <ClCompile Include="FrameArena.cpp">
+      <Filter>Memory manager</Filter>
+    </ClCompile>
+    <ClCompile Include="..\3rd party\mimalloc\src\static.c">
+      <Filter>Memory manager</Filter>
+    </ClCompile>
     <ClCompile Include="xrMemory_align.cpp">
       <Filter>Memory manager</Filter>
     </ClCompile>
@@ -466,6 +472,9 @@
       <Filter>FS\file_stream_reader</Filter>
     </ClInclude>
     <ClInclude Include="xrMemory.h">
+      <Filter>Memory manager</Filter>
+    </ClInclude>
+    <ClInclude Include="FrameArena.h">
       <Filter>Memory manager</Filter>
     </ClInclude>
     <ClInclude Include="xrMemory_align.h">

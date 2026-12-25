@@ -322,9 +322,13 @@ IReader* open_chunk(void* ptr, u32 ID)
 
 		if ((dwType & (~CFS_CompressMark)) == ID)
 		{
-			u8* src_data = xr_alloc<u8>(dwSize);
+			u8* src_data = xr_alloc_raw<u8>(dwSize);
 			res = ReadFile(ptr, src_data, dwSize, &read_byte, 0);
 			VERIFY(res && (read_byte == dwSize));
+			if (!res)
+				read_byte = 0;
+			if (read_byte < dwSize)
+				ZeroMemory(src_data + read_byte, dwSize - read_byte);
 			if (dwType & CFS_CompressMark)
 			{
 				BYTE* dest;
@@ -1554,7 +1558,7 @@ void CLocatorAPI::file_from_archive(IReader*& R, LPCSTR fname, const file_open_d
 	}
 
 	// Compressed
-	u8* dest = xr_alloc<u8>(desc.size_real);
+	u8* dest = xr_alloc_raw<u8>(desc.size_real);
 	rtc_decompress(dest, desc.size_real, ptr + ptr_offs, desc.size_compressed);
 	R = xr_new<CTempReader>(dest, desc.size_real, 0);
 	UnmapViewOfFile(ptr);
@@ -1594,7 +1598,7 @@ void CLocatorAPI::copy_file_to_build(IWriter* W, IReader* r)
 void CLocatorAPI::copy_file_to_build(IWriter* W, CStreamReader* r)
 {
 	u32 buffer_size = r->length();
-	u8* buffer = xr_alloc<u8>(buffer_size);
+	u8* buffer = xr_alloc_raw<u8>(buffer_size);
 	r->r(buffer, buffer_size);
 	W->w(buffer, buffer_size);
 	xr_free(buffer);

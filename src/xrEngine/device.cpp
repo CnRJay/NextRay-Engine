@@ -4,6 +4,7 @@
 #include "xr_input.h"
 #include "../xrCore/profiler.h"
 #include "../xrCore/cpu_placement.h"
+#include "../xrCore/FrameArena.h"
 
 #pragma warning(disable:4995)
 // mmsystem.h
@@ -1062,6 +1063,7 @@ void CRenderDevice::on_idle()
 		// Stage 2: Hand Frame N submission + Present to the Dedicated Render Thread and immediately return for Frame N+1!
 		m_render_thread.Submit([this, pda_pending, reshade_active, legacy_svp_frame]()
 		{
+			FrameArena::Reset();
 #ifndef DEDICATED_SERVER
 			Statistic->RenderTOTAL_Real.FrameStart();
 			Statistic->RenderTOTAL_Real.Begin();
@@ -1507,6 +1509,7 @@ void CRenderDevice::FrameMove(bool bLatchShaderBus)
 
 	dwFrame++;
 	Core.dwFrame = dwFrame;
+	FrameArena::Reset();
 	renderdoc_poll_captures();
 	dwTimeContinual = TimerMM.GetElapsed_ms() - app_inactive_time;
 	if (psDeviceFlags.test(rsConstantFPS))

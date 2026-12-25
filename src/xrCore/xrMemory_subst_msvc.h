@@ -1,24 +1,24 @@
 #pragma once
 #include <memory>
 
-#ifdef DEBUG_MEMORY_NAME
-template <class T, typename... Args>
-IC T* xr_new(Args&&... args)
-{
-    T* ptr = (T*)Memory.mem_alloc(sizeof(T), typeid(T).name());
-    return new(ptr) T(std::forward<Args>(args)...);
-}
-
-#else // DEBUG_MEMORY_NAME
-
-// Update xr_new to look for this marker
+// Update xr_new to look for `using NoZeroMemoryNew = std::true_type;` in class
 template <typename T, typename = void>
 struct handles_own_init : std::false_type {};
 
 template <typename T>
 struct handles_own_init<T, std::void_t<typename T::NoZeroMemoryNew>> : T::NoZeroMemoryNew {};
 
-// Update xr_new to check for `using NoZeroMemoryNew` in class
+#ifdef DEBUG_MEMORY_NAME
+template <class T, typename... Args>
+IC T* xr_new(Args&&... args)
+{
+    constexpr bool bZero = !handles_own_init<T>::value;
+    T* ptr = (T*)Memory.mem_alloc(sizeof(T), typeid(T).name(), bZero);
+    return new(ptr) T(std::forward<Args>(args)...);
+}
+
+#else // DEBUG_MEMORY_NAME
+
 template <class T, typename... Args>
 IC T* xr_new(Args&&... args)
 {
@@ -144,7 +144,12 @@ xr_shared_ptr<T> xr_make_shared_with_deleter(T* ptr, D deleter)
 template <typename T, typename... ARGS>
 xr_unique_ptr<T> xr_make_unique(ARGS&&... args)
 {
-	void* TypeMem = Memory.mem_alloc(sizeof(T));
+	constexpr bool bZero = !handles_own_init<T>::value;
+	void* TypeMem = Memory.mem_alloc(sizeof(T)
+#ifdef DEBUG_MEMORY_NAME
+		, typeid(T).name()
+#endif
+		, bZero);
 	new (TypeMem)T(std::forward<ARGS>(args)...);
 	return xr_unique_ptr<T>(static_cast<T*>(TypeMem), xr_special_free<false, T>{});
 }

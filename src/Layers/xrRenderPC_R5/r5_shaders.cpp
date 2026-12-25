@@ -27,7 +27,7 @@ namespace
 					return E_FAIL;
 			}
 			const UINT sz = static_cast<UINT>(R->length());
-			void* buf = xr_malloc(sz + 1);
+			void* buf = xr_malloc_raw(sz + 1);
 			CopyMemory(buf, R->pointer(), sz);
 			static_cast<char*>(buf)[sz] = '\0';
 			FS.r_close(R);

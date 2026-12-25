@@ -2,6 +2,7 @@
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/irenderable.h"
 #include "../../xrEngine/xr_object.h"
+#include "../../xrCore/FrameArena.h"
 #include "FBasicVisual.h"
 
 #include "R_sun_support.h"
@@ -139,8 +140,9 @@ void CRender::extract_sun_cascades_static()
 	if (m_rt_sun_need_shafts)
 		m_sun_cascades[m_sun_cascades.size() - 1].reset_chain = true;
 
+	FrameArena::Scope arenaScope;
 	const u32 cascadeCount = (u32)m_sun_cascades.size();
-	xr_vector<u32> activeCascades;
+	xr_vector<u32, FrameArena::FrameArenaAllocator<u32>> activeCascades;
 	activeCascades.reserve(cascadeCount);
 	m_rt_sun_needs_render.assign(cascadeCount, 0);
 
@@ -154,14 +156,20 @@ void CRender::extract_sun_cascades_static()
 	if (!activeCascades.empty())
 	{
 		PROF_EVENT("Extract Cascades: Parallel Static Cull", PROF_CAT(Visibility));
-		if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled() && activeCascades.size() >= 2)
+		if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled() && activeCascades.size() >= 2 && activeCascades.size() <= 16)
 		{
-			tbb::parallel_for(tbb::blocked_range<size_t>(0, activeCascades.size(), 1),
-				[this, &activeCascades](const tbb::blocked_range<size_t>& r)
+			// Copy cascade indices to stack so TBB workers never read parent-thread FrameArena memory.
+			u32 parallelCascades[16];
+			const size_t parallelCount = activeCascades.size();
+			for (size_t i = 0; i < parallelCount; ++i)
+				parallelCascades[i] = activeCascades[i];
+
+			tbb::parallel_for(tbb::blocked_range<size_t>(0, parallelCount, 1),
+				[this, &parallelCascades](const tbb::blocked_range<size_t>& r)
 				{
 					for (size_t idx = r.begin(); idx < r.end(); ++idx)
 					{
-						sun::cascade& c = m_sun_cascades[activeCascades[idx]];
+						sun::cascade& c = m_sun_cascades[parallelCascades[idx]];
 						c.GMCascade.traverse(pOutdoorSector, c.cull_frustum, c.cull_COP, c.cull_xform);
 						c.GMCascade.r_dsgraph_capture_static();
 					}
@@ -273,10 +281,11 @@ void CRender::render_sun_cascades()
 
 	TargetMain->SetActive();
 
+	FrameArena::Scope arenaScope;
 	const u32 cascadeCount = (u32)m_sun_cascades.size();
-	xr_vector<u32> activeCascades;
+	xr_vector<u32, FrameArena::FrameArenaAllocator<u32>> activeCascades;
 	activeCascades.reserve(cascadeCount);
-	xr_vector<u8> needsRender;
+	xr_vector<u8, FrameArena::FrameArenaAllocator<u8>> needsRender;
 	needsRender.assign(cascadeCount, 0);
 
 	for (u32 i = 0; i < cascadeCount; ++i)
@@ -290,14 +299,20 @@ void CRender::render_sun_cascades()
 	{
 		PROF_EVENT("Render Cascades: Parallel Static Cull", PROF_CAT(Visibility));
 		phase = PHASE_SMAP;
-		if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled() && activeCascades.size() >= 2)
+		if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled() && activeCascades.size() >= 2 && activeCascades.size() <= 16)
 		{
-			tbb::parallel_for(tbb::blocked_range<size_t>(0, activeCascades.size(), 1),
-				[this, &activeCascades](const tbb::blocked_range<size_t>& r)
+			// Copy cascade indices to stack so TBB workers never read parent-thread FrameArena memory.
+			u32 parallelCascades[16];
+			const size_t parallelCount = activeCascades.size();
+			for (size_t i = 0; i < parallelCount; ++i)
+				parallelCascades[i] = activeCascades[i];
+
+			tbb::parallel_for(tbb::blocked_range<size_t>(0, parallelCount, 1),
+				[this, &parallelCascades](const tbb::blocked_range<size_t>& r)
 				{
 					for (size_t idx = r.begin(); idx < r.end(); ++idx)
 					{
-						sun::cascade& c = m_sun_cascades[activeCascades[idx]];
+						sun::cascade& c = m_sun_cascades[parallelCascades[idx]];
 						c.GMCascade.traverse(pOutdoorSector, c.cull_frustum, c.cull_COP, c.cull_xform);
 						c.GMCascade.r_dsgraph_capture_static();
 					}
@@ -412,8 +427,9 @@ bool CRender::prepare_sun_cascade(u32 cascade_ind)
 		}
 	}
 
+	FrameArena::Scope arenaScope;
 	CFrustum& cull_frustum = cascade.cull_frustum;
-	xr_vector<Fplane> cull_planes;
+	xr_vector<Fplane, FrameArena::FrameArenaAllocator<Fplane>> cull_planes;
 	Fvector3& cull_COP = cascade.cull_COP;
 	Fmatrix& cull_xform = cascade.cull_xform;
 
@@ -774,8 +790,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	light* fuckingsun = (light*)Lights.sun_adapted._get();
 	sun::cascade& cascade = m_sun_cascades[cascade_ind];
 
+	FrameArena::Scope arenaScope;
 	CFrustum& cull_frustum = cascade.cull_frustum;
-	xr_vector<Fplane> cull_planes;
+	xr_vector<Fplane, FrameArena::FrameArenaAllocator<Fplane>> cull_planes;
 	Fvector3& cull_COP = cascade.cull_COP;
 	Fmatrix& cull_xform = cascade.cull_xform;
 

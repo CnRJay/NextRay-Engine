@@ -6,6 +6,7 @@
 #pragma hdrstop
 
 #include "../../xrCore/xrSIMD.h"
+#include "../../xrCore/FrameArena.h"
 #include "DetailManager.h"
 #include <tbb/parallel_for.h>
 #include <tbb/blocked_range.h>
@@ -458,8 +459,9 @@ void CDetailManager::gpu_SlotUploadDecompressed(Slot& S)
 	if (totalItems == 0)
 		return;
 
+	FrameArena::Scope arenaScope;
 	const u32 numBlocks = (totalItems + kResidentBlockSize - 1u) / kResidentBlockSize;
-	xr_vector<SResidentBlockUpload> staged;
+	xr_vector<SResidentBlockUpload, FrameArena::FrameArenaAllocator<SResidentBlockUpload>> staged;
 	staged.resize(numBlocks);
 
 	u32 blkIdx = 0;
