@@ -1854,16 +1854,21 @@ namespace xrDX12
 		ID3D12DescriptorHeap* heaps[2] = { m_srvUavHeap.GetHeap(), m_samplerHeap.GetHeap() };
 		m_workerCmdLists[slot]->SetDescriptorHeaps(2, heaps);
 		m_workerCmdOpen[slot] = true;
+		m_workerCmdValid[slot] = false;
 		return m_workerCmdLists[slot].Get();
 	}
 
-	void CDx12Device::EndWorkerCommandList(uint32_t slot)
+	bool CDx12Device::EndWorkerCommandList(uint32_t slot)
 	{
 		if (slot >= kMaxWorkerCmdLists || !m_workerCmdOpen[slot] || !m_workerCmdLists[slot])
-			return;
+			return false;
 		FlushBarriers(m_workerCmdLists[slot].Get());
-		m_workerCmdLists[slot]->Close();
+		const HRESULT hr = m_workerCmdLists[slot]->Close();
 		m_workerCmdOpen[slot] = false;
+		m_workerCmdValid[slot] = SUCCEEDED(hr);
+		if (FAILED(hr))
+			Msg("! [DX12] EndWorkerCommandList(slot=%u) Close() failed (hr=0x%08X)", slot, static_cast<unsigned>(hr));
+		return m_workerCmdValid[slot];
 	}
 
 	void CDx12Device::SubmitWorkerCommandLists(const uint32_t* slots, uint32_t count)
@@ -1882,9 +1887,10 @@ namespace xrDX12
 		for (uint32_t i = 0; i < count && batchCount < (1u + kMaxWorkerCmdLists); ++i)
 		{
 			const uint32_t s = slots[i];
-			if (s < kMaxWorkerCmdLists && m_workerCmdLists[s] && !m_workerCmdOpen[s])
+			if (s < kMaxWorkerCmdLists && m_workerCmdLists[s] && !m_workerCmdOpen[s] && m_workerCmdValid[s])
 			{
 				batch[batchCount++] = m_workerCmdLists[s].Get();
+				m_workerCmdValid[s] = false;
 				++m_mtWorkerListsThisFrame;
 			}
 		}

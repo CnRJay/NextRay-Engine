@@ -297,6 +297,7 @@ public:
 	void extract_sun_cascades();
 	bool prepare_sun_cascade(u32 cascade_ind);
 	void draw_sun_cascade_smap(u32 cascade_ind);
+	void record_parallel_shadow_smaps(bool includeRain);
 	void shadowmap_sun_cascades();
 	void shadowmap_sun_cascade(u32 cascade_ind);
 	void render_sun_cascades();
@@ -313,6 +314,8 @@ public:
 	xr_vector<u8> m_rt_sun_needs_render;
 	xr_vector<u8> m_rt_sun_skipped_cascades;
 	bool    m_rt_sun_cascade_reused[3]{};
+	bool    m_rt_sun_cascade_precleared[3]{};
+	bool    m_rt_rain_precleared = false;
 	Fmatrix m_rt_sun_light_view[3]{};
 	Fmatrix m_rt_sun_light_proj[3]{};
 

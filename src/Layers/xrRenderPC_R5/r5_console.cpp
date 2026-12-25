@@ -10,6 +10,7 @@
 #include "../xrRenderDX12/dx12_pso_cache.h"
 #include "../xrRenderDX12/dx12_texture.h"
 #include "../xrRenderDX12/dx12_directstorage.h"
+#include "../xrRenderDX12/dx12_shadow_recorder.h"
 #include "../xrRenderPC_R4/r4_dxc_compiler.h"
 
 #include <atomic>
@@ -109,9 +110,11 @@ namespace
 				xrDX12::CDx12PsoCache::Instance().GetCachedMeshShaderCount(),
 				bStats.barriersQueued, bStats.barriersCoalesced, bStats.flushCalls,
 				dev.IsEnhancedBarriersActive() ? "ON" : "LEGACY");
-			Msg("* [DX12 R5] AsyncCompute: %s (%u dispatches/frame) | MT CmdLists: %s (%u worker lists/frame)",
+			uint32_t shWorkers = 0, shDraws = 0, shPrims = 0;
+			xrDX12::CDx12ShadowRecorder::GetLastFrameTelemetry(shWorkers, shDraws, shPrims);
+			Msg("* [DX12 R5] AsyncCompute: %s (%u dispatches/frame) | MT CmdLists: %s (%u worker lists/frame, shadowMT=%u lists / %u draws)",
 				dev.IsAsyncComputeAvailable() ? "ACTIVE" : "OFF", dev.GetLastFrameAsyncDispatches(),
-				(ps_r5_mt_cmdlist != 0) ? "ON" : "OFF", dev.GetLastFrameMtWorkerLists());
+				(ps_r5_mt_cmdlist != 0) ? "ON" : "OFF", dev.GetLastFrameMtWorkerLists(), shWorkers, shDraws);
 			Msg("* [DX12 R5] TexStream: %u tracked (%u full, %u uploads, saved %.1f MB) | DirectStorage: %s (%u file %.1fMB, %u mem %.1fMB)",
 				tsTracked, tsPromoted, tsCopyUploads, double(tsSavedBytes) / (1024.0 * 1024.0),
 				(dsAvail && ps_r5_directstorage) ? "ACTIVE" : "OFF",

@@ -131,6 +131,7 @@
     <ClInclude Include="..\xrRenderDX12\dx12_rhi_types.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_rt.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_shader.h" />
+    <ClInclude Include="..\xrRenderDX12\dx12_shadow_recorder.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_state.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_state_compat.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_texture.h" />
@@ -209,6 +210,7 @@
     <ClCompile Include="..\xrRenderDX12\dx12_sh_rt.cpp" />
     <ClCompile Include="..\xrRenderDX12\dx12_sh_texture.cpp" />
     <ClCompile Include="..\xrRenderDX12\dx12_shader.cpp" />
+    <ClCompile Include="..\xrRenderDX12\dx12_shadow_recorder.cpp" />
     <ClCompile Include="..\xrRenderDX12\dx12_state.cpp" />
     <ClCompile Include="..\xrRenderDX12\dx12_state_compat.cpp" />
     <ClCompile Include="..\xrRenderDX12\dx12_texture.cpp" />

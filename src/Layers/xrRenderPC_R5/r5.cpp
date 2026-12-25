@@ -12,6 +12,7 @@
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_rt.h"
 #include "../xrRenderDX12/dx12_backend.h"
+#include "../xrRenderDX12/dx12_shadow_recorder.h"
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRender/dxEnvironmentRender.h"
@@ -391,6 +392,7 @@ void CRender::destroy()
 	m_rain_smap_cache.valid = false;
 	CTextureStreamerDX12::Instance().DrainAndShutdown();
 	CMeshletManagerDX12::Instance().Destroy();
+	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
 	xr_delete(Wallmarks);
 	xr_delete(Details);

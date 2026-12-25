@@ -17,6 +17,7 @@
 #include "../xrRenderDX12/dx12_gpu_timeline.h"
 #include "../xrRenderDX12/dx12_allocator.h"
 #include "../xrRenderDX12/dx12_backend.h"
+#include "../xrRenderDX12/dx12_shadow_recorder.h"
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRender/dxEnvironmentRender.h"
@@ -877,6 +878,11 @@ void CRender::RenderSubmit()
 	}
 	xrDX12::CDx12TextureManager::Instance().ReleaseIdleSkies();
 	CTextureStreamerDX12::Instance().Update(Device.m_rt_view.dwFrame);
+	xrDX12::CDx12ShadowRecorder::BeginFrameTelemetry();
+	m_rt_sun_cascade_precleared[0] = false;
+	m_rt_sun_cascade_precleared[1] = false;
+	m_rt_sun_cascade_precleared[2] = false;
+	m_rt_rain_precleared = false;
 	svp_stats::frame_begin();
 	svp_stats::section_begin(svp_stats::SEC_FRAME);
 
@@ -2536,6 +2542,201 @@ bool CRender::prepare_sun_cascade(u32 cascade_ind)
 	return true;
 }
 
+void CRender::record_parallel_shadow_smaps(bool includeRain)
+{
+	auto& dxDev = xrDX12::CDx12Device::Instance();
+	if (!ps_r5_mt_cmdlist || !dxDev.IsMtCmdListAvailable() || !TargetMain)
+		return;
+	ID3D12GraphicsCommandList* mainCmd = dxDev.GetCommandList();
+	if (!mainCmd)
+		return;
+
+	struct SPendingJob
+	{
+		bool                                    isRain = false;
+		u32                                     cascadeIdx = 0;
+		xrDX12::CDx12RenderTarget*              smapRt = nullptr;
+		Fmatrix                                 viewProj = Fidentity;
+		xrDX12::CDx12ShadowRecorder::SRecordJob recJob{};
+	};
+
+	constexpr uint32_t kMaxJobs = xrDX12::CDx12Device::kMaxWorkerCmdLists;
+	SPendingJob pending[kMaxJobs]{};
+	uint32_t jobCount = 0;
+
+	auto isTargetUsed = [&](const xrDX12::CDx12RenderTarget* rt) -> bool
+	{
+		for (uint32_t i = 0; i < jobCount; ++i)
+			if (pending[i].smapRt == rt)
+				return true;
+		return false;
+	};
+
+	auto hasAnyStaticPasses = [](const CDSGraphManager& gm) -> bool
+	{
+		for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+			if (!gm.RGraph.mapStaticPasses[0][p].empty())
+				return true;
+		return false;
+	};
+
+	// 1. Dedicated Rain SMAP job (when dedicated rt_smap_rain needs rebuild this frame)
+	if (includeRain && !m_rt_rain_precleared && m_rt_rain_needs_smap &&
+		Lights.rain_light && TargetMain->rt_smap_rain && TargetMain->rt_smap_rain->pSurface)
+	{
+		auto* rainRt = TargetMain->rt_smap_rain->pSurface->renderTarget;
+		if (rainRt && rainRt->IsValid() && rainRt->IsDepth() && hasAnyStaticPasses(GMRainWet))
+		{
+			const light& rainLight = *Lights.rain_light;
+			const LONG minX = std::clamp<LONG>(LONG(rainLight.X.D.minX), 0, LONG(rainRt->GetWidth()));
+			const LONG minY = std::clamp<LONG>(LONG(rainLight.X.D.minY), 0, LONG(rainRt->GetHeight()));
+			const LONG maxX = std::clamp<LONG>(LONG(rainLight.X.D.maxX), minX, LONG(rainRt->GetWidth()));
+			const LONG maxY = std::clamp<LONG>(LONG(rainLight.X.D.maxY), minY, LONG(rainRt->GetHeight()));
+			if (maxX > minX && maxY > minY && jobCount < kMaxJobs)
+			{
+				SPendingJob& pj = pending[jobCount++];
+				pj.isRain = true;
+				pj.smapRt = rainRt;
+				pj.viewProj = rainLight.X.D.combine;
+				pj.recJob.dsvHandle = rainRt->GetDsvHandle();
+				pj.recJob.viewport = { float(minX), float(minY), float(maxX - minX), float(maxY - minY), 0.0f, 1.0f };
+				pj.recJob.scissor = { minX, minY, maxX, maxY };
+				pj.recJob.dsGraph = &GMRainWet;
+				pj.recJob.skipHwMeshletVisuals = false; // Rain SMAP never runs HW mesh shader shadows
+			}
+		}
+	}
+
+	// 2. Active Sun Cascade jobs with strictly disjoint DSV targets
+	if (m_rt_bSUN && !m_sun_cascades.empty() && TargetMain->rt_smap_depth)
+	{
+		const u32 cascadeLimit = std::min<u32>(static_cast<u32>(m_sun_cascades.size()), 3u);
+		const u32 farIdx = static_cast<u32>(m_sun_cascades.size()) - 1u;
+		const bool rtSunWillReplace = includeRain && (ps_r4_native_graphics && ps_r5_dxr &&
+			ps_r5_dxr_shadows && ps_r5_dxr_sun_replace && o.ssfx_sss &&
+			CDxrManagerDX12::Instance().IsReady() && !m_rt_svp);
+		const bool needFarForFroxels = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels != nullptr);
+		const bool hwMeshShadersReady = (ps_r4_meshlets && ps_r5_mesh_shaders &&
+			CMeshletManagerDX12::Instance().IsReady() && CMeshletManagerDX12::Instance().IsHwMeshShadersReady());
+
+		for (u32 ci = 0; ci < cascadeLimit && jobCount < kMaxJobs; ++ci)
+		{
+			if (m_rt_sun_cascade_reused[ci] || m_rt_sun_cascade_precleared[ci])
+				continue;
+			if (rtSunWillReplace && (ci < farIdx || !needFarForFroxels || !sun_cascade_cache(ci)))
+				continue;
+
+			ref_rt& smapTarget = sun_cascade_smap(ci);
+			auto* smapRt = (smapTarget && smapTarget->pSurface) ? smapTarget->pSurface->renderTarget : nullptr;
+			if (!smapRt || !smapRt->IsValid() || !smapRt->IsDepth())
+				continue;
+			// CRITICAL: never dispatch two workers onto the same DSV (e.g. when r4_sun_cascade_cache == 0)
+			if (isTargetUsed(smapRt))
+				continue;
+			if (!hasAnyStaticPasses(m_sun_cascades[ci].GMCascade))
+				continue;
+
+			SPendingJob& pj = pending[jobCount++];
+			pj.isRain = false;
+			pj.cascadeIdx = ci;
+			pj.smapRt = smapRt;
+			pj.viewProj = m_sun_cascades[ci].xform;
+			pj.recJob.dsvHandle = smapRt->GetDsvHandle();
+			pj.recJob.viewport = { 0.0f, 0.0f, float(smapRt->GetWidth()), float(smapRt->GetHeight()), 0.0f, 1.0f };
+			pj.recJob.scissor = { 0, 0, LONG(smapRt->GetWidth()), LONG(smapRt->GetHeight()) };
+			pj.recJob.dsGraph = &m_sun_cascades[ci].GMCascade;
+			pj.recJob.skipHwMeshletVisuals = hwMeshShadersReady;
+		}
+	}
+
+	// Only pay command-list split overhead when >= 2 disjoint SMAP targets can record in parallel
+	if (jobCount < 2)
+		return;
+
+	// 3. Main/Render-thread setup: pre-warm PSOs, pre-upload per-job CBVs, open worker command lists
+	const uint32_t frameSlot = dxDev.GetFrameIndex();
+	for (uint32_t j = 0; j < jobCount; ++j)
+	{
+		if (!xrDX12::CDx12ShadowRecorder::PrewarmPsos(pending[j].smapRt->GetFormat(), pending[j].recJob.psos))
+			return;
+		if (!xrDX12::CDx12ShadowRecorder::UploadViewProjCB(frameSlot, pending[j].viewProj, pending[j].recJob.cbGpuAddr))
+			return;
+	}
+
+	uint32_t openedCount = 0;
+	for (uint32_t j = 0; j < jobCount; ++j)
+	{
+		ID3D12GraphicsCommandList* wCmd = dxDev.BeginWorkerCommandList(j);
+		if (!wCmd)
+		{
+			for (uint32_t k = 0; k < openedCount; ++k)
+				dxDev.EndWorkerCommandList(k);
+			return;
+		}
+		pending[j].recJob.cmdList = wCmd;
+		++openedCount;
+	}
+
+	PIX_EVENT(MT_SHADOW_STATIC_RECORD);
+
+	// 4. Transition & clear all disjoint SMAP DSVs on m_directCmdList in one coalesced barrier batch
+	//    so ClearDepthStencilView executes strictly BEFORE worker command lists in ExecuteCommandLists.
+	for (uint32_t j = 0; j < jobCount; ++j)
+		pending[j].smapRt->TransitionTo(mainCmd, xrDX12::EResourceState::DepthWrite);
+	dxDev.FlushBarriers(mainCmd);
+	for (uint32_t j = 0; j < jobCount; ++j)
+	{
+		pending[j].smapRt->ClearDepthStencil(mainCmd, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0);
+		if (pending[j].isRain)
+			m_rt_rain_precleared = true;
+		else
+			m_rt_sun_cascade_precleared[pending[j].cascadeIdx] = true;
+	}
+
+	// 5. Parallel TBB command recording onto disjoint worker command lists
+	xrDX12::CDx12ShadowRecorder::SRecordStats jobStats[kMaxJobs]{};
+	bool jobClosedOk[kMaxJobs]{};
+	tbb::parallel_for(tbb::blocked_range<uint32_t>(0, jobCount, 1),
+		[&](const tbb::blocked_range<uint32_t>& r)
+		{
+			for (uint32_t j = r.begin(); j < r.end(); ++j)
+			{
+				xrDX12::CDx12ShadowRecorder recorder;
+				jobStats[j] = recorder.RecordStaticOpaque(pending[j].recJob);
+				jobClosedOk[j] = dxDev.EndWorkerCommandList(j);
+			}
+		});
+
+	// 6. Submit only worker lists that closed cleanly and actually recorded draws
+	uint32_t submitSlots[kMaxJobs]{};
+	uint32_t submitCount = 0;
+	uint32_t totalDraws = 0;
+	uint32_t totalPrims = 0;
+	uint32_t totalVerts = 0;
+	for (uint32_t j = 0; j < jobCount; ++j)
+	{
+		if (jobClosedOk[j] && jobStats[j].draws > 0)
+		{
+			submitSlots[submitCount++] = j;
+			totalDraws += jobStats[j].draws;
+			totalPrims += jobStats[j].primitives;
+			totalVerts += jobStats[j].vertices;
+		}
+	}
+
+	if (submitCount > 0)
+	{
+		dxDev.SubmitWorkerCommandLists(submitSlots, submitCount);
+		RCache.MarkRTDirty();
+		RCache.stat.calls += totalDraws;
+		RCache.stat.polys += totalPrims;
+		RCache.stat.verts += totalVerts;
+		RCache.stat.r.s_static.dips += totalDraws;
+		RCache.stat.r.s_static.verts += totalVerts;
+		xrDX12::CDx12ShadowRecorder::AddFrameTelemetry(submitCount, totalDraws, totalPrims);
+	}
+}
+
 void CRender::draw_sun_cascade_smap(u32 cascade_ind)
 {
 	PIX_EVENT(SE_SUN_SMAP);
@@ -2560,47 +2761,65 @@ void CRender::draw_sun_cascade_smap(u32 cascade_ind)
 
 	phase = PHASE_SMAP;
 	ref_rt& smapTarget = sun_cascade_smap(cascade_ind);
+	const bool workerPrecleared = (cascade_ind < 3 && m_rt_sun_cascade_precleared[cascade_ind]);
+
+	bool hasStaticRemaining = false;
+	for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+		if (!cascade.GMCascade.RGraph.mapStaticPasses[0][p].empty()) { hasStaticRemaining = true; break; }
+	bool hasDynamicRemaining = false;
+	for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+		if (!cascade.GMCascade.RGraph.mapDynamicPasses[0][p].empty()) { hasDynamicRemaining = true; break; }
+	const bool wantGrassShadows = (Details && Details->dtSlots && psDeviceFlags2.test(rsGrassShadow) &&
+		cascade_ind <= ps_ssfx_grass_shadows.x && (hasStaticRemaining || hasDynamicRemaining || workerPrecleared));
+
 	xrDX12::CDx12Backend::Instance().ResetScissor();
-	TargetMain->phase_smap_spot_clear(smapTarget);
+	if (!workerPrecleared)
+		TargetMain->phase_smap_spot_clear(smapTarget);
+
+	if (!hasStaticRemaining && !hasDynamicRemaining && !wantGrassShadows)
+		return;
+
 	TargetMain->phase_smap_direct(fuckingsun, smapTarget, subPhase);
 
-	const bool hasDeferredShadows = !cascade.GMCascade.RGraph.mapStaticPasses[0][0].empty() ||
-		!cascade.GMCascade.RGraph.mapDynamicPasses[0][0].empty();
-	if (hasDeferredShadows)
+	auto* smapRtPtr = (smapTarget && smapTarget->pSurface) ? smapTarget->pSurface->renderTarget : nullptr;
+	if (hasStaticRemaining && ps_r4_meshlets && CMeshletManagerDX12::Instance().IsReady())
 	{
-		auto* smapRtPtr = (smapTarget && smapTarget->pSurface) ? smapTarget->pSurface->renderTarget : nullptr;
-		if (ps_r4_meshlets && CMeshletManagerDX12::Instance().IsReady() && !cascade.GMCascade.RGraph.mapStaticPasses[0][0].empty())
+		// Ortho frustum-only meshlet culling (cone cull disabled for shadow maps to match R4 R_sun.cpp)
+		const bool hwOk = CMeshletManagerDX12::Instance().DispatchShadowMeshShaders(
+			smapRtPtr, cascade.xform, Device.m_rt_view.vCameraPosition, fuckingsun->direction, false);
+		if (!hwOk)
 		{
-			// Ortho frustum-only meshlet culling (cone cull disabled for shadow maps to match R4 R_sun.cpp)
-			const bool hwOk = CMeshletManagerDX12::Instance().DispatchShadowMeshShaders(
-				smapRtPtr, cascade.xform, Device.m_rt_view.vCameraPosition, fuckingsun->direction, false);
-			if (!hwOk)
-			{
-				CMeshletManagerDX12::Instance().DispatchCull(
-					cascade.xform, Device.m_rt_view.vCameraPosition, true, fuckingsun->direction,
-					xrDX12::NativePass::SSrvBind::Null(), Fidentity, Fidentity, Fidentity, 0u, 0u, 0u,
-					false, false);
-			}
-			TargetMain->phase_smap_direct(fuckingsun, smapTarget, subPhase);
+			CMeshletManagerDX12::Instance().DispatchCull(
+				cascade.xform, Device.m_rt_view.vCameraPosition, true, fuckingsun->direction,
+				xrDX12::NativePass::SSrvBind::Null(), Fidentity, Fidentity, Fidentity, 0u, 0u, 0u,
+				false, false);
 		}
-		RCache.set_CullMode(CULL_CCW);
-		RCache.arm_smap_null_ps(ps_r__smap_null_ps != 0);
-		RCache.set_xform_world(Fidentity);
-		RCache.set_xform_view(Fidentity);
-		RCache.set_xform_project(fuckingsun->X.D.combine);
-		cascade.GMCascade.r_dsgraph_render_static(0, true);
-		CMeshletManagerDX12::Instance().EndCullPass();
-		cascade.GMCascade.r_dsgraph_render_dynamic(0, true);
-		RCache.arm_smap_null_ps(false);
+		TargetMain->phase_smap_direct(fuckingsun, smapTarget, subPhase);
+	}
 
-		// Grass shadows into sun cascades (matches R4 R_sun.cpp)
-		if (Details && Details->dtSlots && psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
-		{
-			Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
-			Details->hw_Run_Begin(&cascade.cull_frustum, cascade_ind);
-			Details->Render();
-			Details->hw_Run_End();
-		}
+	RCache.set_CullMode(CULL_CCW);
+	RCache.set_xform_world(Fidentity);
+	RCache.set_xform_view(Fidentity);
+	RCache.set_xform_project(fuckingsun->X.D.combine);
+
+	if (hasStaticRemaining || hasDynamicRemaining)
+	{
+		RCache.arm_smap_null_ps(ps_r__smap_null_ps != 0);
+		if (hasStaticRemaining)
+			cascade.GMCascade.r_dsgraph_render_static(0, true);
+		CMeshletManagerDX12::Instance().EndCullPass();
+		if (hasDynamicRemaining)
+			cascade.GMCascade.r_dsgraph_render_dynamic(0, true);
+		RCache.arm_smap_null_ps(false);
+	}
+
+	// Grass shadows into sun cascades (matches R4 R_sun.cpp)
+	if (wantGrassShadows)
+	{
+		Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
+		Details->hw_Run_Begin(&cascade.cull_frustum, cascade_ind);
+		Details->Render();
+		Details->hw_Run_End();
 	}
 }
 
@@ -2665,8 +2884,13 @@ void CRender::render_sun_cascades()
 				c.GMCascade.r_dsgraph_capture_static();
 				m_rt_sun_skipped_cascades[i] = 0;
 			}
-			render_sun_cascade(i);
 		}
+
+		// Record eligible static opaque shadow geometry across disjoint cascade DSVs in parallel
+		record_parallel_shadow_smaps(false);
+
+		for (u32 i = 0; i < m_sun_cascades.size(); ++i)
+			render_sun_cascade(i);
 	}
 
 	// Advance light stencil marker so dynamic lights don't collide with sun stencil mask
@@ -3594,13 +3818,25 @@ void CRender::shadowmap_rain_submit()
 		return;
 
 	PIX_EVENT(RENDER_RAIN_SMAP);
+	if (useDedicated && m_rt_rain_needs_smap && m_rt_bSUN && !m_rt_rain_precleared)
+		record_parallel_shadow_smaps(true);
+
 	light& RainLight = *Lights.rain_light;
 	// Clear depth so leftovers never read as a roof and keep the ground dry
-	TargetMain->phase_smap_spot_clear(smap);
-	const bool bHasGeom = !GMRainWet.RGraph.mapStaticPasses[0][0].empty() ||
-		!GMRainWet.RGraph.mapDynamicPasses[0][0].empty() ||
-		!GMRainWet.RGraph.mapStaticPasses[1][0].empty() ||
-		!GMRainWet.RGraph.mapDynamicPasses[1][0].empty();
+	if (!m_rt_rain_precleared)
+		TargetMain->phase_smap_spot_clear(smap);
+	bool bHasGeom = false;
+	for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+	{
+		if (!GMRainWet.RGraph.mapStaticPasses[0][p].empty() ||
+			!GMRainWet.RGraph.mapDynamicPasses[0][p].empty() ||
+			!GMRainWet.RGraph.mapStaticPasses[1][p].empty() ||
+			!GMRainWet.RGraph.mapDynamicPasses[1][p].empty())
+		{
+			bHasGeom = true;
+			break;
+		}
+	}
 	if (bHasGeom)
 	{
 		phase = PHASE_SMAP;

@@ -88,7 +88,7 @@ namespace xrDX12
 		static constexpr uint32_t  kMaxWorkerCmdLists = 4;
 		bool                       IsMtCmdListAvailable() const;
 		ID3D12GraphicsCommandList* BeginWorkerCommandList(uint32_t slot);
-		void                       EndWorkerCommandList(uint32_t slot);
+		bool                       EndWorkerCommandList(uint32_t slot);
 		void                       SubmitWorkerCommandLists(const uint32_t* slots, uint32_t count);
 		uint32_t                   GetLastFrameMtWorkerLists() const { return m_lastFrameMtWorkerLists; }
 
@@ -257,6 +257,7 @@ namespace xrDX12
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList7>  m_workerCmdLists7[kMaxWorkerCmdLists];
 		CDx12BarrierBatcher                                 m_workerBarriers[kMaxWorkerCmdLists];
 		bool                                                m_workerCmdOpen[kMaxWorkerCmdLists]{};
+		bool                                                m_workerCmdValid[kMaxWorkerCmdLists]{};
 		uint32_t                                            m_mtWorkerListsThisFrame = 0;
 		uint32_t                                            m_lastFrameMtWorkerLists = 0;
 
