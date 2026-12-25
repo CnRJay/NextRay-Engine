@@ -251,12 +251,53 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 				Parent->Matrix_Prev[svp].set(Parent->Matrix_Temp[svp]);
 				Parent->Matrix_Temp[svp].set(RCache.xforms.m_w);
 
+				// Detect multi-frame bone refresh gaps on LOD-throttled skeletons so DLSS/FSR/TAA
+				// never sees a 6x+ limb velocity spike on the single frame bones jump forward.
+				u32 bone_gap = 1u;
+				if (arena_bones)
+					bone_gap = Parent->m_rt_bone_gap;
+				else if (Parent->UCalc_UpdateFrame.load(std::memory_order_relaxed) == cur_frame)
+					bone_gap = Parent->UCalc_UpdateGap.load(std::memory_order_relaxed);
+
 				// Save bone matrix to use in the next frame
-				for (u16 b = 0; b < Parent->LL_BoneCount(); b++)
+				if (bone_gap <= 1u)
 				{
-					CBoneInstance& Bone = Parent->LL_GetBoneInstance(b);
-					Bone.mRenderTransform_prev[svp].set(Bone.mRenderTransform_temp[svp]);
-					Bone.mRenderTransform_temp[svp].set(get_bone_xform(b));
+					for (u16 b = 0; b < Parent->LL_BoneCount(); b++)
+					{
+						CBoneInstance& Bone = Parent->LL_GetBoneInstance(b);
+						Bone.mRenderTransform_prev[svp].set(Bone.mRenderTransform_temp[svp]);
+						Bone.mRenderTransform_temp[svp].set(get_bone_xform(b));
+					}
+				}
+				else if (bone_gap > 16u)
+				{
+					// Large multi-frame gap: snap local bone prev = curr while preserving true
+					// 1-frame world root motion (Matrix_Prev -> Matrix_Temp).
+					for (u16 b = 0; b < Parent->LL_BoneCount(); b++)
+					{
+						CBoneInstance& Bone = Parent->LL_GetBoneInstance(b);
+						const Fmatrix& cur_bone = get_bone_xform(b);
+						Bone.mRenderTransform_prev[svp].set(cur_bone);
+						Bone.mRenderTransform_temp[svp].set(cur_bone);
+					}
+				}
+				else
+				{
+					// Scale multi-frame bone jump down to an equivalent 1-frame delta:
+					// prev = lerp(old_temp, cur_bone, 1 - 1/gap) => (cur_bone - prev) = (cur_bone - old_temp) / gap.
+					const float t = 1.0f - (1.0f / float(bone_gap));
+					for (u16 b = 0; b < Parent->LL_BoneCount(); b++)
+					{
+						CBoneInstance& Bone = Parent->LL_GetBoneInstance(b);
+						const Fmatrix& old_bone = Bone.mRenderTransform_temp[svp];
+						const Fmatrix& cur_bone = get_bone_xform(b);
+						Fmatrix& dst = Bone.mRenderTransform_prev[svp];
+						dst.i.lerp(old_bone.i, cur_bone.i, t); dst._14_ = 0.f;
+						dst.j.lerp(old_bone.j, cur_bone.j, t); dst._24_ = 0.f;
+						dst.k.lerp(old_bone.k, cur_bone.k, t); dst._34_ = 0.f;
+						dst.c.lerp(old_bone.c, cur_bone.c, t); dst._44_ = 1.f;
+						Bone.mRenderTransform_temp[svp].set(cur_bone);
+					}
 				}
 			}
 			else

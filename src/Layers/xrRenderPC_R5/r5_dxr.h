@@ -372,6 +372,7 @@ private:
 		u32                        vertCount = 0, triCount = 0;
 		u32                        lastUsed = 0;
 		u32                        refits = 0;
+		u32                        poseGen = 0;
 		bool                       built = false;
 	};
 	struct SDxrSkinCopy

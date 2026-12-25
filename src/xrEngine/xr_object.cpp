@@ -107,10 +107,16 @@ void CObject::cNameVisual_set(shared_str N)
 
 #ifdef OPTIMIZE_CALCULATE_BONES
 		if (new_k)
+		{
+			xrCriticalSectionGuard g(new_k->UCalc_Mutex);
 			new_k->spatialParent = SpatialComponent;
+		}
 
 		if (old_k)
+		{
+			xrCriticalSectionGuard g(old_k->UCalc_Mutex);
 			old_k->spatialParent = nullptr;
+		}
 #endif
 
 		if (old_k && new_k)
@@ -128,9 +134,12 @@ void CObject::cNameVisual_set(shared_str N)
 #ifdef OPTIMIZE_CALCULATE_BONES
 		if (renderable.visual)
 		{
-			IKinematics* new_k = renderable.visual->dcast_PKinematics();
-			if (new_k)
-				new_k->spatialParent = nullptr;
+			IKinematics* old_k = renderable.visual->dcast_PKinematics();
+			if (old_k)
+			{
+				xrCriticalSectionGuard g(old_k->UCalc_Mutex);
+				old_k->spatialParent = nullptr;
+			}
 		}
 #endif
 

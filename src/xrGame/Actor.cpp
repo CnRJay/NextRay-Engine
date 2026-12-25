@@ -266,6 +266,9 @@ CActor::CActor() : CEntityAlive(), current_ik_cam_shift(0)
 	m_bDelayDrawPickupItems = false;
 
 	m_FPCam = NULL;
+
+	if (SpatialComponent)
+		SpatialComponent->canOptimizeCalculateBones = false;
 }
 
 

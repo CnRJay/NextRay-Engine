@@ -970,17 +970,28 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 		if (!skin || std::any_of(jobs.begin(), jobs.end(), [skin](const SJob& j) { return j.skin == skin; }))
 			continue;
 		const u32 slot = u32(skin - m_skins.data());
-		if (skin->built && dynInstances[i].distSq > 15.0f * 15.0f && ((frameIndex + slot) & 1u))
-			continue;
-
 		CKinematics* K = dynInstances[i].skeleton;
 		const u32 boneCount = K->LL_BoneCount();
 		if (boneCount == 0u || boneCount > 256u)
 			continue;
+
+		const bool hasArena = g_rt_bone_arena.active &&
+			K->m_rt_bone_frame == g_rt_bone_arena.frame_id &&
+			K->m_rt_bone_count == boneCount;
+		u32 curGen = hasArena ? K->m_rt_bone_pose_gen : K->GetBonePoseGen();
+		if (skin->built && skin->poseGen == curGen)
+			continue;
+
+		// Keep every-other-frame BLAS throttling for far skeletons updating every frame (gap <= 1),
+		// but never delay a throttled skeleton (gap > 1) on the exact frame it refreshes its pose.
+		const u32 boneGap = hasArena ? K->m_rt_bone_gap : K->GetBoneUpdateGap();
+		if (skin->built && dynInstances[i].distSq > 15.0f * 15.0f && boneGap <= 1u && ((frameIndex + slot) & 1u))
+			continue;
+
 		pose.resize(boneCount * 12u);
 		auto setBone = [](u32 b, const Fmatrix& m) { CopyFmatrixToDxrTransform(m, reinterpret_cast<float(*)[4]>(&pose[b * 12u])); };
 		bool usedArena = false;
-		if (g_rt_bone_arena.active && K->m_rt_bone_frame == g_rt_bone_arena.frame_id && K->m_rt_bone_count == boneCount)
+		if (hasArena)
 		{
 			xrCriticalSectionGuard guard(&g_rt_bone_arena.lock);
 			if (size_t(K->m_rt_bone_offset) + size_t(boneCount) <= g_rt_bone_arena.matrices.size())
@@ -993,11 +1004,15 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 		if (!usedArena)
 		{
 			xrCriticalSectionGuard guard(&K->UCalc_Mutex);
+			curGen = K->GetBonePoseGen();
 			for (u32 b = 0; b < boneCount; ++b)
 				setBone(b, K->LL_GetBoneInstance(u16(b)).mRenderTransform);
 		}
 		if (skin->built && skin->pose == pose)
+		{
+			skin->poseGen = curGen;
 			continue;
+		}
 
 		// Refitting slowly makes the shape slower to trace, so build it again now and then
 		const bool refit = skin->built && skin->refits < 64u + slot % 16u;
@@ -1014,6 +1029,7 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 		jobs.push_back({ skin, cb.gpuAddr, scratchUsed, refit });
 		scratchUsed += scratchBytes;
 		skin->pose = pose;
+		skin->poseGen = curGen;
 		skin->refits = refit ? skin->refits + 1u : 0u;
 		skin->built = true;
 	}

@@ -166,6 +166,7 @@ protected:
 
 	u32 dwFrame; // The model itself
 	u32 dwFrameTL; // Top level
+	u32 cached_pose_gen; // Last K->GetBonePoseGen() built into elements
 
 	xrSRWLock build_lock;
 

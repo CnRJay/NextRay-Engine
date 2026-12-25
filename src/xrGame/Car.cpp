@@ -121,6 +121,9 @@ CCar::CCar()
 	m_on_before_engine_callback = NULL;
 	m_car_drone = nullptr;
 #endif
+
+	if (SpatialComponent)
+		SpatialComponent->canOptimizeCalculateBones = false;
 }
 
 CCar::~CCar(void)

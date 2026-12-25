@@ -124,6 +124,9 @@ CWeaponStatMgun::CWeaponStatMgun()
 #endif
 
 	p_overheat = NULL;
+
+	if (SpatialComponent)
+		SpatialComponent->canOptimizeCalculateBones = false;
 }
 
 CWeaponStatMgun::~CWeaponStatMgun()

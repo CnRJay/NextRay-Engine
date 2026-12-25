@@ -178,6 +178,9 @@ CWeapon::CWeapon()
 	bullet_cnt = 0;
 	IsCustomReloadAvaible = false;
 	temperature = 0.f;	//--DSR-- SilencerOverheat
+
+	if (SpatialComponent)
+		SpatialComponent->canOptimizeCalculateBones = false;
 }
 
 extern int scope_2dtexactive; //crookr

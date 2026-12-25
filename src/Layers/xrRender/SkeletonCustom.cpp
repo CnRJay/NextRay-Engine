@@ -447,6 +447,9 @@ void CKinematics::Copy(dxRender_Visual* P)
 		LL_GetChild(i)->SetParent(this);
 
 	CalculateBones_Invalidate();
+	UCalc_UpdateFrame.store(u32(-1), std::memory_order_relaxed);
+	UCalc_UpdateGap.store(1u, std::memory_order_relaxed);
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 	CurrentFrame[0] = 0;
 	CurrentFrame[1] = 0;
 	Matrix_Prev[0].identity();
@@ -460,6 +463,7 @@ void CKinematics::Copy(dxRender_Visual* P)
 void CKinematics::CalculateBones_Invalidate()
 {
 	UCalc_Time = 0x0;
+	UCalc_SkipFrame.store(u32(-1), std::memory_order_relaxed);
 	UCalc_Visibox = psSkeletonUpdate;
 }
 
@@ -477,6 +481,9 @@ void CKinematics::Spawn()
 	Matrix_Temp[1].identity();
 	Update_Callback = NULL;
 	CalculateBones_Invalidate();
+	UCalc_UpdateFrame.store(u32(-1), std::memory_order_relaxed);
+	UCalc_UpdateGap.store(1u, std::memory_order_relaxed);
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 	// wallmarks
 	ClearWallmarks();
 	Visibility_Invalidate();
@@ -486,6 +493,12 @@ void CKinematics::Spawn()
 void CKinematics::Depart()
 {
 	inherited::Depart();
+#ifdef OPTIMIZE_CALCULATE_BONES
+	{
+		xrCriticalSectionGuard guard(&UCalc_Mutex);
+		spatialParent = nullptr;
+	}
+#endif
 	// wallmarks
 	ClearWallmarks();
 
@@ -556,6 +569,7 @@ void CKinematics::LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive)
 			LL_SetBoneVisible((*C)->GetSelfID(), val, bRecursive);
 	}
 	Visibility_Invalidate();
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 }
 
 void CKinematics::LL_SetBonesVisible(u64 mask)
@@ -584,6 +598,7 @@ void CKinematics::LL_SetBonesVisible(u64 mask)
 	}
 	CalculateBones_Invalidate();
 	Visibility_Invalidate();
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 }
 
 bool CKinematics::CopyBonesFrom(IKinematics* _from)
@@ -657,6 +672,7 @@ bool CKinematics::CopyBonesFrom(IKinematics* _from)
 	// Bounds of the copied pose
 	vis.box = from->vis.box;
 	vis.sphere = from->vis.sphere;
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 
 	return true;
 }

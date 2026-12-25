@@ -19,6 +19,7 @@
 //#include "R_Backend.h"
 
 #include "../build_config_defines.h"
+#include "../xrCDB/Frustum.h"
 
 #define VIEWPORT_NEAR  Device.ViewportNear //0.2f
 #define R_VIEWPORT_NEAR 0.005f
@@ -32,9 +33,6 @@ constexpr float UI_3D_ICON_FAR_PLANE = 100.f;
 constexpr float UI_3D_ICON_DISTANCE = 10.f;
 
 #define DEVICE_RESET_PRECACHE_FRAME_COUNT 10
-
-// demonized: toggle bone optimization
-//#define OPTIMIZE_CALCULATE_BONES
 
 #include "../Include/xrRender/FactoryPtr.h"
 #include "../Include/xrRender/RenderDeviceRender.h"
@@ -121,9 +119,24 @@ public:
 	Fmatrix mProject_saved;
 	Fmatrix mFullTransform_saved;
 
-	// Dedicated camera snapshot for CalculateBonesThread so same-frame SVP SetActive flips cannot race with it.
-	Fvector vCameraPosition_bones;
-	Fmatrix mFullTransform_bones;
+	// Dedicated camera & frustum snapshot for CalculateBonesThread / CKinematics::CalculateBones.
+	// Written once per frame on Main Thread before spawning CalculateBonesThread; read lock-free by workers.
+	struct SBonesViewSnapshot
+	{
+		Fvector  cam_pos = { 0.f, 0.f, 0.f };
+		Fvector  cam_right = { 1.f, 0.f, 0.f };
+		Fmatrix  full_transform = Fidentity;
+		float    tan_half_fov = 1.f;
+		CFrustum frustum;
+
+		bool     svp_valid = false;
+		Fvector  svp_cam_pos = { 0.f, 0.f, 0.f };
+		Fvector  svp_cam_right = { 1.f, 0.f, 0.f };
+		Fmatrix  svp_full_transform = Fidentity;
+		float    svp_tan_half_fov = 1.f;
+		CFrustum svp_frustum;
+	};
+	SBonesViewSnapshot m_bones_view;
 
 	float fFOV;
 	float fASPECT;
@@ -666,6 +679,7 @@ public:
 	};
 	SRenderViewSnapshot m_rt_view;
 
+	void SnapshotBonesView();
 	void SnapshotRenderFrame();
 	void FlushRenderThread() { m_render_thread.Wait(); }
 	bool IsDecoupledRenderActive() const noexcept { return (ps_r__mt_decouple != 0 && m_render_thread.IsRunning()) || m_render_thread.IsBusy(); }

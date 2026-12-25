@@ -66,6 +66,9 @@ DLL_Pure* CHudItem::_construct()
 	m_object = smart_cast<CPhysicItem*>(this);
 	VERIFY(m_object);
 
+	if (m_object && m_object->SpatialComponent)
+		m_object->SpatialComponent->canOptimizeCalculateBones = false;
+
 	m_item = smart_cast<CInventoryItem*>(this);
 	VERIFY(m_item);
 

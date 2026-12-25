@@ -163,6 +163,7 @@ public:
 #ifdef OPTIMIZE_CALCULATE_BONES
 	IC bool canBeOptimized()
 	{
+		xrCriticalSectionGuard g(UCalc_Mutex);
 		return spatialParent && spatialParent->canOptimizeCalculateBones;
 	}
 #endif
@@ -186,7 +187,11 @@ protected:
 	accel* bone_map_P; // bones  associations	(shared)	- sorted by name-pointer
 
 	BOOL Update_Visibility;
-	std::atomic<u32> UCalc_Time;
+	std::atomic<u32> UCalc_Time{ 0 };
+	std::atomic<u32> UCalc_SkipFrame{ u32(-1) };
+	std::atomic<u32> UCalc_UpdateFrame{ u32(-1) };
+	std::atomic<u32> UCalc_UpdateGap{ 1 };
+	std::atomic<u32> m_bone_pose_gen{ 1 };
 	std::atomic<bool> UCalc_Busy{false}; // UCalc_Time is stamped but the bones are still being written
 	s32 UCalc_Visibox;
 	u32 Visibox_frame = 0;
@@ -392,12 +397,16 @@ public:
 	// Main functionality
 	virtual void CalculateBones(BOOL bForceExact = FALSE); // Recalculate skeleton
 	void CalculateBones_Invalidate();
+	virtual u32 GetBonePoseGen() const noexcept override { return m_bone_pose_gen.load(std::memory_order_acquire); }
+	u32 GetBoneUpdateGap() const noexcept { return UCalc_UpdateGap.load(std::memory_order_relaxed); }
 	bool CopyBonesFrom(IKinematics* from);
 
 	// Per-frame frozen bone palette snapshot for the decoupled Render Thread.
 	u32 m_rt_bone_frame = u32(-1);
 	u32 m_rt_bone_offset = 0;
 	u16 m_rt_bone_count = 0;
+	u32 m_rt_bone_gap = 1;
+	u32 m_rt_bone_pose_gen = 0;
 	void SnapshotBonesForRT()
 	{
 		if (!g_rt_bone_arena.active || m_rt_bone_frame == g_rt_bone_arena.frame_id || !bone_instances || !bones_size)
@@ -413,6 +422,11 @@ public:
 			g_rt_bone_arena.matrices[offset + i] = bone_instances[i].mRenderTransform;
 		m_rt_bone_offset = offset;
 		m_rt_bone_count = count;
+		const u32 upd_frame = UCalc_UpdateFrame.load(std::memory_order_relaxed);
+		m_rt_bone_gap = (upd_frame == g_rt_bone_arena.frame_id)
+			? UCalc_UpdateGap.load(std::memory_order_relaxed)
+			: 1u;
+		m_rt_bone_pose_gen = m_bone_pose_gen.load(std::memory_order_acquire);
 		m_rt_bone_frame = g_rt_bone_arena.frame_id;
 	}
 

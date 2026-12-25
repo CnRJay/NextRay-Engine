@@ -139,6 +139,7 @@ CCF_Skeleton::CCF_Skeleton(CObject* O) : ICollisionForm(O, cftObject)
 	cached_visual_tl = pVisual;
 	dwFrame = 0;
 	dwFrameTL = 0;
+	cached_pose_gen = 0;
 }
 
 CCF_Skeleton::CCF_Skeleton(script_attachment* O) : ICollisionForm(O, cftObject)
@@ -148,6 +149,7 @@ CCF_Skeleton::CCF_Skeleton(script_attachment* O) : ICollisionForm(O, cftObject)
 	cached_visual_tl = nullptr;
 	dwFrame = 0;
 	dwFrameTL = 0;
+	cached_pose_gen = 0;
 }
 
 void CCF_Skeleton::BuildState()
@@ -259,7 +261,10 @@ void CCF_Skeleton::BuildState()
 	}
 
 	if (g.owns_lock())
+	{
 		dwFrame = Device.dwFrame;
+		cached_pose_gen = K->GetBonePoseGen();
+	}
 }
 
 void CCF_Skeleton::BuildTopLevel()
@@ -355,7 +360,7 @@ BOOL CCF_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_results& R)
 	bool need_state = false;
 	{
 		xrSRWLockGuard guard(&build_lock, true);
-		need_state = (dwFrame != Device.dwFrame) || (cached_visual != pVisual) || (K->LL_GetBonesVisible() != vis_mask);
+		need_state = (dwFrame != Device.dwFrame) || (cached_visual != pVisual) || (K->LL_GetBonesVisible() != vis_mask) || (cached_pose_gen != K->GetBonePoseGen());
 	}
 	if (need_state) BuildState();
 

@@ -31,6 +31,9 @@ CProjector::CProjector()
 	bone_x.id = BI_NONE;
 	bone_y.id = BI_NONE;
 #endif
+
+	if (SpatialComponent)
+		SpatialComponent->canOptimizeCalculateBones = false;
 }
 
 CProjector::~CProjector()

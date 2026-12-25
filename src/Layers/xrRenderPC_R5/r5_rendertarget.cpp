@@ -660,7 +660,10 @@ void CRenderTarget::SetActive(bool force)
 		RImplementation.SetMatrices(m.mView, m.mProject, m.mProjectHud);
 	}
 	RImplementation.Target = this;
-	RImplementation.ViewBase.CreateFromMatrix(RV.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+	// Never mutate shared RImplementation.ViewBase on the decoupled Render Thread while Main Thread
+	// FrameMove() reads ::Render->ViewBase (matching R4).
+	if (!CRenderThread::IsOnRenderThread())
+		RImplementation.ViewBase.CreateFromMatrix(RV.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
 
 	dwWidth = Width;
 	dwHeight = Height;

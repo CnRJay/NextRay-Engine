@@ -17,6 +17,8 @@
 
 #include "../Include/xrRender/UIRender.h"
 #include "../Include/xrRender/Kinematics.h"
+#include "../xrCDB/ISpatial.h"
+#include "../xrEngine/xr_collide_form.h"
 
 #ifdef DEBUG
 #	include "debug_renderer.h"
@@ -921,6 +923,46 @@ bool CBulletManager::trajectory_check_error(
 #endif // #ifdef DEBUG
 	bullet.flags.ricochet_was = 0;
 	bullet.dir = start_to_target;
+
+#ifdef OPTIMIZE_CALCULATE_BONES
+	// Refresh exact bones for any dynamic skeleton whose bounding sphere intersects this bullet step
+	// BEFORE entering ObjectSpace.RayQuery so IK callbacks inside CalculateBones cannot re-enter
+	// CObjectSpaceThreadData::r_spatial / r_temp mid-query, and distant/offscreen targets never
+	// have 100-600 ms stale CCF_Skeleton hitboxes or PickBone geometry.
+	if (g_SpatialSpace)
+	{
+		static thread_local xr_vector<ISpatialShared> s_bullet_bone_spatials;
+		s_bullet_bone_spatials.clear();
+		g_SpatialSpace->q_ray(s_bullet_bone_spatials, 0, STYPE_COLLIDEABLE, start, start_to_target, distance);
+		for (const ISpatialShared& spatial : s_bullet_bone_spatials)
+		{
+			if (!spatial)
+				continue;
+			CObject* obj = spatial->dcast_CObject();
+			if (!obj || !obj->Visual())
+				continue;
+			if ((obj->ID() == bullet.parent_id) &&
+				(bullet.fly_dist < parent_ignore_distance) &&
+				(!bullet.flags.ricochet_was))
+				continue;
+			ICollisionForm* cform = obj->collidable.model;
+			if (!cform || cform->Type() != cftObject)
+				continue;
+			IKinematics* K = PKinematics(obj->Visual());
+			if (!K)
+				continue;
+			Fsphere S = cform->getSphere();
+			if (S.R > EPS_S)
+				obj->XFORM().transform_tiny(S.P);
+			else
+				S = spatial->spatial.sphere;
+			float d = distance;
+			if (Fsphere::rpNone != S.intersect_full(start, start_to_target, d))
+				K->CalculateBones(TRUE);
+		}
+		s_bullet_bone_spatials.clear();
+	}
+#endif
 
 	collide::ray_defs RD(start, start_to_target, distance, CDB::OPT_FULL_TEST, collide::rqtBoth);
 	BOOL const result = Level().ObjectSpace.RayQuery(storage, RD, CBulletManager::firetrace_callback, &data,

@@ -35,109 +35,103 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 	{
 		// another thread is still writing this pose, wait for it
 		// never wait from inside another skeleton's update, two of them could wait on each other
-		if (UCalc_Busy && !s_calc_depth)
+		if (UCalc_Busy.load(std::memory_order_acquire) && !s_calc_depth)
 			xrCriticalSectionGuard g(UCalc_Mutex);
 		return;
 	}
 
-	// demonized: reduce calculate bones updates when the object is far away and not in frustum
-	// Available only if can get parent xform
-	// Refactor later for per object basis
+	// Fast-path when this frame was already deferred by LOD/offscreen throttling.
+	// Avoids re-entering OnCalculateBones() or taking UCalc_Mutex on repeat calls within the same frame.
+	if (!bForceExact && r_optimize_calculate_bones && UCalc_SkipFrame.load(std::memory_order_relaxed) == RDEVICE.dwFrame)
+		return;
+
+	// Reduce calculate bones updates when the object is far away, tiny on screen, or outside frustum.
+	// Explicit bForceExact callers (ragdolls, CopyBonesFrom, attachments, scripts, hitreg) are NEVER throttled.
 	float update_rate_k = 1.f;
+	bool throttle = false;
 
 #ifdef OPTIMIZE_CALCULATE_BONES
-	if (g_bootComplete)
+	if (!bForceExact && g_bootComplete && r_optimize_calculate_bones)
 	{
-		if (spatialParent)
+		ISpatialShared sp;
 		{
-			auto& sphere = spatialParent->spatial.sphere;
+			xrCriticalSectionGuard g(UCalc_Mutex);
+			sp = spatialParent;
+		}
 
-			float dist = 0.f;
-			float perceived_dist = Device.GetPerceivedDist(sphere.P, &dist);
-			float dist_k = dist / perceived_dist;
-			float ssa = Device.CalcSSADynamic(sphere.P, sphere.R);
-			float ssa_k = IK_CALC_SSA / ssa;
-			update_rate_k = _max(1.f, ssa_k);
+		if (sp && sp->canOptimizeCalculateBones)
+		{
+			const Fsphere sphere = sp->spatial.sphere;
+			const auto& bv = RDEVICE.m_bones_view;
 
-			// Visibility check, perform always
-			bool visibleCheck = (perceived_dist < IK_ALWAYS_CALC_DIST) || ::Render->ViewBase.testSphere_dirty(sphere.P, sphere.R);
+			const float dist = bv.cam_pos.distance_to(sphere.P);
+			const float perceived_dist = dist * bv.tan_half_fov;
 
-			// screen space area check
-			bool lowSSA = r_optimize_calculate_bones && canBeOptimized() && (ssa < IK_CALC_SSA);
+			Fvector4 v_res1, v_res2;
+			bv.full_transform.transform(v_res1, sphere.P);
+			bv.full_transform.transform(v_res2, Fvector(sphere.P).mad(bv.cam_right, sphere.R));
+			const float ssa = v_res1.sub(v_res2).magnitude();
 
-			if ((!visibleCheck || lowSSA) && Device.m_SecondViewport.IsSVPActive())
+			const float ssa_k = (ssa > EPS_S) ? (IK_CALC_SSA / ssa) : 10.f;
+			update_rate_k = clampr(ssa_k, 1.f, 10.f);
+
+			// Visibility check against snapshotted main frustum
+			bool visibleCheck = (perceived_dist < IK_ALWAYS_CALC_DIST) || bv.frustum.testSphere_dirty(sphere.P, sphere.R);
+
+			// Screen space area check
+			bool lowSSA = (ssa < IK_CALC_SSA);
+
+			// Check True PIP scope viewport when active so scoped targets stay smooth at full rate
+			bool svp_visible = false;
+			if (bv.svp_valid)
 			{
-				// Cache SVP frustum & projection decomposition once per frame instead of recomputing
-				// Fmatrix::invert + decompose_projection + tanf + CreateFromMatrix per skeleton!
-				struct SvpBoneCullCache
-				{
-					u32 frame = u32(-1);
-					Fmatrix invView = Fidentity;
-					Fmatrix fullTransform = Fidentity;
-					float tanHalfFov = 1.0f;
-					CFrustum frustum;
-				};
-				static thread_local SvpBoneCullCache s_svpCache;
-				if (s_svpCache.frame != RDEVICE.dwFrame)
-				{
-					const CRenderDevice::MatrixData& svp_m = Device.matrices[1];
-					s_svpCache.invView.invert(svp_m.mView);
-					s_svpCache.fullTransform.mul(svp_m.mProject, svp_m.mView);
-					float svp_fov, svp_aspect, svp_np, svp_fp;
-					svp_m.mProject.decompose_projection(svp_fov, svp_aspect, svp_np, svp_fp);
-					s_svpCache.tanHalfFov = tanf(svp_fov * 0.5f);
-					s_svpCache.frustum._clear();
-					s_svpCache.frustum.CreateFromMatrix(s_svpCache.fullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
-					s_svpCache.frame = RDEVICE.dwFrame;
-				}
-
-				float svp_perceived_dist = s_svpCache.invView.c.distance_to(sphere.P) * s_svpCache.tanHalfFov;
-
-				Fvector4 v_res1, v_res2;
-				s_svpCache.fullTransform.transform(v_res1, sphere.P);
-				s_svpCache.fullTransform.transform(v_res2, Fvector(sphere.P).mad(s_svpCache.invView.i, sphere.R));
-				float svp_ssa = v_res1.sub(v_res2).magnitude();
-
-				bool svp_visibleCheck = (svp_perceived_dist < IK_ALWAYS_CALC_DIST) || s_svpCache.frustum.testSphere_dirty(sphere.P, sphere.R);
-
-				if (svp_visibleCheck)
+				const float svp_perceived_dist = bv.svp_cam_pos.distance_to(sphere.P) * bv.svp_tan_half_fov;
+				svp_visible = (svp_perceived_dist < IK_ALWAYS_CALC_DIST) || bv.svp_frustum.testSphere_dirty(sphere.P, sphere.R);
+				if (svp_visible)
 				{
 					visibleCheck = true;
+					Fvector4 svp_res1, svp_res2;
+					bv.svp_full_transform.transform(svp_res1, sphere.P);
+					bv.svp_full_transform.transform(svp_res2, Fvector(sphere.P).mad(bv.svp_cam_right, sphere.R));
+					const float svp_ssa = svp_res1.sub(svp_res2).magnitude();
+
 					if (svp_ssa >= IK_CALC_SSA)
 					{
 						lowSSA = false;
 						update_rate_k = 1.f;
+					}
+					else
+					{
+						const float svp_ssa_k = (svp_ssa > EPS_S) ? (IK_CALC_SSA / svp_ssa) : 10.f;
+						update_rate_k = _min(update_rate_k, clampr(svp_ssa_k, 1.f, 10.f));
 					}
 				}
 			}
 
 			if (!visibleCheck)
 			{
-				bForceExact = FALSE;
+				throttle = true;
 				update_rate_k = _max(2.f, update_rate_k);
-				if (ps_r__anim_lod && canBeOptimized() && perceived_dist > 40.f)
+				if (ps_r__anim_lod && perceived_dist > 40.f)
 					update_rate_k = _max(6.f, update_rate_k);
 			}
-
-			// Distance-tiered animation LOD for far NPCs/mutants (keeps close & scoped targets at full FPS)
-			if (ps_r__anim_lod && r_optimize_calculate_bones && canBeOptimized() && visibleCheck && !lowSSA)
+			else if (lowSSA)
 			{
+				throttle = true;
+			}
+			else if (ps_r__anim_lod && !svp_visible)
+			{
+				// Distance-tiered animation LOD for far NPCs/mutants (keeps close & scoped targets at full FPS)
 				if (perceived_dist > 100.f)
 				{
-					bForceExact = FALSE;
+					throttle = true;
 					update_rate_k = _max(4.f, update_rate_k);
 				}
 				else if (perceived_dist > 55.f)
 				{
-					bForceExact = FALSE;
+					throttle = true;
 					update_rate_k = _max(2.f, update_rate_k);
 				}
-			}
-
-			// screen space area check, perform when cvar is enabled and can be optimized
-			if (lowSSA)
-			{
-				bForceExact = FALSE;
 			}
 		}
 	}
@@ -149,15 +143,40 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 	{
 		xrCriticalSectionGuard g(UCalc_Mutex);
 		if (RDEVICE.dwTimeGlobal == UCalc_Time) return; // another thread finished it while we waited
-		if (!bForceExact && (RDEVICE.dwTimeGlobal < (UCalc_Time + UCalc_Interval * update_rate_k))) return; // early out for "slow" update
+		if (throttle && UCalc_Time != 0 && RDEVICE.dwTimeGlobal >= UCalc_Time &&
+			(RDEVICE.dwTimeGlobal - UCalc_Time) < u32(UCalc_Interval * update_rate_k))
+		{
+			UCalc_ThisFrame = false;
+			UCalc_SkipFrame.store(RDEVICE.dwFrame, std::memory_order_relaxed);
+			return; // early out for throttled LOD/offscreen update
+		}
 		if (Update_Visibility) Visibility_Update();
 
 		_DBG_SINGLE_USE_MARKER;
 		// here we have either:
-		//	1:	timeout elapsed
+		//	1:	timeout elapsed / full-rate object
 		//	2:	exact computation required
-		++s_calc_depth;
-		UCalc_Busy = true;
+		struct SCalcScopeGuard
+		{
+			std::atomic<bool>& busy;
+			SCalcScopeGuard(std::atomic<bool>& b) : busy(b)
+			{
+				++s_calc_depth;
+				busy.store(true, std::memory_order_release);
+			}
+			~SCalcScopeGuard()
+			{
+				busy.store(false, std::memory_order_release);
+				--s_calc_depth;
+			}
+		} calc_guard(UCalc_Busy);
+
+		UCalc_SkipFrame.store(u32(-1), std::memory_order_relaxed);
+		const u32 cur_frame = RDEVICE.dwFrame;
+		const u32 prev_update = UCalc_UpdateFrame.load(std::memory_order_relaxed);
+		const u32 gap = (prev_update != u32(-1) && cur_frame > prev_update) ? (cur_frame - prev_update) : 1u;
+		UCalc_UpdateGap.store(gap, std::memory_order_relaxed);
+		UCalc_UpdateFrame.store(cur_frame, std::memory_order_relaxed);
 		UCalc_Time = RDEVICE.dwTimeGlobal;
 
 		// exact computation
@@ -208,8 +227,7 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 		if (Update_Callback)
 			Update_Callback(this);
 
-		UCalc_Busy = false;
-		--s_calc_depth;
+		m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 	}
 }
 

@@ -476,6 +476,41 @@ void CRenderDevice::prepare_matrices()
 	m_pRender->SetCacheXform_prev(mView_prev, mProject_prev);
 }
 
+void CRenderDevice::SnapshotBonesView()
+{
+	m_bones_view.cam_pos = vCameraPosition;
+	m_bones_view.cam_right = vCameraRight;
+	m_bones_view.full_transform = mFullTransform;
+	const float fov_rad = deg2rad(clampr(fFOV, 1.f, 179.f));
+	m_bones_view.tan_half_fov = tanf(fov_rad * 0.5f);
+	m_bones_view.frustum._clear();
+	m_bones_view.frustum.CreateFromMatrix(m_bones_view.full_transform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+
+	m_bones_view.svp_valid = false;
+	if (true_pip_on &&
+		m_SecondViewport.IsSVPActive() &&
+		m_SecondViewport.SnapshotRecent(m_SecondViewport.svp_camera_frame, m_SecondViewport.svp_camera_session, dwFrame))
+	{
+		MatrixData& svp_m = matrices[1];
+		Fmatrix svp_inv_view;
+		if (svp_inv_view.invert_b(svp_m.mView))
+		{
+			float svp_fov = 0.f, svp_aspect = 1.f, svp_np = 0.f, svp_fp = 0.f;
+			svp_m.mProject.decompose_projection(svp_fov, svp_aspect, svp_np, svp_fp);
+			if (_valid(svp_fov) && svp_fov > EPS && svp_fov < PI)
+			{
+				m_bones_view.svp_cam_pos = svp_inv_view.c;
+				m_bones_view.svp_cam_right = svp_inv_view.i;
+				m_bones_view.svp_full_transform.mul(svp_m.mProject, svp_m.mView);
+				m_bones_view.svp_tan_half_fov = tanf(svp_fov * 0.5f);
+				m_bones_view.svp_frustum._clear();
+				m_bones_view.svp_frustum.CreateFromMatrix(m_bones_view.svp_full_transform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+				m_bones_view.svp_valid = true;
+			}
+		}
+	}
+}
+
 void CRenderDevice::SnapshotRenderFrame()
 {
 	m_rt_view.dwWidth = dwWidth;
@@ -862,9 +897,8 @@ void CRenderDevice::on_idle()
 
 		const bool record = frame_record_on;
 
-		vCameraPosition_bones = vCameraPosition;
-		mFullTransform_bones.mul(mProject, mView);
-		mFullTransform = mFullTransform_bones;
+		mFullTransform.mul(mProject, mView);
+		SnapshotBonesView();
 
 		Device.isRendering = true;
 		Device.LuaGCDone = false;
@@ -1259,8 +1293,7 @@ void CRenderDevice::on_idle()
 	mProject_saved = mProject;
 
 
-	vCameraPosition_bones = vCameraPosition;
-	mFullTransform_bones = mFullTransform;
+	SnapshotBonesView();
 	SnapshotRenderFrame();
 
 	STOP_PROFILE;
