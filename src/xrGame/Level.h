@@ -264,6 +264,7 @@ public:
 public:
 	NET_Queue_Event* spawn_events = nullptr;
 	NET_Queue_Event* spawn_events_owned = nullptr;
+	xr_deque<NET_Event> m_pending_priority_spawns;
 	xr_deque<NET_Event> m_pending_root_spawns;
 	xr_deque<NET_Event> m_pending_owned_spawns;
 	spawn_events_data_map m_pending_spawn_alife;

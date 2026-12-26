@@ -619,6 +619,7 @@ void CLevel::ClearAllObjects()
 		if (spawn_events_data) spawn_events_data->clear();
 		if (prefetch_events) prefetch_events->clear();
 	}
+	m_pending_priority_spawns.clear();
 	m_pending_root_spawns.clear();
 	m_pending_owned_spawns.clear();
 	m_pending_spawn_alife.clear();

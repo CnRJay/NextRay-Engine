@@ -9,6 +9,7 @@
 #include "stdafx.h"
 #include "alife_switch_manager.h"
 #include "xrServer_Objects_ALife.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "alife_graph_registry.h"
 #include "alife_object_registry.h"
 #include "alife_schedule_registry.h"
@@ -203,16 +204,31 @@ void CALifeSwitchManager::try_switch_online(CSE_ALifeDynamicObject* I)
 				const float prewarm_d = online_d + 30.f;
 				if (dist_sqr > online_d * online_d && dist_sqr <= prewarm_d * prewarm_d)
 				{
-					if (CSE_Visual* vis = I->visual())
-						Level().PrefetchModelAsync(vis->get_visual());
-					const size_t child_cap = _min<size_t>(I->children.size(), 16);
-					for (size_t ci = 0; ci < child_cap; ++ci)
+					auto prefetchObjAndChildren = [this](CSE_ALifeDynamicObject* obj)
 					{
-						if (CSE_ALifeDynamicObject* child = objects().object(I->children[ci], true))
+						if (!obj)
+							return;
+						if (CSE_Visual* vis = obj->visual())
+							Level().PrefetchModelAsync(vis->get_visual());
+						const size_t child_cap = _min<size_t>(obj->children.size(), 16);
+						for (size_t ci = 0; ci < child_cap; ++ci)
 						{
-							if (CSE_Visual* cvis = child->visual())
-								Level().PrefetchModelAsync(cvis->get_visual());
+							if (CSE_ALifeDynamicObject* child = objects().object(obj->children[ci], true))
+							{
+								if (CSE_Visual* cvis = child->visual())
+									Level().PrefetchModelAsync(cvis->get_visual());
+							}
 						}
+					};
+
+					if (CSE_ALifeOnlineOfflineGroup* group = smart_cast<CSE_ALifeOnlineOfflineGroup*>(I))
+					{
+						for (const auto& kv : group->squad_members())
+							prefetchObjAndChildren(kv.second);
+					}
+					else
+					{
+						prefetchObjAndChildren(I);
 					}
 				}
 			}

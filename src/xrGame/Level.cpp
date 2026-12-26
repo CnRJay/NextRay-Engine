@@ -63,6 +63,7 @@
 
 #include "alife_simulator.h"
 #include "alife_object_registry.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 
 #ifdef DEBUG
 #include "level_debug.h"
@@ -720,14 +721,12 @@ void CLevel::ProcessSpawnEvents()
 
 	// Drain newly prefetched events in O(new items) into persistent main-thread FIFO deques.
 	// Never copy or rehash deferred entries on budget breaks (eliminates O(N^2) stalls on large waves / fast travel).
+	static xr_vector<NET_Event> incoming_roots;
+	incoming_roots.clear();
 	{
 		xrSRWLockGuard g(prefetch_lock);
 		if (!spawn_events->queue.empty())
-		{
-			for (auto& ev : spawn_events->queue)
-				m_pending_root_spawns.push_back(std::move(ev));
-			spawn_events->queue.clear();
-		}
+			incoming_roots.swap(spawn_events->queue);
 		if (!spawn_events_owned->queue.empty())
 		{
 			for (auto& ev : spawn_events_owned->queue)
@@ -741,7 +740,57 @@ void CLevel::ProcessSpawnEvents()
 		}
 	}
 
-	const size_t total_count = m_pending_root_spawns.size() + m_pending_owned_spawns.size();
+	if (incoming_roots.empty() && m_pending_priority_spawns.empty() && m_pending_root_spawns.empty() && m_pending_owned_spawns.empty())
+		return;
+
+	// Reuse a single 16 KiB NET_Packet scratch buffer across routing and the entire frame batch.
+	auto data = make_intrusive<ProcessNetPacket>();
+
+	if (!incoming_roots.empty())
+	{
+		const bool has_alife = (ai().get_alife() != nullptr);
+		for (auto& ev : incoming_roots)
+		{
+			bool is_priority = false;
+			if (has_alife)
+			{
+				NET_Packet& peekP = data->P;
+				ev.implication(peekP);
+				ALife::_OBJECT_ID peek_parent_id = ALife::INVALID_OBJECT_ID;
+				shared_str peek_section;
+				const ALife::_OBJECT_ID obj_id = GetSpawnInfo(peekP, peek_parent_id, peek_section);
+				if (obj_id != ALife::INVALID_OBJECT_ID)
+				{
+					if (CSE_ALifeDynamicObject* obj = ai().alife().objects().object(obj_id, true))
+					{
+						if (obj->m_story_id != INVALID_STORY_ID)
+						{
+							is_priority = true;
+						}
+						else if (CSE_ALifeMonsterAbstract* m = smart_cast<CSE_ALifeMonsterAbstract*>(obj))
+						{
+							if (m->m_group_id != 0xffff)
+							{
+								if (CSE_ALifeOnlineOfflineGroup* group = smart_cast<CSE_ALifeOnlineOfflineGroup*>(
+										ai().alife().objects().object(m->m_group_id, true)))
+								{
+									if (group->commander_id() == obj_id)
+										is_priority = true;
+								}
+							}
+						}
+					}
+				}
+			}
+			if (is_priority)
+				m_pending_priority_spawns.push_back(std::move(ev));
+			else
+				m_pending_root_spawns.push_back(std::move(ev));
+		}
+		incoming_roots.clear();
+	}
+
+	const size_t total_count = m_pending_priority_spawns.size() + m_pending_root_spawns.size() + m_pending_owned_spawns.size();
 	if (total_count == 0)
 		return;
 
@@ -749,30 +798,35 @@ void CLevel::ProcessSpawnEvents()
 	const u64 budget_start = use_budget ? CPU::QPC() : 0;
 	const u64 budget_cycles = use_budget ? static_cast<u64>(spawn_antifreeze_budget_ms * 0.001 * double(CPU::qpc_freq)) : 0;
 
-	// Reuse a single 16 KiB NET_Packet scratch buffer across the entire frame batch.
-	auto data = make_intrusive<ProcessNetPacket>();
+	enum class ESpawnLane : u8 { Priority, Root, Owned };
 	static xr_vector<ALife::_OBJECT_ID> processed_ids;
 	processed_ids.clear();
+	static xr_vector<ALife::_OBJECT_ID> requeued_parent_ids;
+	requeued_parent_ids.clear();
+	static xr_vector<NET_Event> requeue_priority;
 	static xr_vector<NET_Event> requeue_root;
 	static xr_vector<NET_Event> requeue_owned;
+	requeue_priority.clear();
 	requeue_root.clear();
 	requeue_owned.clear();
 
 	size_t processed_count = 0;
-	while (!m_pending_root_spawns.empty() || !m_pending_owned_spawns.empty())
+	while (!m_pending_priority_spawns.empty() || !m_pending_root_spawns.empty() || !m_pending_owned_spawns.empty())
 	{
 		if (use_budget && processed_count > 0 && (CPU::QPC() - budget_start) >= budget_cycles)
 		{
 			if (spawn_antifreeze_debug)
-				Msg("[ProcessSpawnEvents] budget %.2fms reached after %zu/%zu spawns, deferring %zu to next frame",
+				Msg("[ProcessSpawnEvents] budget %.2fms reached after %zu/%zu spawns, deferring %zu to next frame (prio=%zu root=%zu owned=%zu)",
 					spawn_antifreeze_budget_ms, processed_count, total_count,
-					m_pending_root_spawns.size() + m_pending_owned_spawns.size());
+					m_pending_priority_spawns.size() + m_pending_root_spawns.size() + m_pending_owned_spawns.size(),
+					m_pending_priority_spawns.size(), m_pending_root_spawns.size(), m_pending_owned_spawns.size());
 			break;
 		}
-		bool is_owned_event = m_pending_root_spawns.empty();
-		if (!is_owned_event && !m_pending_owned_spawns.empty())
+		ESpawnLane lane = ESpawnLane::Root;
+		bool owned_parent_ready = false;
+		if (!m_pending_owned_spawns.empty())
 		{
-			// Drain owned items whose parent is already online before starting the next root NPC,
+			// Drain owned items whose parent is already online before starting the next root/priority NPC,
 			// so spawned NPCs immediately receive their weapons/equipment rather than waiting unarmed.
 			NET_Packet& peekP = data->P;
 			m_pending_owned_spawns.front().implication(peekP);
@@ -783,12 +837,26 @@ void CLevel::ProcessSpawnEvents()
 			{
 				CObject* parent = Objects.net_Find(peek_parent_id);
 				if (parent && !parent->getDestroy())
-					is_owned_event = true;
+					owned_parent_ready = true;
 			}
 		}
-		NET_Event E = std::move(is_owned_event ? m_pending_owned_spawns.front() : m_pending_root_spawns.front());
-		if (is_owned_event)
+
+		if (owned_parent_ready)
+			lane = ESpawnLane::Owned;
+		else if (!m_pending_priority_spawns.empty())
+			lane = ESpawnLane::Priority;
+		else if (!m_pending_root_spawns.empty())
+			lane = ESpawnLane::Root;
+		else
+			lane = ESpawnLane::Owned;
+
+		NET_Event E = std::move(
+			lane == ESpawnLane::Owned ? m_pending_owned_spawns.front() :
+			(lane == ESpawnLane::Priority ? m_pending_priority_spawns.front() : m_pending_root_spawns.front()));
+		if (lane == ESpawnLane::Owned)
 			m_pending_owned_spawns.pop_front();
+		else if (lane == ESpawnLane::Priority)
+			m_pending_priority_spawns.pop_front();
 		else
 			m_pending_root_spawns.pop_front();
 		++processed_count;
@@ -805,12 +873,19 @@ void CLevel::ProcessSpawnEvents()
 		shared_str section;
 		ALife::_OBJECT_ID obj_id = GetSpawnInfo(P, parent_id, section);
 
-		// Parent left the level while this spawn waited, so the item would drop where the parent stood
+		// Parent left the level while this spawn waited, so the item would drop where the parent stood.
+		// If the parent is waiting on a pending destroy and was requeued in this batch, requeue this
+		// owned item too so the respawned NPC does not permanently lose its weapons/equipment.
 		if (parent_id != 0xffff)
 		{
 			CObject* parent = Objects.net_Find(parent_id);
 			if (!parent || parent->getDestroy())
 			{
+				if (std::find(requeued_parent_ids.begin(), requeued_parent_ids.end(), parent_id) != requeued_parent_ids.end())
+				{
+					requeue_owned.push_back(std::move(E));
+					continue;
+				}
 				m_pending_spawn_alife.erase(obj_id);
 				processed_ids.push_back(obj_id);
 				continue;
@@ -826,7 +901,11 @@ void CLevel::ProcessSpawnEvents()
 			{
 				if (present->getDestroy())
 				{
-					(is_owned_event ? requeue_owned : requeue_root).push_back(std::move(E));
+					if (lane != ESpawnLane::Owned)
+						requeued_parent_ids.push_back(obj_id);
+					auto& rq = (lane == ESpawnLane::Owned) ? requeue_owned
+						: ((lane == ESpawnLane::Priority) ? requeue_priority : requeue_root);
+					rq.push_back(std::move(E));
 				}
 				else
 				{
@@ -881,6 +960,8 @@ void CLevel::ProcessSpawnEvents()
 	}
 
 	// Re-append events waiting for a pending destroy to the back of the deques for the next frame
+	for (auto& ev : requeue_priority)
+		m_pending_priority_spawns.push_back(std::move(ev));
 	for (auto& ev : requeue_root)
 		m_pending_root_spawns.push_back(std::move(ev));
 	for (auto& ev : requeue_owned)
@@ -1255,8 +1336,8 @@ void CLevel::OnFrame()
 		bool queueEmpty = false;
 		{
 			xrSRWLockGuard g(prefetch_lock, true);
-			queueEmpty = m_pending_root_spawns.empty() && m_pending_owned_spawns.empty() &&
-				spawn_events->queue.empty() && spawn_events_owned->queue.empty();
+			queueEmpty = m_pending_priority_spawns.empty() && m_pending_root_spawns.empty() &&
+				m_pending_owned_spawns.empty() && spawn_events->queue.empty() && spawn_events_owned->queue.empty();
 		}
 		if (!queueEmpty)
 		{
