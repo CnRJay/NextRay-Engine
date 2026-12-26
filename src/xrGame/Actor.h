@@ -917,6 +917,8 @@ private:
     float m_visibility_tgt = 0.0f;
     float m_visibility_cur = 0.0f;
     bool m_visibility_changed = false;
+    Fvector m_grass_trail_prev_pos{ 0.0f, 0.0f, 0.0f };
+    bool m_grass_trail_has_prev = false;
 
 public:
     float GetVisibility();

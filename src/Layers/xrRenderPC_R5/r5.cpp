@@ -3,6 +3,7 @@
 #include "r5_ui_render.h"
 #include "r5_native_wind.h"
 #include "r5_gpu_grass_cull.h"
+#include "r5_grass_trails.h"
 #include "r5_gpu_tree_cull.h"
 #include "r5_unified_skin.h"
 #include "r5_deferred_decals.h"
@@ -398,6 +399,7 @@ void CRender::destroy()
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
+	CGrassTrails::Instance().Destroy();
 	CGpuTreeCuller::Instance().Destroy();
 	CUnifiedSkinManager::Instance().Destroy();
 	CDeferredDecalsDX12::Instance().Destroy();
@@ -440,6 +442,7 @@ void CRender::reset_begin()
 	svp_stats::release();
 	CDX11ShaderCache::Instance().OnDeviceReset();
 	CGpuGrassCuller::Instance().Destroy();
+	CGrassTrails::Instance().Destroy();
 	CGpuTreeCuller::Instance().EndPass();
 	CUnifiedSkinManager::Instance().OnDeviceResetBegin();
 	CDeferredDecalsDX12::Instance().OnDeviceReset();

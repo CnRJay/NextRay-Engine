@@ -7,6 +7,7 @@
 #include "dx12_backend.h"
 #include "dx12_native_rhi.h"
 #include "../xrRenderPC_R5/r5_gpu_grass_cull.h"
+#include "../xrRenderPC_R5/r5_grass_trails.h"
 #include "../xrRenderPC_R5/r5_native_graphics.h"
 #include "../../3rd party/meshoptimizer/meshoptimizer.h"
 
@@ -22,7 +23,13 @@ extern bool  g_svp_defer_detail_clear;
 
 namespace
 {
-	enum { DETAIL_INSTANCE_SRV_SLOT = 3 };
+	enum
+	{
+		DETAIL_INSTANCE_SRV_SLOT  = 3,
+		GRASS_TRAIL_NEAR_SRV_SLOT = 4,
+		GRASS_TRAIL_FAR_SRV_SLOT  = 5,
+		GRASS_TRAIL_SAMPLER_SLOT  = 4
+	};
 
 	static xr_vector<u32> s_detailVbBase;
 	static xr_vector<u32> s_detailIbBase;
@@ -1094,6 +1101,8 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 		static shared_str strFadeParams("dt_fade_params");
 		static shared_str strInstBase("dt_instance_base");
+		static shared_str strGrassTrailNear("grass_trail_near");
+		static shared_str strGrassTrailFar("grass_trail_far");
 
 		const u32 nObj = (u32)objects.size();
 		const u32 rbase = var_id * nObj;
@@ -1187,7 +1196,18 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					{
 						curE = E;
 						RCache.set_Element(E, iPass);
-						xrDX12::CDx12Backend::Instance().SetVsSRV(DETAIL_INSTANCE_SRV_SLOT, activeSrv);
+						auto& be = xrDX12::CDx12Backend::Instance();
+						be.SetVsSRV(DETAIL_INSTANCE_SRV_SLOT, activeSrv);
+						{
+							auto& trails = CGrassTrails::Instance();
+							const bool trailsActive = (ps_r__grass_trails != 0) && trails.IsReady();
+							be.SetVsSRV(GRASS_TRAIL_NEAR_SRV_SLOT, trailsActive ? trails.GetNearSRV() : xrDX12::SDescriptorIndex{});
+							be.SetVsSRV(GRASS_TRAIL_FAR_SRV_SLOT,  trailsActive ? trails.GetFarSRV()  : xrDX12::SDescriptorIndex{});
+							if (trailsActive)
+								be.SetStageSampler(xrDX12::EShaderStage::Vertex, GRASS_TRAIL_SAMPLER_SLOT, xrDX12::NativePass::SmpLinearWrap());
+							RCache.set_c(strGrassTrailNear, trails.GetNearParams());
+							RCache.set_c(strGrassTrailFar,  trails.GetFarParams(trailsActive));
+						}
 						RImplementation.apply_lmaterial();
 
 						RCache.set_c(strConsts, consts);
@@ -1323,6 +1343,11 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				vOffset += Object.number_vertices;
 				iOffset += Object.number_indices;
 			}
+		}
+		{
+			auto& be = xrDX12::CDx12Backend::Instance();
+			be.SetVsSRV(GRASS_TRAIL_NEAR_SRV_SLOT, xrDX12::SDescriptorIndex{});
+			be.SetVsSRV(GRASS_TRAIL_FAR_SRV_SLOT,  xrDX12::SDescriptorIndex{});
 		}
 		return;
 	}

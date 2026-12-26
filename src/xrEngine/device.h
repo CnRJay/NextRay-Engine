@@ -186,6 +186,20 @@ public:
 // refs
 #include "svp_state.h" // pip the SVP cross-thread data bus
 #include "RenderThread.h"
+
+#ifndef SGRASSTRAILSTAMP_DEFINED
+#define SGRASSTRAILSTAMP_DEFINED
+struct SGrassTrailStamp
+{
+	float x0, z0;
+	float x1, z1;
+	float radius;
+	float strength;
+	float vx, vz;
+};
+static_assert(sizeof(SGrassTrailStamp) == 32, "SGrassTrailStamp must be 32 bytes");
+#endif
+
 class ENGINE_API CRenderDevice : public CRenderDeviceBase
 {
 public:
@@ -626,6 +640,11 @@ public:
 		Fvector4 grass_prev_dir[16]{};
 		float grass_str[16]{};
 		float grass_radius_curr[16]{};
+
+		static constexpr u32 kMaxGrassTrailStamps = 128;
+		SGrassTrailStamp grass_trail_stamps[kMaxGrassTrailStamps]{};
+		u32 grass_trail_stamp_count = 0;
+		u32 grass_trail_frame = u32(-1);
 	};
 	SRenderEnvSnapshot m_rt_env;
 

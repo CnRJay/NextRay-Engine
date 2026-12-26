@@ -674,10 +674,27 @@ void CRenderDevice::SnapshotRenderFrame()
 			m_rt_env.grass_str[i] = gd.str[i];
 			m_rt_env.grass_radius_curr[i] = gd.radius_curr[i];
 		}
+
+		// Capture toroidal grass trail stamps once per frame (re-snapshot in decoupled mode appends instead of wiping).
+		if (m_rt_env.grass_trail_frame != dwFrame)
+		{
+			m_rt_env.grass_trail_frame = dwFrame;
+			m_rt_env.grass_trail_stamp_count = g_pGamePersistent->ConsumeGrassTrailStamps(
+				m_rt_env.grass_trail_stamps, SRenderEnvSnapshot::kMaxGrassTrailStamps);
+		}
+		else if (m_rt_env.grass_trail_stamp_count < SRenderEnvSnapshot::kMaxGrassTrailStamps)
+		{
+			const u32 room = SRenderEnvSnapshot::kMaxGrassTrailStamps - m_rt_env.grass_trail_stamp_count;
+			m_rt_env.grass_trail_stamp_count += g_pGamePersistent->ConsumeGrassTrailStamps(
+				m_rt_env.grass_trail_stamps + m_rt_env.grass_trail_stamp_count, room);
+		}
+
 		m_rt_env.valid = true;
 	}
 	else
 	{
+		m_rt_env.grass_trail_stamp_count = 0;
+		m_rt_env.grass_trail_frame = u32(-1);
 		m_rt_env.valid = false;
 	}
 }

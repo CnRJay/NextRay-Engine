@@ -150,6 +150,8 @@ float ps_r__Detail_density_knee = 1.00f;
 float ps_r__Detail_density_curve = 2.00f;
 // dx11 hardware instancing for grass, read once at level load, 0 keeps the baked-copies path
 int ps_r__detail_instancing = 1;
+// toroidal GPU trampled vegetation trails (near 256x256 + far 512x512 rings)
+int ps_r__grass_trails = 1;
 float ps_r__Detail_rainbow_hemi = 0.75f;
 
 float ps_r__Tree_w_rot = 10.0f;
@@ -1642,6 +1644,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__detail_density_knee", &ps_r__Detail_density_knee, 0.0f, 1.0f);
 	CMD4(CCC_Float, "r__detail_density_curve", &ps_r__Detail_density_curve, 0.25f, 12.0f);
 	CMD4(CCC_Integer, "r__detail_instancing", &ps_r__detail_instancing, 0, 1);
+	CMD4(CCC_Integer, "r__grass_trails", &ps_r__grass_trails, 0, 1);
 	CMD4(CCC_Integer, "r__tree_ib_reorder", &ps_r__tree_ib_reorder, 0, 1);
 	CMD1(CCC_DetailsReload, "details_reload");
 

@@ -87,6 +87,8 @@ class CMovementManager
 public:
 	u8 grassbender_id;
 	u32 grassbender_frame;
+	Fvector m_grass_trail_prev_pos;
+	bool m_grass_trail_has_prev;
 
 private:
 	friend class CLevelPathBuilder;

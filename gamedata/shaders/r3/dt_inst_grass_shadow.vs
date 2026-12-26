@@ -76,6 +76,9 @@ v2p_shadow_direct_aref main(dt_v_detail v, uint instance_id : SV_InstanceID)
 #endif
 #endif
 
+	// Toroidal Trampled Vegetation Trails (keeps grass shadows aligned with flattened blades)
+	pos.xyz += dt_compute_grass_trail_offset(P.xz, H);
+
 	O.hpos = mul(m_VP, pos);
 	O.tc0  = (v.misc * consts).xy;
 

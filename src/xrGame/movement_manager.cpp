@@ -44,6 +44,8 @@ CMovementManager::CMovementManager(CCustomMonster* object)
 	m_orca_steer_dir.set(0.f, 0.f);
 	m_orca_active = false;
 	m_orca_yaw_active = false;
+	m_grass_trail_prev_pos.set(0.f, 0.f, 0.f);
+	m_grass_trail_has_prev = false;
 }
 
 CMovementManager::~CMovementManager()
@@ -104,6 +106,8 @@ void CMovementManager::reinit()
 	m_orca_steer_dir.set(0.f, 0.f);
 	m_orca_active = false;
 	m_orca_yaw_active = false;
+	m_grass_trail_prev_pos.set(0.f, 0.f, 0.f);
+	m_grass_trail_has_prev = false;
 
 	enable_movement(true);
 	game_selector().reinit(&ai().game_graph());
@@ -122,6 +126,7 @@ void CMovementManager::reload(LPCSTR section)
 
 BOOL CMovementManager::net_Spawn(CSE_Abstract* data)
 {
+	m_grass_trail_has_prev = false;
 	return (restrictions().net_Spawn(data));
 }
 
@@ -420,6 +425,22 @@ void CMovementManager::on_frame(CPHMovementControl* movement_control, Fvector& d
 
 	// Update Grass benders
 	g_pGamePersistent->GrassBendersUpdate(object().ID(), grassbender_id, grassbender_frame, object().Position(), -1.0f, 1.0f, true);
+
+	// Emit toroidal trampled grass capsule segment (not frustum-culled so stalkers & cloaked mutants behind camera leave tracks)
+	const Fvector& cur_pos = object().Position();
+	if (!m_grass_trail_has_prev)
+	{
+		m_grass_trail_prev_pos = cur_pos;
+		m_grass_trail_has_prev = true;
+	}
+	else if (cur_pos.distance_to_xz_sqr(m_grass_trail_prev_pos) > 1e-4f)
+	{
+		const float obj_radius = object().Radius();
+		const float trail_radius = clampr(obj_radius * 1.15f, 0.55f, 1.85f);
+		const float trail_strength = clampr(0.75f + obj_radius * 0.2f, 0.75f, 1.0f);
+		g_pGamePersistent->PushGrassTrailStamp(m_grass_trail_prev_pos, cur_pos, trail_radius, trail_strength);
+		m_grass_trail_prev_pos = cur_pos;
+	}
 }
 
 void CMovementManager::on_travel_point_change(const u32& previous_travel_point_index)

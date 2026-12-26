@@ -195,6 +195,8 @@ CActor::CActor() : CEntityAlive(), current_ik_cam_shift(0)
 
 	m_holder = NULL;
 	m_holderID = u16(-1);
+	m_grass_trail_prev_pos.set(0.0f, 0.0f, 0.0f);
+	m_grass_trail_has_prev = false;
 
 
 #ifdef DEBUG
@@ -321,6 +323,8 @@ void CActor::reinit()
 
 	set_input_external_handler(0);
 	m_time_lock_accel = 0;
+	m_grass_trail_prev_pos.set(0.0f, 0.0f, 0.0f);
+	m_grass_trail_has_prev = false;
 }
 
 void CActor::reload(LPCSTR section)
@@ -1881,6 +1885,7 @@ void CActor::shedule_Update(u32 DT)
 
 	if (m_holder || !getEnabled() || !Ready())
 	{
+		m_grass_trail_has_prev = false;
 		m_sDefaultObjAction = NULL;
 		inherited::shedule_Update(DT);
 		return;
@@ -1916,6 +1921,27 @@ void CActor::shedule_Update(u32 DT)
 
 		g_cl_ValidateMState(dt, mstate_wishful);
 		g_SetAnimation(mstate_real);
+
+		// Emit player toroidal grass trail segment when grounded and moving
+		if (g_pGamePersistent && g_Alive())
+		{
+			const Fvector& cur_pos = Position();
+			const bool airborne = ((mstate_real & (mcJump | mcFall)) != 0);
+			if (!m_grass_trail_has_prev || airborne)
+			{
+				m_grass_trail_prev_pos = cur_pos;
+				m_grass_trail_has_prev = true;
+			}
+			else if (cur_pos.distance_to_xz_sqr(m_grass_trail_prev_pos) > 1e-4f)
+			{
+				const bool sprinting = ((mstate_real & mcSprint) != 0);
+				const bool crouching = ((mstate_real & mcCrouch) != 0);
+				const float trail_radius = (m_fProneFactor > 0.3f) ? 0.90f : (crouching ? 0.80f : (sprinting ? 0.80f : 0.70f));
+				const float trail_strength = (m_fProneFactor > 0.3f || sprinting) ? 1.0f : (crouching ? 0.85f : 0.92f);
+				g_pGamePersistent->PushGrassTrailStamp(m_grass_trail_prev_pos, cur_pos, trail_radius, trail_strength);
+				m_grass_trail_prev_pos = cur_pos;
+			}
+		}
 
 		// Check for game-contacts
 		Fvector C;

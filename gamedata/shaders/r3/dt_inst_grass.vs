@@ -117,6 +117,11 @@ v2p_bumped main(dt_v_detail v, uint instance_id : SV_InstanceID)
 #endif
 #endif
 
+	// Toroidal Trampled Vegetation Trails (applied identically to pos & P_prev for clean motion vectors)
+	float3 trail_off = dt_compute_grass_trail_offset(P.xz, H);
+	pos.xyz    += trail_off;
+	P_prev.xyz += trail_off;
+
 	// Terrain normal in view space
 	float3 N = mul((float3x3)m_WV, data.xyz);
 

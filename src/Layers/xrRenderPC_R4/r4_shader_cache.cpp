@@ -1693,8 +1693,9 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 		{ "native_gi_inject.cs",               "main", "cs_5_0", "MSAA_SAMPLES",   "1",     kNativeFastFlags,   true  },
 		{ "native_gi_propagate.cs",            "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   true  },
 
-		// CNativeWindField (1)
+		// CNativeWindField (1) + CGrassTrails (1)
 		{ "native_wind_field.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
+		{ "native_grass_trails.cs",            "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
 
 		// CVolumetricFroxels (8)
 		{ "froxel_sun_shadow.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },

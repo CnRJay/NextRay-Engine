@@ -43,6 +43,8 @@ IGame_Persistent::IGame_Persistent()
 	m_pMainMenu = NULL;
 	m_textures_prefetch_config = nullptr;
 	ZeroMemory(&grass_shader_data, sizeof(grass_shader_data));
+	ZeroMemory(m_grass_trail_stamps, sizeof(m_grass_trail_stamps));
+	m_grass_trail_count = 0;
 
 	PerlinNoise1D = xr_new<CPerlinNoise1D>(Random.randI(0, 0xFFFF));
 	PerlinNoise1D->SetOctaves(2);
@@ -160,6 +162,7 @@ void IGame_Persistent::Start(LPCSTR op)
 
 void IGame_Persistent::Disconnect()
 {
+	ClearGrassTrailStamps();
 #ifndef _EDITOR
 	// clear "need to play" particles
 	destroy_particles(true);
@@ -278,6 +281,7 @@ void IGame_Persistent::Prefetch()
 
 void IGame_Persistent::OnGameEnd()
 {
+	ClearGrassTrailStamps();
 #ifndef _EDITOR
 	ObjectPool.clear();
 	Render->models_Clear(TRUE);
@@ -700,4 +704,89 @@ float IGame_Persistent::GrassBenderToValue(float& current, float go_to, float in
 	}
 
 	return current < go_to ? r_value : -r_value;
+}
+
+void IGame_Persistent::PushGrassTrailStamp(const Fvector& prev_pos, const Fvector& cur_pos, float radius, float strength)
+{
+	if (!_valid(prev_pos) || !_valid(cur_pos) || !_valid(radius) || !_valid(strength))
+		return;
+	if (radius <= 0.05f || strength <= 0.01f)
+		return;
+
+	// Never frustum-cull by ViewBase so moving stalkers & cloaked mutants behind the camera still leave tracks.
+	// Only reject bodies outside the 512m far trail ring radius.
+	constexpr float kMaxRangeSq = 512.0f * 512.0f;
+	const float curDistSq = cur_pos.distance_to_xz_sqr(Device.vCameraPosition);
+	const float prevDistSq = prev_pos.distance_to_xz_sqr(Device.vCameraPosition);
+	if (curDistSq > kMaxRangeSq && prevDistSq > kMaxRangeSq)
+		return;
+
+	float x0 = prev_pos.x;
+	float z0 = prev_pos.z;
+	const float x1 = cur_pos.x;
+	const float z1 = cur_pos.z;
+	float dx = x1 - x0;
+	float dz = z1 - z0;
+	float segDistSq = dx * dx + dz * dz;
+
+	// Reject stationary low-strength updates; allow zero-length high-strength radial craters (explosions).
+	if (segDistSq < 1e-6f && strength < 0.5f)
+		return;
+
+	// Prevent teleportation scars across the map.
+	constexpr float kMaxSegmentLenSq = 25.0f * 25.0f;
+	if (segDistSq > kMaxSegmentLenSq)
+	{
+		x0 = x1;
+		z0 = z1;
+		dx = 0.0f;
+		dz = 0.0f;
+		segDistSq = 0.0f;
+	}
+
+	float vx = 0.0f;
+	float vz = 0.0f;
+	if (segDistSq > 1e-6f)
+	{
+		const float invLen = 1.0f / _sqrt(segDistSq);
+		vx = dx * invLen;
+		vz = dz * invLen;
+	}
+
+	SGrassTrailStamp stamp{};
+	stamp.x0 = x0;
+	stamp.z0 = z0;
+	stamp.x1 = x1;
+	stamp.z1 = z1;
+	stamp.radius = clampr(radius, 0.2f, 20.0f);
+	stamp.strength = clampr(strength, 0.0f, 1.0f);
+	stamp.vx = vx;
+	stamp.vz = vz;
+
+	xrCriticalSectionGuard guard(&m_grass_trails_cs);
+	if (m_grass_trail_count < kMaxGrassTrailStamps)
+	{
+		m_grass_trail_stamps[m_grass_trail_count++] = stamp;
+	}
+	else if (stamp.radius >= 2.0f)
+	{
+		// Always preserve radial blast craters (radius >= 2.0m; actor/NPC radii cap at 1.85m) even when saturated.
+		m_grass_trail_stamps[kMaxGrassTrailStamps - 1] = stamp;
+	}
+}
+
+u32 IGame_Persistent::ConsumeGrassTrailStamps(SGrassTrailStamp* out_dst, u32 max_count)
+{
+	xrCriticalSectionGuard guard(&m_grass_trails_cs);
+	const u32 count = _min(m_grass_trail_count, max_count);
+	if (count > 0 && out_dst)
+		CopyMemory(out_dst, m_grass_trail_stamps, count * sizeof(SGrassTrailStamp));
+	m_grass_trail_count = 0;
+	return count;
+}
+
+void IGame_Persistent::ClearGrassTrailStamps()
+{
+	xrCriticalSectionGuard guard(&m_grass_trails_cs);
+	m_grass_trail_count = 0;
 }

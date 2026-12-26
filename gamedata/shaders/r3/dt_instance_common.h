@@ -99,4 +99,60 @@ void dt_decode_instance(
 	c0   = float4(c_sun, c_sun, c_sun, c_hemi);
 }
 
+// Toroidal GPU Trampled Vegetation Trails (Near 256x256 @ 0.5m, Far 512x512 @ 2.0m)
+// Bound by CDetailManager::hw_Render_dump on VS slots t4, t5 and sampler s4.
+Texture2D<float4> t_grass_trail_near : register(t4);
+Texture2D<float4> t_grass_trail_far  : register(t5);
+SamplerState      s_grass_trail      : register(s4);
+uniform float4    grass_trail_near; // xy = centerWorldXZ, z = invCellSize, w = ringSize
+uniform float4    grass_trail_far;  // xy = centerWorldXZ, z = invCellSize, w = enabled ? ringSize : 0.0
+
+float3 dt_eval_trail_ring(Texture2D<float4> trailTex, float2 uv)
+{
+	float4 tr = trailTex.SampleLevel(s_grass_trail, uv, 0);
+	float2 lean = tr.gb * 2.0f - 1.0f;
+	float leanLen = length(lean);
+	float trample = tr.r;
+	float push = trample * smoothstep(0.0f, 0.1f, leanLen);
+	float2 leanDir = (leanLen > 1e-4f) ? (lean / leanLen) : float2(0.0f, 0.0f);
+	return float3(leanDir * push, trample);
+}
+
+float3 dt_compute_grass_trail_offset(float2 worldXZ, float H)
+{
+	if (grass_trail_far.w <= 0.5f || H <= 1e-4f)
+		return float3(0.0f, 0.0f, 0.0f);
+
+	float nearSpan = grass_trail_near.w / max(grass_trail_near.z, 1e-4f);
+	float2 dNear = abs(worldXZ - grass_trail_near.xy);
+	float nearDist = max(dNear.x, dNear.y);
+	float wNear = 1.0f - smoothstep(0.42f * nearSpan, 0.48f * nearSpan, nearDist);
+
+	float3 dispNear = float3(0.0f, 0.0f, 0.0f);
+	if (wNear > 0.001f)
+	{
+		float2 uvNear = frac(worldXZ * (grass_trail_near.z / grass_trail_near.w));
+		dispNear = dt_eval_trail_ring(t_grass_trail_near, uvNear);
+	}
+
+	float3 disp = dispNear;
+	if (wNear < 0.999f)
+	{
+		float farSpan = grass_trail_far.w / max(grass_trail_far.z, 1e-4f);
+		float2 dFar = abs(worldXZ - grass_trail_far.xy);
+		float farDist = max(dFar.x, dFar.y);
+		float wFar = 1.0f - smoothstep(0.45f * farSpan, 0.49f * farSpan, farDist);
+
+		float3 dispFar = float3(0.0f, 0.0f, 0.0f);
+		if (wFar > 0.001f)
+		{
+			float2 uvFar = frac(worldXZ * (grass_trail_far.z / grass_trail_far.w));
+			dispFar = dt_eval_trail_ring(t_grass_trail_far, uvFar) * wFar;
+		}
+		disp = lerp(dispFar, dispNear, wNear);
+	}
+
+	return float3(disp.x * 0.45f * H, -disp.z * 0.48f * H, disp.y * 0.45f * H);
+}
+
 #endif

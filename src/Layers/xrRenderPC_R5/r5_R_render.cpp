@@ -5,6 +5,7 @@
 #include "r5_native_lighting.h"
 #include "r5_volumetric_froxels.h"
 #include "r5_native_wind.h"
+#include "r5_grass_trails.h"
 #include "r5_upscaler.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
@@ -1615,6 +1616,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	}
 
 	phase = PHASE_NORMAL;
+	if (Target == TargetMain)
+	{
+		const float trailDt = Device.Paused() ? 0.0f : clampr(Device.m_rt_view.fTimeDelta, 0.0f, 0.1f);
+		const SGrassTrailStamp* stamps = Device.m_rt_env.valid ? Device.m_rt_env.grass_trail_stamps : nullptr;
+		const u32 stampCount = Device.m_rt_env.valid ? Device.m_rt_env.grass_trail_stamp_count : 0u;
+		CGrassTrails::Instance().Update(Device.m_rt_view.vCameraPosition, trailDt, stamps, stampCount);
+	}
 	Target->phase_scene_prepare();
 
 	// Clear motion vectors and render sky rotational motion vectors (100% parity with R4)

@@ -8,6 +8,7 @@
 #include "StateManager/dx10ShaderResourceStateCache.h"
 #ifdef USE_DX11
 #include "../xrRenderPC_R4/r4_gpu_grass_cull.h"
+#include "../xrRenderPC_R4/r4_grass_trails.h"
 #include "../xrRenderPC_R4/r4_native_graphics.h"
 #endif
 
@@ -58,7 +59,13 @@ float GoToValue(float& current, float go_to)
 
 #ifdef USE_DX11
 // reserved vs resource slot for the instance records, the grass vs itself only binds s_waves at t0
-enum { DETAIL_INSTANCE_SRV_SLOT = 3 };
+enum
+{
+	DETAIL_INSTANCE_SRV_SLOT  = 3,
+	GRASS_TRAIL_NEAR_SRV_SLOT = 4,
+	GRASS_TRAIL_FAR_SRV_SLOT  = 5,
+	GRASS_TRAIL_SAMPLER_SLOT  = 4
+};
 static xr_vector<SGrassBucketMetaGPU> s_gpuGrassBuckets;
 static xr_vector<u32> s_gpuGrassBucketMap;
 static xr_vector<u32> s_gpuGrassLod1BucketMap;
@@ -747,6 +754,8 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		// scale fade moved into the vs, x 1 fades on camera distance vs y, x 2 fades on light xz vs zw
 		static shared_str strFadeParams("dt_fade_params");
 		static shared_str strInstBase("dt_instance_base");
+		static shared_str strGrassTrailNear("grass_trail_near");
+		static shared_str strGrassTrailFar("grass_trail_far");
 
 		const u32 nObj = (u32)objects.size();
 		const u32 rbase = var_id * nObj;
@@ -842,6 +851,19 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 						// set_Element can disturb the vs resource slots, re-bind the record buffer
 						SRVSManager.SetVSResource(DETAIL_INSTANCE_SRV_SLOT,
 							gpuCullActive ? CGpuGrassCuller::Instance().GetCulledSRV() : hw_instanceSRV);
+						{
+							auto& trails = CGrassTrails::Instance();
+							const bool trailsActive = (ps_r__grass_trails != 0) && trails.IsReady();
+							SRVSManager.SetVSResource(GRASS_TRAIL_NEAR_SRV_SLOT, trailsActive ? trails.GetNearSRV() : nullptr);
+							SRVSManager.SetVSResource(GRASS_TRAIL_FAR_SRV_SLOT,  trailsActive ? trails.GetFarSRV()  : nullptr);
+							if (trailsActive)
+							{
+								ID3D11SamplerState* trailSmp = trails.GetLinearWrapSampler();
+								HW.pContext->VSSetSamplers(GRASS_TRAIL_SAMPLER_SLOT, 1, &trailSmp);
+							}
+							RCache.set_c(strGrassTrailNear, trails.GetNearParams());
+							RCache.set_c(strGrassTrailFar,  trails.GetFarParams(trailsActive));
+						}
 						RImplementation.apply_lmaterial();
 
 						RCache.set_c(strConsts, consts);
@@ -990,6 +1012,10 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				iOffset += Object.number_indices;
 			}
 		}
+		// Unbind trail SRVs from VS slots so next frame's CS UAV writes hit zero SRV/UAV hazard
+		SRVSManager.SetVSResource(GRASS_TRAIL_NEAR_SRV_SLOT, nullptr);
+		SRVSManager.SetVSResource(GRASS_TRAIL_FAR_SRV_SLOT,  nullptr);
+		SRVSManager.Apply();
 		return;
 	}
 #endif

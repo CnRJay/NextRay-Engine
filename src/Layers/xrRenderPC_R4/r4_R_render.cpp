@@ -18,6 +18,7 @@
 #include "r4_native_graphics.h"
 #include "r4_native_lighting.h"
 #include "r4_native_wind.h"
+#include "r4_grass_trails.h"
 #include "r4_upscaler.h"
 #include "r4_streamline.h"
 #include "r4_fsr3.h"
@@ -1115,6 +1116,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	}
 
 	phase = PHASE_NORMAL;
+	if (Target == TargetMain)
+	{
+		const float trailDt = Device.Paused() ? 0.0f : clampr(Device.m_rt_view.fTimeDelta, 0.0f, 0.1f);
+		const SGrassTrailStamp* stamps = Device.m_rt_env.valid ? Device.m_rt_env.grass_trail_stamps : nullptr;
+		const u32 stampCount = Device.m_rt_env.valid ? Device.m_rt_env.grass_trail_stamp_count : 0u;
+		CGrassTrails::Instance().Update(HW.pContext, Device.m_rt_view.vCameraPosition, trailDt, stamps, stampCount);
+	}
 	Target->phase_scene_prepare(); // clears + binds this viewport's gbuffer and depth
 
     if (RImplementation.o.ssfx_motionvectors)

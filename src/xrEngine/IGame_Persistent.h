@@ -18,6 +18,19 @@ class script_attachment;
 class ScriptLight;
 class ScriptGlow;
 
+#ifndef SGRASSTRAILSTAMP_DEFINED
+#define SGRASSTRAILSTAMP_DEFINED
+struct SGrassTrailStamp
+{
+	float x0, z0;
+	float x1, z1;
+	float radius;
+	float strength;
+	float vx, vz;
+};
+static_assert(sizeof(SGrassTrailStamp) == 32, "SGrassTrailStamp must be 32 bytes");
+#endif
+
 //-----------------------------------------------------------------------------------------------------------
 class ENGINE_API IGame_Persistent :
 #ifndef _EDITOR
@@ -107,6 +120,16 @@ public:
 		Fvector4 prev_pos[16];
 		Fvector4 prev_dir[16];
 	} grass_shader_data;
+
+	static constexpr u32 kMaxGrassTrailStamps = 128;
+	void PushGrassTrailStamp(const Fvector& prev_pos, const Fvector& cur_pos, float radius, float strength);
+	u32  ConsumeGrassTrailStamps(SGrassTrailStamp* out_dst, u32 max_count);
+	void ClearGrassTrailStamps();
+
+private:
+	xrCriticalSection m_grass_trails_cs;
+	SGrassTrailStamp  m_grass_trail_stamps[kMaxGrassTrailStamps];
+	u32               m_grass_trail_count = 0;
 
 public:
 	void destroy_particles(bool all_particles);

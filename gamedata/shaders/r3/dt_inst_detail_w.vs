@@ -33,7 +33,8 @@ v2p_flat main(dt_v_detail v, uint instance_id : SV_InstanceID)
 	float frac  = v.misc.z * consts.x;
 	float inten = H * dp;
 	float2 res  = calc_xz_wave(dir2D.xz * inten, frac);
-	float4 pos  = float4(P.x + res.x, P.y, P.z + res.y, 1.0f);
+	float3 trail_off = dt_compute_grass_trail_offset(P.xz, H);
+	float4 pos  = float4(P.x + res.x + trail_off.x, P.y + trail_off.y, P.z + res.y + trail_off.z, 1.0f);
 
 	// Normal in world coords
 	float3 norm;
@@ -49,7 +50,7 @@ v2p_flat main(dt_v_detail v, uint instance_id : SV_InstanceID)
 #ifdef DT_HAS_SSS_MV
 	float dp_prev   = calc_cyclic(dot(P, wave_prev));
 	float2 res_prev = calc_xz_wave(dir2D_prev.xz * (H * dp_prev), frac);
-	float4 pos_prev = float4(P.x + res_prev.x, P.y, P.z + res_prev.y, 1.0f);
+	float4 pos_prev = float4(P.x + res_prev.x + trail_off.x, P.y + trail_off.y, P.z + res_prev.y + trail_off.z, 1.0f);
 	O.vel_curr      = O.hpos;
 	O.vel_prev      = mul(m_vp_prev, pos_prev);
 #endif
