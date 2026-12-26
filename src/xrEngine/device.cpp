@@ -977,6 +977,8 @@ void CRenderDevice::on_idle()
 			!(g_pGamePersistent && g_pGamePersistent->m_pMainMenu && g_pGamePersistent->m_pMainMenu->CanSkipSceneRendering());
 		if (!still_can_decouple)
 		{
+			if (m_pRender && ll_frame_began)
+				m_pRender->LowLatencySimulationEnd();
 			m_imgui.CancelDeferredFrame();
 			FlushRenderThread();
 			if (Device.ModelDefferClear)

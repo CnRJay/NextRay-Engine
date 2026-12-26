@@ -62,8 +62,9 @@ public:
 	virtual void OnAssetsChanged() = 0;
 
 	// Low-latency frame pacing & markers (simulation-start sleep before input poll,
-	// simulation-end token latch before Render Thread submission).
+	// input-sample marker at raw input drain, simulation-end token latch before Render Thread submission).
 	virtual void LowLatencyFrameBegin(u32 /*frameIndex*/, u32 /*frameLimitFps*/) {}
+	virtual void LowLatencyInputSample() {}
 	virtual void LowLatencySimulationEnd() {}
 	virtual bool IsLowLatencyFrameLimitActive() const { return false; }
 

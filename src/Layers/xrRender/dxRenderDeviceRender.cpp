@@ -516,6 +516,14 @@ void dxRenderDeviceRender::LowLatencyFrameBegin(u32 frameIndex, u32 frameLimitFp
 #endif
 }
 
+void dxRenderDeviceRender::LowLatencyInputSample()
+{
+#if defined(USE_DX11)
+	if (HW.pDevice)
+		CNvReflex::Instance().OnInputSample(HW.pDevice);
+#endif
+}
+
 void dxRenderDeviceRender::LowLatencySimulationEnd()
 {
 #if defined(USE_DX11)

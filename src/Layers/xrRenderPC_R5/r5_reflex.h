@@ -24,12 +24,18 @@ public:
 		std::lock_guard<std::mutex> lock(m_nvMutex);
 		m_appliedMode.store(-1, std::memory_order_release);
 		m_appliedLimitUs.store(0, std::memory_order_release);
+		m_inFrame.store(false, std::memory_order_release);
+		m_inputSampled.store(false, std::memory_order_release);
 	}
 
 	bool OnSimulationBegin(ID3D12Device* device, u32 frameIndex, int requestedMode, u32 frameLimitUs, u32 vendorId)
 	{
 		if (!device || vendorId != 0x10DEu)
+		{
+			m_inFrame.store(false, std::memory_order_release);
+			m_inputSampled.store(false, std::memory_order_release);
 			return false;
+		}
 
 		const u64 prevId = m_simFrameId.load(std::memory_order_relaxed);
 		const u64 curId = frameIndex ? u64(frameIndex) : (prevId + 1u);
@@ -37,14 +43,21 @@ public:
 		if (CStreamlineManager::Instance().IsInitialized())
 		{
 			CStreamlineManager::Instance().BeginSimulationFrame(u32(curId), requestedMode, frameLimitUs);
-			return CStreamlineManager::Instance().IsReflexActive();
+			const bool active = CStreamlineManager::Instance().IsReflexActive();
+			m_inFrame.store(active, std::memory_order_release);
+			m_inputSampled.store(false, std::memory_order_release);
+			return active;
 		}
 
 		int appliedMode = 0;
 		{
 			std::lock_guard<std::mutex> lock(m_nvMutex);
 			if (!EnsureLoaded())
+			{
+				m_inFrame.store(false, std::memory_order_release);
+				m_inputSampled.store(false, std::memory_order_release);
 				return false;
+			}
 
 			const int mode = clampr(requestedMode, 0, 2);
 			const u32 targetLimitUs = (mode > 0) ? frameLimitUs : 0u;
@@ -61,15 +74,31 @@ public:
 			m_fnSleep(device);
 
 		if (appliedMode > 0 && m_fnSetLatencyMarker)
-		{
 			SetMarker(device, curId, MARKER_SIMULATION_START);
-			SetMarker(device, curId, MARKER_INPUT_SAMPLE);
-		}
+
+		m_inFrame.store(appliedMode > 0, std::memory_order_release);
+		m_inputSampled.store(false, std::memory_order_release);
 		return appliedMode > 0;
+	}
+
+	void OnInputSample(ID3D12Device* device)
+	{
+		if (!device || !m_inFrame.load(std::memory_order_acquire))
+			return;
+		if (m_inputSampled.exchange(true, std::memory_order_acq_rel))
+			return;
+		if (CStreamlineManager::Instance().IsInitialized())
+			return; // sl::PCLMarker::eInputSample is deprecated in Streamline PCL
+
+		const u64 simId = m_simFrameId.load(std::memory_order_acquire);
+		if (simId != 0 && m_available.load(std::memory_order_acquire) && m_appliedMode.load(std::memory_order_acquire) > 0 && m_fnSetLatencyMarker)
+			SetMarker(device, simId, MARKER_INPUT_SAMPLE);
 	}
 
 	void OnSimulationEnd(ID3D12Device* device)
 	{
+		m_inFrame.store(false, std::memory_order_release);
+		m_inputSampled.store(false, std::memory_order_release);
 		if (!device)
 			return;
 		if (CStreamlineManager::Instance().IsInitialized())
@@ -257,6 +286,8 @@ private:
 	std::atomic<u64>  m_simFrameId{ 0 };
 	std::atomic<u64>  m_pendingRenderFrameId{ 0 };
 	std::atomic<u64>  m_renderFrameId{ 0 };
+	std::atomic<bool> m_inFrame{ false };
+	std::atomic<bool> m_inputSampled{ false };
 
 	PFN_NvAPI_D3D_SetSleepMode m_fnSetSleepMode = nullptr;
 	PFN_NvAPI_D3D_Sleep m_fnSleep = nullptr;

@@ -8,6 +8,17 @@
 #ifndef _EDITOR
 # include "xr_input_xinput.h"
 #endif
+
+#ifndef HID_USAGE_PAGE_GENERIC
+#define HID_USAGE_PAGE_GENERIC ((USHORT)0x01)
+#endif
+#ifndef HID_USAGE_GENERIC_MOUSE
+#define HID_USAGE_GENERIC_MOUSE ((USHORT)0x02)
+#endif
+#ifndef HID_USAGE_GENERIC_KEYBOARD
+#define HID_USAGE_GENERIC_KEYBOARD ((USHORT)0x06)
+#endif
+
 CInput* pInput = NULL;
 IInputReceiver dummyController;
 
@@ -18,14 +29,19 @@ ENGINE_API Flags32 psMouseInvert = {FALSE};
 
 float stop_vibration_time = flt_max;
 
-// demonized: configurable buffer sizes for mouse and kb
+// demonized: configurable buffer sizes for mouse and kb (referenced via extern by console_commands.cpp)
 int MOUSEBUFFERSIZE = 1024;
 int KEYBOARDBUFFERSIZE = 128;
 
-#define _KEYDOWN(name,key) ( name[key] & 0x80 )
-
 static bool g_exclusive = false;
 extern u32 g_screenmode;
+
+enum ERawMouseKind : u8
+{
+	RM_MOVE = 0,
+	RM_WHEEL = 1,
+	RM_BUTTON = 2
+};
 
 static void on_error_dialog(bool before)
 {
@@ -51,44 +67,74 @@ CInput::CInput(BOOL bExclusive, int deviceForInit)
 
 	Log("Starting INPUT device...");
 
-	pDI = NULL;
-	pMouse = NULL;
-	pKeyboard = NULL;
+	m_keyboardEnabled = false;
+	m_mouseEnabled = false;
+	m_keyboardAcquired = false;
+	m_mouseAcquired = false;
+	m_e1Prefix = false;
+	m_kbHead = m_kbTail = m_kbCount = 0;
+	m_mouseHead = m_mouseTail = m_mouseCount = 0;
+	dwCurTime = 0;
 
-	//=====================Mouse
+	ZeroMemory(&mouse_property, sizeof(mouse_property));
+	ZeroMemory(&key_property, sizeof(key_property));
 	mouse_property.mouse_dt = 25;
 
+	ZeroMemory(m_rawKeyState, sizeof(m_rawKeyState));
+	ZeroMemory(m_kbQueue, sizeof(m_kbQueue));
+	ZeroMemory(m_mouseQueue, sizeof(m_mouseQueue));
 	ZeroMemory(mouseState, sizeof(mouseState));
 	ZeroMemory(KBState, sizeof(KBState));
 	ZeroMemory(timeStamp, sizeof(timeStamp));
-	ZeroMemory(timeSave, sizeof(timeStamp));
+	ZeroMemory(timeSave, sizeof(timeSave));
 	ZeroMemory(offs, sizeof(offs));
 
 	//===================== Dummy pack
 	iCapture(&dummyController);
 
-	if (!pDI)
-		CHK_DX(DirectInput8Create(GetModuleHandle(NULL), DIRECTINPUT_VERSION, IID_IDirectInput8, (void**)&pDI, NULL));
+	HWND hwnd =
+#ifdef INGAME_EDITOR
+		Device.editor() ? Device.editor()->main_handle() :
+#endif // #ifdef INGAME_EDITOR
+		RDEVICE.m_hWnd;
 
-	//. u32 kb_input_flags = ((bExclusive)?DISCL_EXCLUSIVE:DISCL_NONEXCLUSIVE) | DISCL_FOREGROUND;
-	u32 kb_input_flags = ((bExclusive) ? DISCL_EXCLUSIVE : DISCL_NONEXCLUSIVE) | DISCL_FOREGROUND;
+	RAWINPUTDEVICE rids[2]{};
+	UINT ridCount = 0;
 
-	//. u32 mouse_input_flags = ((bExclusive)?DISCL_EXCLUSIVE:DISCL_NONEXCLUSIVE) | DISCL_FOREGROUND | DISCL_NOWINKEY,
-	u32 mouse_input_flags = ((bExclusive) ? DISCL_EXCLUSIVE : DISCL_NONEXCLUSIVE) | DISCL_FOREGROUND | DISCL_NOWINKEY;
-
-	// KEYBOARD
 	if (deviceForInit & keyboard_device_key)
-		CHK_DX(CreateInputDevice(
-		&pKeyboard, GUID_SysKeyboard, &c_dfDIKeyboard,
-		kb_input_flags,
-		KEYBOARDBUFFERSIZE));
+	{
+		rids[ridCount].usUsagePage = HID_USAGE_PAGE_GENERIC;
+		rids[ridCount].usUsage = HID_USAGE_GENERIC_KEYBOARD;
+		rids[ridCount].dwFlags = 0; // Keep legacy WM_CHAR / WM_KEYDOWN / ImGui / rsAlwaysActive intact
+		rids[ridCount].hwndTarget = hwnd;
+		++ridCount;
+	}
 
-	// MOUSE
 	if (deviceForInit & mouse_device_key)
-		CHK_DX(CreateInputDevice(
-		&pMouse, GUID_SysMouse, &c_dfDIMouse2,
-		mouse_input_flags,
-		MOUSEBUFFERSIZE));
+	{
+		rids[ridCount].usUsagePage = HID_USAGE_PAGE_GENERIC;
+		rids[ridCount].usUsage = HID_USAGE_GENERIC_MOUSE;
+		rids[ridCount].dwFlags = 0; // Keep legacy WM_MOUSEMOVE / cursor / ImGui intact
+		rids[ridCount].hwndTarget = hwnd;
+		++ridCount;
+	}
+
+	if (ridCount > 0)
+	{
+		if (RegisterRawInputDevices(rids, ridCount, sizeof(RAWINPUTDEVICE)))
+		{
+			m_keyboardEnabled = !!(deviceForInit & keyboard_device_key);
+			m_mouseEnabled = !!(deviceForInit & mouse_device_key);
+			m_keyboardAcquired = m_keyboardEnabled;
+			m_mouseAcquired = m_mouseEnabled;
+			Msg("* INPUT: Win32 Raw Input initialized (keyboard=%d, mouse=%d).",
+				m_keyboardEnabled ? 1 : 0, m_mouseEnabled ? 1 : 0);
+		}
+		else
+		{
+			Msg("! INPUT: RegisterRawInputDevices failed (err=%u).", GetLastError());
+		}
+	}
 
 	Debug.set_on_dialog(&on_error_dialog);
 
@@ -106,82 +152,350 @@ CInput::~CInput(void)
 	Device.seqAppDeactivate.Remove(this);
 	Device.seqAppActivate.Remove(this);
 #endif
-	//_______________________
 
-	// Unacquire and release the device's interfaces
-	if (pMouse)
+	RAWINPUTDEVICE rids[2]{};
+	UINT ridCount = 0;
+	if (m_keyboardEnabled)
 	{
-		pMouse->Unacquire();
-		_RELEASE(pMouse);
+		rids[ridCount].usUsagePage = HID_USAGE_PAGE_GENERIC;
+		rids[ridCount].usUsage = HID_USAGE_GENERIC_KEYBOARD;
+		rids[ridCount].dwFlags = RIDEV_REMOVE;
+		rids[ridCount].hwndTarget = nullptr;
+		++ridCount;
 	}
-
-	if (pKeyboard)
+	if (m_mouseEnabled)
 	{
-		pKeyboard->Unacquire();
-		_RELEASE(pKeyboard);
+		rids[ridCount].usUsagePage = HID_USAGE_PAGE_GENERIC;
+		rids[ridCount].usUsage = HID_USAGE_GENERIC_MOUSE;
+		rids[ridCount].dwFlags = RIDEV_REMOVE;
+		rids[ridCount].hwndTarget = nullptr;
+		++ridCount;
 	}
+	if (ridCount > 0)
+		RegisterRawInputDevices(rids, ridCount, sizeof(RAWINPUTDEVICE));
 
-	_SHOW_REF("Input: ", pDI);
-	_RELEASE(pDI);
+	m_keyboardEnabled = false;
+	m_mouseEnabled = false;
+	m_keyboardAcquired = false;
+	m_mouseAcquired = false;
 }
 
-//-----------------------------------------------------------------------------
-// Name: CreateInputDevice()
-// Desc: Create a DirectInput device.
-//-----------------------------------------------------------------------------
-HRESULT CInput::CreateInputDevice(LPDIRECTINPUTDEVICE8* device, GUID guidDevice, const DIDATAFORMAT* pdidDataFormat,
-                                  u32 dwFlags, u32 buf_size)
+//-----------------------------------------------------------------------
+
+void CInput::ClearKeyboardQueue()
 {
-	// Obtain an interface to the input device
-	//. CHK_DX( pDI->CreateDeviceEx( guidDevice, IID_IDirectInputDevice8, (void**)device, NULL ) );
-	CHK_DX(pDI->CreateDevice(guidDevice, /*IID_IDirectInputDevice8,*/ device, NULL));
+	m_kbHead = 0;
+	m_kbTail = 0;
+	m_kbCount = 0;
+	m_e1Prefix = false;
+	ZeroMemory(m_rawKeyState, sizeof(m_rawKeyState));
+	ZeroMemory(KBState, sizeof(KBState));
+}
 
-	// Set the device data format. Note: a data format specifies which
-	// controls on a device we are interested in, and how they should be
-	// reported.
-	CHK_DX((*device)->SetDataFormat(pdidDataFormat));
+void CInput::ClearMouseQueue()
+{
+	m_mouseHead = 0;
+	m_mouseTail = 0;
+	m_mouseCount = 0;
+}
 
-	// Set the cooperativity level to let DirectInput know how this device
-	// should interact with the system and with other DirectInput applications.
-#ifdef INGAME_EDITOR
-    if (!Device.editor())
-#endif // #ifdef INGAME_EDITOR
+void CInput::ClearAllRawState()
+{
+	ClearKeyboardQueue();
+	ClearMouseQueue();
+	ZeroMemory(mouseState, sizeof(mouseState));
+	ZeroMemory(KBState, sizeof(KBState));
+	ZeroMemory(timeStamp, sizeof(timeStamp));
+	ZeroMemory(timeSave, sizeof(timeSave));
+	ZeroMemory(offs, sizeof(offs));
+}
+
+void CInput::EnqueueKeyEvent(u16 dik, bool pressed)
+{
+	if (dik == 0 || dik >= COUNT_KB_BUTTONS)
+		return;
+
+	// Deduplicate OS auto-repeat MAKE packets and unmatched BREAK packets
+	// so IR_OnKeyboardPress fires once per physical press (matching DirectInput)
+	// while IR_OnKeyboardHold handles sustained holds and editor repeat timers.
+	if (pressed)
 	{
-		HRESULT _hr = (*device)->SetCooperativeLevel(RDEVICE.m_hWnd, dwFlags);
-		if (FAILED(_hr) && (_hr == E_NOTIMPL)) Msg("! INPUT: Can't set coop level. Emulation???");
-		else
-			R_CHK(_hr);
+		if (m_rawKeyState[dik])
+			return;
+		m_rawKeyState[dik] = 1;
+	}
+	else
+	{
+		if (!m_rawKeyState[dik])
+			return;
+		m_rawKeyState[dik] = 0;
 	}
 
-	// setup the buffer size for the keyboard data
-	DIPROPDWORD dipdw;
-	dipdw.diph.dwSize = sizeof(DIPROPDWORD);
-	dipdw.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-	dipdw.diph.dwObj = 0;
-	dipdw.diph.dwHow = DIPH_DEVICE;
-	dipdw.dwData = buf_size;
+	if (m_kbCount == RAW_KB_QUEUE_CAP)
+	{
+		m_kbHead = (m_kbHead + 1u) % RAW_KB_QUEUE_CAP;
+		--m_kbCount;
+	}
 
-	CHK_DX((*device)->SetProperty(DIPROP_BUFFERSIZE, &dipdw.diph));
+	SRawKeyEvent& ev = m_kbQueue[m_kbTail];
+	ev.dik = dik;
+	ev.pressed = pressed ? 0x80u : 0x00u;
+	ev.ignored = 0;
+	m_kbTail = (m_kbTail + 1u) % RAW_KB_QUEUE_CAP;
+	++m_kbCount;
+}
 
-	return S_OK;
+void CInput::EnqueueMouseMove(int dx, int dy, u32 ts)
+{
+	if (dx == 0 && dy == 0)
+		return;
+
+	// Coalesce consecutive relative move packets in-place so high-polling mice (4-8 kHz)
+	// never overflow the ringbuffer and preserve exact per-axis timestamps.
+	if (m_mouseCount > 0)
+	{
+		const u32 lastIdx = (m_mouseTail + RAW_MOUSE_QUEUE_CAP - 1u) % RAW_MOUSE_QUEUE_CAP;
+		SRawMouseEvent& last = m_mouseQueue[lastIdx];
+		if (last.kind == RM_MOVE)
+		{
+			last.dx += dx;
+			last.dy += dy;
+			if (dx != 0) last.tsX = ts;
+			if (dy != 0) last.tsY = ts;
+			return;
+		}
+	}
+
+	if (m_mouseCount == RAW_MOUSE_QUEUE_CAP)
+	{
+		m_mouseHead = (m_mouseHead + 1u) % RAW_MOUSE_QUEUE_CAP;
+		--m_mouseCount;
+	}
+
+	SRawMouseEvent& ev = m_mouseQueue[m_mouseTail];
+	ev.kind = RM_MOVE;
+	ev.button = 0;
+	ev.pressed = 0;
+	ev.pad = 0;
+	ev.dx = dx;
+	ev.dy = dy;
+	ev.tsX = (dx != 0) ? ts : 0;
+	ev.tsY = (dy != 0) ? ts : 0;
+	m_mouseTail = (m_mouseTail + 1u) % RAW_MOUSE_QUEUE_CAP;
+	++m_mouseCount;
+}
+
+void CInput::EnqueueMouseWheel(int delta, u32 ts)
+{
+	if (delta == 0)
+		return;
+
+	if (m_mouseCount > 0)
+	{
+		const u32 lastIdx = (m_mouseTail + RAW_MOUSE_QUEUE_CAP - 1u) % RAW_MOUSE_QUEUE_CAP;
+		SRawMouseEvent& last = m_mouseQueue[lastIdx];
+		if (last.kind == RM_WHEEL)
+		{
+			last.dx += delta;
+			last.tsX = ts;
+			return;
+		}
+	}
+
+	if (m_mouseCount == RAW_MOUSE_QUEUE_CAP)
+	{
+		m_mouseHead = (m_mouseHead + 1u) % RAW_MOUSE_QUEUE_CAP;
+		--m_mouseCount;
+	}
+
+	SRawMouseEvent& ev = m_mouseQueue[m_mouseTail];
+	ev.kind = RM_WHEEL;
+	ev.button = 0;
+	ev.pressed = 0;
+	ev.pad = 0;
+	ev.dx = delta;
+	ev.dy = 0;
+	ev.tsX = ts;
+	ev.tsY = 0;
+	m_mouseTail = (m_mouseTail + 1u) % RAW_MOUSE_QUEUE_CAP;
+	++m_mouseCount;
+}
+
+void CInput::EnqueueMouseButton(u8 button, bool pressed, u32 ts)
+{
+	if (button >= COUNT_MOUSE_BUTTONS)
+		return;
+
+	if (m_mouseCount == RAW_MOUSE_QUEUE_CAP)
+	{
+		m_mouseHead = (m_mouseHead + 1u) % RAW_MOUSE_QUEUE_CAP;
+		--m_mouseCount;
+	}
+
+	SRawMouseEvent& ev = m_mouseQueue[m_mouseTail];
+	ev.kind = RM_BUTTON;
+	ev.button = button;
+	ev.pressed = pressed ? 1u : 0u;
+	ev.pad = 0;
+	ev.dx = 0;
+	ev.dy = 0;
+	ev.tsX = ts;
+	ev.tsY = 0;
+	m_mouseTail = (m_mouseTail + 1u) % RAW_MOUSE_QUEUE_CAP;
+	++m_mouseCount;
+}
+
+void CInput::OnRawInput(LPARAM lParam)
+{
+	if (!lParam)
+		return;
+
+	alignas(RAWINPUT) BYTE stackBuf[128];
+	UINT cbSize = sizeof(stackBuf);
+	const HRAWINPUT hRaw = reinterpret_cast<HRAWINPUT>(lParam);
+
+	xr_vector<BYTE> dynBuf;
+	const RAWINPUT* raw = nullptr;
+
+	UINT res = GetRawInputData(hRaw, RID_INPUT, stackBuf, &cbSize, sizeof(RAWINPUTHEADER));
+	if (res != static_cast<UINT>(-1))
+	{
+		raw = reinterpret_cast<const RAWINPUT*>(stackBuf);
+	}
+	else
+	{
+		if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || cbSize <= sizeof(stackBuf) || cbSize > 65536u)
+			return;
+		dynBuf.resize(cbSize);
+		res = GetRawInputData(hRaw, RID_INPUT, dynBuf.data(), &cbSize, sizeof(RAWINPUTHEADER));
+		if (res == static_cast<UINT>(-1))
+			return;
+		raw = reinterpret_cast<const RAWINPUT*>(dynBuf.data());
+	}
+
+	if (raw->header.dwType == RIM_TYPEKEYBOARD)
+	{
+		if (!m_keyboardEnabled || !m_keyboardAcquired)
+			return;
+
+		const RAWKEYBOARD& kb = raw->data.keyboard;
+		USHORT sc = kb.MakeCode;
+		USHORT flags = kb.Flags;
+		const bool pressed = (flags & RI_KEY_BREAK) == 0;
+
+		if (sc == 0 || sc == KEYBOARD_OVERRUN_MAKE_CODE)
+			return;
+
+		if ((sc & 0xFF00u) == 0xE000u)
+		{
+			flags |= RI_KEY_E0;
+			sc &= 0x00FFu;
+			if (sc == 0 || sc == KEYBOARD_OVERRUN_MAKE_CODE)
+				return;
+		}
+
+		const bool e0 = (flags & RI_KEY_E0) != 0;
+		const bool e1 = (flags & RI_KEY_E1) != 0;
+
+		// Handle E1 Pause sequence (0xE1 0x1D 0x45) -> single DIK_PAUSE (0xC5)
+		if (e1)
+		{
+			if (sc == 0x1D)
+			{
+				m_e1Prefix = true;
+				return;
+			}
+			if (sc == 0x45)
+			{
+				m_e1Prefix = false;
+				EnqueueKeyEvent(DIK_PAUSE, pressed);
+				return;
+			}
+			m_e1Prefix = false;
+			return;
+		}
+
+		if (m_e1Prefix)
+		{
+			m_e1Prefix = false;
+			if (!e0 && sc == 0x45)
+			{
+				EnqueueKeyEvent(DIK_PAUSE, pressed);
+				return;
+			}
+		}
+
+		// Drop synthetic fake-shift packets emitted by PrintScreen/arrow keys under NumLock
+		if (e0 && (sc == 0x2A || sc == 0x36))
+			return;
+
+		u16 dik = 0;
+		if ((e0 && sc == 0x37) || (!e0 && sc == 0x54))
+			dik = DIK_SYSRQ; // 0xB7 (PrintScreen and Alt+PrintScreen SysRq)
+		else if (sc == 0x45)
+			dik = (kb.VKey == VK_PAUSE) ? DIK_PAUSE : DIK_NUMLOCK; // disambiguate RDP/VM E0+0x45 NumLock vs Pause
+		else if (e0)
+			dik = static_cast<u16>(0x80u | (sc & 0x7Fu));
+		else
+			dik = static_cast<u16>(sc & 0x7Fu);
+
+		EnqueueKeyEvent(dik, pressed);
+	}
+	else if (raw->header.dwType == RIM_TYPEMOUSE)
+	{
+		if (!m_mouseEnabled || !m_mouseAcquired)
+			return;
+
+		const RAWMOUSE& m = raw->data.mouse;
+		const u32 ts = RDEVICE.TimerAsync_MMT();
+
+		// Only consume relative deltas (ignore absolute tablet/RDP coordinates)
+		if (!(m.usFlags & MOUSE_MOVE_ABSOLUTE) && (m.lLastX != 0 || m.lLastY != 0))
+			EnqueueMouseMove(static_cast<int>(m.lLastX), static_cast<int>(m.lLastY), ts);
+
+		const USHORT bf = m.usButtonFlags;
+		if (bf & RI_MOUSE_BUTTON_1_DOWN) EnqueueMouseButton(0, true, ts);
+		if (bf & RI_MOUSE_BUTTON_1_UP)   EnqueueMouseButton(0, false, ts);
+		if (bf & RI_MOUSE_BUTTON_2_DOWN) EnqueueMouseButton(1, true, ts);
+		if (bf & RI_MOUSE_BUTTON_2_UP)   EnqueueMouseButton(1, false, ts);
+		if (bf & RI_MOUSE_BUTTON_3_DOWN) EnqueueMouseButton(2, true, ts);
+		if (bf & RI_MOUSE_BUTTON_3_UP)   EnqueueMouseButton(2, false, ts);
+		if (bf & RI_MOUSE_BUTTON_4_DOWN) EnqueueMouseButton(3, true, ts);
+		if (bf & RI_MOUSE_BUTTON_4_UP)   EnqueueMouseButton(3, false, ts);
+		if (bf & RI_MOUSE_BUTTON_5_DOWN) EnqueueMouseButton(4, true, ts);
+		if (bf & RI_MOUSE_BUTTON_5_UP)   EnqueueMouseButton(4, false, ts);
+
+		if (bf & RI_MOUSE_WHEEL)
+		{
+			const int wheelDelta = static_cast<int>(static_cast<SHORT>(m.usButtonData));
+			if (wheelDelta != 0)
+				EnqueueMouseWheel(wheelDelta, ts);
+		}
+	}
 }
 
 //-----------------------------------------------------------------------
 
 void CInput::SetAllAcquire(BOOL bAcquire)
 {
-	if (pMouse) bAcquire ? pMouse->Acquire() : pMouse->Unacquire();
-	if (pKeyboard) bAcquire ? pKeyboard->Acquire() : pKeyboard->Unacquire();
+	SetMouseAcquire(bAcquire);
+	SetKBDAcquire(bAcquire);
 }
 
 void CInput::SetMouseAcquire(BOOL bAcquire)
 {
-	if (pMouse) bAcquire ? pMouse->Acquire() : pMouse->Unacquire();
+	if (!m_mouseEnabled)
+		return;
+	m_mouseAcquired = !!bAcquire;
+	ClearMouseQueue();
 }
 
 void CInput::SetKBDAcquire(BOOL bAcquire)
 {
-	if (pKeyboard) bAcquire ? pKeyboard->Acquire() : pKeyboard->Unacquire();
+	if (!m_keyboardEnabled)
+		return;
+	m_keyboardAcquired = !!bAcquire;
+	ClearKeyboardQueue();
 }
 
 //-----------------------------------------------------------------------
@@ -190,29 +504,16 @@ BOOL b_altF4 = FALSE;
 void CInput::KeyUpdate()
 {
 	if (b_altF4) return;
+	if (!m_keyboardEnabled || !m_keyboardAcquired) return;
 
-	HRESULT hr;
-	DWORD dwElements = KEYBOARDBUFFERSIZE;
-	auto od = std::make_unique<DIDEVICEOBJECTDATA[]>(KEYBOARDBUFFERSIZE);
-	DWORD key = 0;
-
-	VERIFY(pKeyboard);
-
-	hr = pKeyboard->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), &od[0], &dwElements, 0);
-	if ((hr == DIERR_INPUTLOST) || (hr == DIERR_NOTACQUIRED))
+	SRawKeyEvent events[RAW_KB_QUEUE_CAP];
+	const u32 dwElements = m_kbCount;
+	for (u32 i = 0; i < dwElements; ++i)
 	{
-		hr = pKeyboard->Acquire();
-		if (FAILED(hr))
-			return;
-
-		hr = pKeyboard->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), &od[0], &dwElements, 0);
-		if (FAILED(hr))
-			return;
+		events[i] = m_kbQueue[m_kbHead];
+		m_kbHead = (m_kbHead + 1u) % RAW_KB_QUEUE_CAP;
 	}
-	else if (FAILED(hr))
-	{
-		return;
-	}
+	m_kbCount = 0;
 
 	bool b_dik_pause_was_pressed = false;
 #ifndef _EDITOR
@@ -221,8 +522,8 @@ void CInput::KeyUpdate()
 #endif
 	for (u32 idx = 0; idx < dwElements; idx++)
 	{
-		const DWORD ofs = od[idx].dwOfs;
-		const bool pressed = (od[idx].dwData & 0x80) != 0;
+		const u32 ofs = events[idx].dik;
+		const bool pressed = (events[idx].pressed & 0x80u) != 0;
 		if (ofs == DIK_PAUSE)
 		{
 			if (pressed)
@@ -230,13 +531,13 @@ void CInput::KeyUpdate()
 
 			if (b_dik_pause_was_pressed && !pressed)
 			{
-				od[idx].uAppData = 666;
+				events[idx].ignored = 1;
 				KBState[DIK_PAUSE] = 0;
-				continue; //skip one-frame pause key on-off switch
+				continue; // skip one-frame pause key on-off switch
 			}
 		}
 		if (ofs < COUNT_KB_BUTTONS)
-			KBState[ofs] = od[idx].dwData & 0x80;
+			KBState[ofs] = events[idx].pressed & 0x80u;
 #ifndef _EDITOR
 		alt_down = (KBState[DIK_RMENU] || KBState[DIK_LMENU]);
 		if (!b_altF4 && pressed && ofs == DIK_F4 && alt_down)
@@ -266,11 +567,11 @@ void CInput::KeyUpdate()
 	{
 		for (u32 i = 0; i < dwElements; i++)
 		{
-			if (od[i].uAppData == 666) //ignored action
+			if (events[i].ignored)
 				continue;
 
-			key = od[i].dwOfs;
-			if (od[i].dwData & 0x80)
+			const DWORD key = events[i].dik;
+			if (events[i].pressed & 0x80u)
 				cbStack.back()->IR_OnKeyboardPress(key);
 			else
 			{
@@ -288,93 +589,81 @@ void CInput::KeyUpdate()
 	}
 
 #ifndef _EDITOR
-	if (b_alt_tab) {
+	if (b_alt_tab)
+	{
 		BOOL fullscreen = (g_screenmode == 2);
 		if (fullscreen)
 			SendMessage(Device.m_hWnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
 	}
 #endif
-	/*
-	#ifndef _EDITOR
-	//update xinput if exist
-	for( DWORD iUserIndex=0; iUserIndex<DXUT_MAX_CONTROLLERS; iUserIndex++ )
-	{
-	DXUTGetGamepadState( iUserIndex, &g_GamePads[iUserIndex], true, false );
-
-	if( !g_GamePads[iUserIndex].bConnected )
-	continue; // unplugged?
-
-	bool new_b, old_b;
-	new_b = !!(g_GamePads[iUserIndex].wPressedButtons & XINPUT_GAMEPAD_A);
-	old_b = !!(g_GamePads[iUserIndex].wLastButtons & XINPUT_GAMEPAD_A);
-
-	if(new_b != old_b)
-	{
-	if(old_b)
-	cbStack.back()->IR_OnMousePress(0);
-	else
-	cbStack.back()->IR_OnMouseRelease(0);
-	}
-	int dx,dy;
-	dx = iFloor(g_GamePads[iUserIndex].fThumbRX*6);
-	dy = iFloor(g_GamePads[iUserIndex].fThumbRY*6);
-	if(dx || dy)
-	cbStack.back()->IR_OnMouseMove ( dx, dy );
-	}
-
-	if(Device.fTimeGlobal > stop_vibration_time)
-	{
-	stop_vibration_time = flt_max;
-	set_vibration (0, 0);
-	}
-	//xinput
-	#endif
-	*/
 }
 
 void CInput::resetMouseState()
 {
-	for (int i = 0; i < COUNT_MOUSE_BUTTONS; i++) {
+	for (int i = 0; i < COUNT_MOUSE_BUTTONS; i++)
+	{
 		mouseState[i] = 0;
 	}
 }
 
 bool CInput::get_dik_name(int dik, LPSTR dest_str, int dest_sz)
 {
-	DIPROPSTRING keyname;
-	keyname.diph.dwSize = sizeof(DIPROPSTRING);
-	keyname.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-	keyname.diph.dwObj = static_cast<DWORD>(dik);
-	keyname.diph.dwHow = DIPH_BYOFFSET;
-	HRESULT hr = pKeyboard->GetProperty(DIPROP_KEYNAME, &keyname.diph);
-	if (FAILED(hr))
+	if (!dest_str || dest_sz <= 0 || dik <= 0 || dik >= COUNT_KB_BUTTONS)
 		return false;
 
-	const wchar_t* wct = keyname.wsz;
-	if (0 == wcslen(wct))
-		return false;
-
-	int cnt = WideCharToMultiByte(CP_ACP, 0, keyname.wsz, -1, dest_str, dest_sz, NULL, NULL);
-	if (cnt == -1)
+	LONG lParam = 0;
+	if (dik == DIK_PAUSE)
 	{
-		Msg("! cant convert dik_name for dik[%d], prop=[%S]", dik, keyname.wsz);
-		return false;
+		// Win32 GetKeyNameTextW uses scancode 0x45 WITHOUT extended bit for Pause
+		lParam = (0x45L << 16);
 	}
-	return (cnt != -1);
+	else if (dik == DIK_NUMLOCK)
+	{
+		// Win32 GetKeyNameTextW uses scancode 0x45 WITH extended bit for Num Lock
+		lParam = (0x45L << 16) | (1L << 24);
+	}
+	else if (dik == DIK_SYSRQ)
+	{
+		lParam = (0x37L << 16) | (1L << 24);
+	}
+	else
+	{
+		lParam = (static_cast<LONG>(dik & 0x7F) << 16) | ((dik & 0x80) ? (1L << 24) : 0L);
+	}
+
+	wchar_t wname[128]{};
+	const int len = GetKeyNameTextW(lParam, wname, static_cast<int>(std::size(wname)));
+	if (len <= 0)
+		return false;
+
+	// Prefer CP1251 for X-Ray UI fonts when lossless; fall back to CP_ACP for non-Cyrillic Western layouts
+	BOOL usedDefault = FALSE;
+	int cnt = WideCharToMultiByte(1251, WC_NO_BEST_FIT_CHARS, wname, -1, dest_str, dest_sz, NULL, &usedDefault);
+	if (cnt <= 0 || usedDefault)
+	{
+		cnt = WideCharToMultiByte(CP_ACP, 0, wname, -1, dest_str, dest_sz, NULL, NULL);
+		if (cnt <= 0)
+		{
+			Msg("! cant convert dik_name for dik[%d], prop=[%S]", dik, wname);
+			return false;
+		}
+	}
+	return true;
 }
 
 bool CInput::dik_to_text(int dik, bool shift, bool caps, bool ctrl, bool alt, bool altgr, LPSTR dest, int dest_sz)
 {
-	if (!dest || dest_sz <= 1)
+	if (!dest || dest_sz <= 1 || dik <= 0 || dik >= COUNT_KB_BUTTONS)
 		return false;
 
 	dest[0] = 0;
 
-	const UINT scan = static_cast<UINT>(dik);
+	const UINT baseScan = static_cast<UINT>(dik) & 0x7Fu;
+	const UINT mapScan = (dik & 0x80) ? (0xE000u | baseScan) : baseScan;
 	const HKL hkl = GetKeyboardLayout(0);
 
 	// Convert scan code -> virtual key according to current layout
-	const UINT vk = MapVirtualKeyEx(scan, MAPVK_VSC_TO_VK_EX, hkl);
+	const UINT vk = MapVirtualKeyEx(mapScan, MAPVK_VSC_TO_VK_EX, hkl);
 	if (vk == 0)
 		return false;
 
@@ -390,9 +679,10 @@ bool CInput::dik_to_text(int dik, bool shift, bool caps, bool ctrl, bool alt, bo
 		ks[VK_CONTROL] = 0x80;
 		ks[VK_MENU] = 0x80;
 	}
-    
+
 	wchar_t wbuf[8] = {};
-	const int rc = ToUnicodeEx(vk, scan, ks, wbuf, (int)std::size(wbuf), 0, hkl);
+	// Pass 7-bit baseScan (bit 15 clear) so ToUnicodeEx treats the key as pressed, not released
+	const int rc = ToUnicodeEx(vk, baseScan, ks, wbuf, (int)std::size(wbuf), 0, hkl);
 
 	if (rc <= 0)
 	{
@@ -401,7 +691,7 @@ bool CInput::dik_to_text(int dik, bool shift, bool caps, bool ctrl, bool alt, bo
 		{
 			BYTE ks0[256] = {};
 			wchar_t dummy[8] = {};
-			ToUnicodeEx(vk, scan, ks0, dummy, (int)std::size(dummy), 0, hkl);
+			ToUnicodeEx(vk, baseScan, ks0, dummy, (int)std::size(dummy), 0, hkl);
 		}
 		return false;
 	}
@@ -420,7 +710,6 @@ bool CInput::dik_to_text(int dik, bool shift, bool caps, bool ctrl, bool alt, bo
 	dest[mb] = 0;
 
 	// If UI cannot represent it in CP1251, prevent cyrillic output
-	// Return true to insert '?'
 	if (usedDefault)
 		return false;
 
@@ -454,196 +743,74 @@ BOOL CInput::iGetAsyncBtnState(int btn)
 
 void CInput::MouseUpdate()
 {
-	HRESULT hr;
-	DWORD dwElements = MOUSEBUFFERSIZE;
-	auto od = std::make_unique<DIDEVICEOBJECTDATA[]>(MOUSEBUFFERSIZE);
-
-	VERIFY(pMouse);
-
-	hr = pMouse->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), &od[0], &dwElements, 0);
-	if ((hr == DIERR_INPUTLOST) || (hr == DIERR_NOTACQUIRED))
-	{
-		hr = pMouse->Acquire();
-		if (FAILED(hr)) return;
-		hr = pMouse->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), &od[0], &dwElements, 0);
-		if (FAILED(hr)) return;
-	}
-	else if (FAILED(hr))
-	{
+	if (!m_mouseEnabled || !m_mouseAcquired)
 		return;
+
+	SRawMouseEvent events[RAW_MOUSE_QUEUE_CAP];
+	const u32 dwElements = m_mouseCount;
+	for (u32 i = 0; i < dwElements; ++i)
+	{
+		events[i] = m_mouseQueue[m_mouseHead];
+		m_mouseHead = (m_mouseHead + 1u) % RAW_MOUSE_QUEUE_CAP;
 	}
+	m_mouseCount = 0;
 
 #ifndef _EDITOR
 	if (Device.dwPrecacheFrame)
 		return;
 #endif
 	BOOL mouse_prev[COUNT_MOUSE_BUTTONS];
+	for (int i = 0; i < COUNT_MOUSE_BUTTONS; ++i)
+		mouse_prev[i] = mouseState[i];
 
-	mouse_prev[0] = mouseState[0];
-	mouse_prev[1] = mouseState[1];
-	mouse_prev[2] = mouseState[2];
-	mouse_prev[3] = mouseState[3];
-	mouse_prev[4] = mouseState[4];
-	mouse_prev[5] = mouseState[5];
-	mouse_prev[6] = mouseState[6];
-	mouse_prev[7] = mouseState[7];
-
-	bool bSwitched = !!GetSystemMetrics(SM_SWAPBUTTON);
+	const bool bSwitched = !!GetSystemMetrics(SM_SWAPBUTTON);
 
 	offs[0] = offs[1] = offs[2] = 0;
 	for (u32 i = 0; i < dwElements; i++)
 	{
-		switch (od[i].dwOfs)
+		const SRawMouseEvent& ev = events[i];
+		switch (ev.kind)
 		{
-		case DIMOFS_X:
-			offs[0] += od[i].dwData;
-			timeStamp[0] = od[i].dwTimeStamp;
+		case RM_MOVE:
+			offs[0] += ev.dx;
+			offs[1] += ev.dy;
+			if (ev.tsX) timeStamp[0] = ev.tsX;
+			if (ev.tsY) timeStamp[1] = ev.tsY;
 			break;
-		case DIMOFS_Y:
-			offs[1] += od[i].dwData;
-			timeStamp[1] = od[i].dwTimeStamp;
+		case RM_WHEEL:
+			offs[2] += ev.dx;
+			timeStamp[2] = ev.tsX;
 			break;
-		case DIMOFS_Z:
-			offs[2] += od[i].dwData;
-			timeStamp[2] = od[i].dwTimeStamp;
-			break;
-		case DIMOFS_BUTTON0:
-			if (od[i].dwData & 0x80)
+		case RM_BUTTON:
+			if (ev.button < COUNT_MOUSE_BUTTONS)
 			{
-				mouseState[0] = TRUE;
-				cbStack.back()->IR_OnMousePress(bSwitched ? 1 : 0);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[0] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(bSwitched ? 1 : 0);
-			}
-			break;
-		case DIMOFS_BUTTON1:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[1] = TRUE;
-				cbStack.back()->IR_OnMousePress(bSwitched ? 0 : 1);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[1] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(bSwitched ? 0 : 1);
-			}
-			break;
-		case DIMOFS_BUTTON2:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[2] = TRUE;
-				cbStack.back()->IR_OnMousePress(2);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[2] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(2);
-			}
-			break;
-		case DIMOFS_BUTTON3:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[3] = TRUE;
-				cbStack.back()->IR_OnMousePress(3);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[3] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(3);
-			}
-			break;
-		case DIMOFS_BUTTON4:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[4] = TRUE;
-				cbStack.back()->IR_OnMousePress(4);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[4] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(4);
-			}
-			break;
-		case DIMOFS_BUTTON5:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[5] = TRUE;
-				cbStack.back()->IR_OnMousePress(5);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[5] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(5);
-			}
-			break;
-		case DIMOFS_BUTTON6:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[6] = TRUE;
-				cbStack.back()->IR_OnMousePress(6);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[6] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(6);
-			}
-			break;
-		case DIMOFS_BUTTON7:
-			if (od[i].dwData & 0x80)
-			{
-				mouseState[7] = TRUE;
-				cbStack.back()->IR_OnMousePress(7);
-			}
-			if (!(od[i].dwData & 0x80))
-			{
-				mouseState[7] = FALSE;
-				cbStack.back()->IR_OnMouseRelease(7);
+				const int logicalBtn =
+					(ev.button == 0) ? (bSwitched ? 1 : 0) :
+					(ev.button == 1) ? (bSwitched ? 0 : 1) :
+					static_cast<int>(ev.button);
+				if (ev.pressed)
+				{
+					mouseState[ev.button] = TRUE;
+					cbStack.back()->IR_OnMousePress(logicalBtn);
+				}
+				else
+				{
+					mouseState[ev.button] = FALSE;
+					cbStack.back()->IR_OnMouseRelease(logicalBtn);
+				}
 			}
 			break;
 		}
 	}
 
 	if (mouseState[0] && mouse_prev[0])
-	{
 		cbStack.back()->IR_OnMouseHold(bSwitched ? 1 : 0);
-	}
-
 	if (mouseState[1] && mouse_prev[1])
-	{
 		cbStack.back()->IR_OnMouseHold(bSwitched ? 0 : 1);
-	}
-
-	if (mouseState[2] && mouse_prev[2])
+	for (int btn = 2; btn < COUNT_MOUSE_BUTTONS; ++btn)
 	{
-		cbStack.back()->IR_OnMouseHold(2);
-	}
-
-	if (mouseState[3] && mouse_prev[3])
-	{
-		cbStack.back()->IR_OnMouseHold(3);
-	}
-
-	if (mouseState[4] && mouse_prev[4])
-	{
-		cbStack.back()->IR_OnMouseHold(4);
-	}
-
-	if (mouseState[5] && mouse_prev[5])
-	{
-		cbStack.back()->IR_OnMouseHold(5);
-	}
-
-	if (mouseState[6] && mouse_prev[6])
-	{
-		cbStack.back()->IR_OnMouseHold(6);
-	}
-
-	if (mouseState[7] && mouse_prev[7])
-	{
-		cbStack.back()->IR_OnMouseHold(7);
+		if (mouseState[btn] && mouse_prev[btn])
+			cbStack.back()->IR_OnMouseHold(btn);
 	}
 
 	if (dwElements)
@@ -653,12 +820,10 @@ void CInput::MouseUpdate()
 	}
 	else
 	{
-		if (timeStamp[1] && ((dwCurTime - timeStamp[1]) >= mouse_property.mouse_dt)) cbStack
-		                                                                             .back()->IR_OnMouseStop(
-			                                                                             DIMOFS_Y, timeStamp[1] = 0);
-		if (timeStamp[0] && ((dwCurTime - timeStamp[0]) >= mouse_property.mouse_dt)) cbStack
-		                                                                             .back()->IR_OnMouseStop(
-			                                                                             DIMOFS_X, timeStamp[0] = 0);
+		if (timeStamp[1] && ((dwCurTime - timeStamp[1]) >= mouse_property.mouse_dt))
+			cbStack.back()->IR_OnMouseStop(DIMOFS_Y, timeStamp[1] = 0);
+		if (timeStamp[0] && ((dwCurTime - timeStamp[0]) >= mouse_property.mouse_dt))
+			cbStack.back()->IR_OnMouseStop(DIMOFS_X, timeStamp[0] = 0);
 	}
 }
 
@@ -666,8 +831,8 @@ void CInput::MouseUpdate()
 void CInput::iCapture(IInputReceiver* p)
 {
 	VERIFY(p);
-	if (pMouse) MouseUpdate();
-	if (pKeyboard) KeyUpdate();
+	if (m_mouseEnabled) MouseUpdate();
+	if (m_keyboardEnabled) KeyUpdate();
 
 	// change focus
 	if (!cbStack.empty())
@@ -677,7 +842,7 @@ void CInput::iCapture(IInputReceiver* p)
 
 	// prepare for _new_ controller
 	ZeroMemory(timeStamp, sizeof(timeStamp));
-	ZeroMemory(timeSave, sizeof(timeStamp));
+	ZeroMemory(timeSave, sizeof(timeSave));
 	ZeroMemory(offs, sizeof(offs));
 }
 
@@ -716,22 +881,7 @@ void CInput::OnAppActivate(void)
 		CurrentIR()->IR_OnActivate();
 
 	SetAllAcquire(true);
-	// Drain stale buffered DirectInput events accumulated while unfocused.
-	if (pKeyboard)
-	{
-		DWORD dwItems = INFINITE;
-		pKeyboard->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), nullptr, &dwItems, 0);
-	}
-	if (pMouse)
-	{
-		DWORD dwItems = INFINITE;
-		pMouse->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), nullptr, &dwItems, 0);
-	}
-	ZeroMemory(mouseState, sizeof(mouseState));
-	ZeroMemory(KBState, sizeof(KBState));
-	ZeroMemory(timeStamp, sizeof(timeStamp));
-	ZeroMemory(timeSave, sizeof(timeStamp));
-	ZeroMemory(offs, sizeof(offs));
+	ClearAllRawState();
 }
 
 void CInput::OnAppDeactivate(void)
@@ -740,11 +890,7 @@ void CInput::OnAppDeactivate(void)
 		CurrentIR()->IR_OnDeactivate();
 
 	SetAllAcquire(false);
-	ZeroMemory(mouseState, sizeof(mouseState));
-	ZeroMemory(KBState, sizeof(KBState));
-	ZeroMemory(timeStamp, sizeof(timeStamp));
-	ZeroMemory(timeSave, sizeof(timeStamp));
-	ZeroMemory(offs, sizeof(offs));
+	ClearAllRawState();
 }
 
 void CInput::DeactivateSoft()
@@ -752,11 +898,7 @@ void CInput::DeactivateSoft()
 	if (CurrentIR())
 		CurrentIR()->IR_OnDeactivate();
 
-	ZeroMemory(mouseState, sizeof(mouseState));
-	ZeroMemory(KBState, sizeof(KBState));
-	ZeroMemory(timeStamp, sizeof(timeStamp));
-	ZeroMemory(timeSave, sizeof(timeStamp));
-	ZeroMemory(offs, sizeof(offs));
+	ClearAllRawState();
 }
 
 void CInput::OnFrame(void)
@@ -764,8 +906,12 @@ void CInput::OnFrame(void)
 	PROF_EVENT("CInput::OnFrame", PROF_CAT(Input));
 	RDEVICE.Statistic->Input.Begin();
 	dwCurTime = RDEVICE.TimerAsync_MMT();
-	if (pKeyboard) KeyUpdate();
-	if (pMouse) MouseUpdate();
+#ifndef _EDITOR
+	if (Device.m_pRender)
+		Device.m_pRender->LowLatencyInputSample();
+#endif
+	if (m_keyboardEnabled) KeyUpdate();
+	if (m_mouseEnabled) MouseUpdate();
 	RDEVICE.Statistic->Input.End();
 }
 
@@ -789,29 +935,13 @@ IInputReceiver* CInput::ReceiverBelow(IInputReceiver* p)
 
 void CInput::unacquire()
 {
-	pKeyboard->Unacquire();
-	pMouse->Unacquire();
+	SetAllAcquire(FALSE);
 }
 
 void CInput::acquire(const bool& exclusive)
 {
-	pKeyboard->SetCooperativeLevel(
-#ifdef INGAME_EDITOR
-        Device.editor() ? Device.editor()->main_handle() :
-#endif // #ifdef INGAME_EDITOR
-		RDEVICE.m_hWnd,
-		(exclusive ? DISCL_EXCLUSIVE : DISCL_NONEXCLUSIVE) | DISCL_FOREGROUND
-	);
-	pKeyboard->Acquire();
-
-	pMouse->SetCooperativeLevel(
-#ifdef INGAME_EDITOR
-        Device.editor() ? Device.editor()->main_handle() :
-#endif // #ifdef INGAME_EDITOR
-		RDEVICE.m_hWnd,
-		(exclusive ? DISCL_EXCLUSIVE : DISCL_NONEXCLUSIVE) | DISCL_FOREGROUND | DISCL_NOWINKEY
-	);
-	pMouse->Acquire();
+	g_exclusive = exclusive;
+	SetAllAcquire(TRUE);
 }
 
 void CInput::exclusive_mode(const bool& exclusive)

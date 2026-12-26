@@ -203,6 +203,12 @@ void dxRenderDeviceRender::OnAssetsChanged()
 		Resources->m_textures_description.Load();
 	}
 }
+void dxRenderDeviceRender::LowLatencyInputSample()
+{
+	auto& dev = xrDX12::CDx12Device::Instance();
+	if (dev.IsCreated())
+		CNvReflex::Instance().OnInputSample(dev.GetDevice());
+}
 void dxRenderDeviceRender::LowLatencySimulationEnd()
 {
 	auto& dev = xrDX12::CDx12Device::Instance();

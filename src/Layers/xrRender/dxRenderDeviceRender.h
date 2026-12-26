@@ -71,6 +71,7 @@ public:
 	virtual void SetCacheXform_prev(Fmatrix& mView, Fmatrix& mProject);
 	virtual void OnAssetsChanged();
 	virtual void LowLatencyFrameBegin(u32 frameIndex, u32 frameLimitFps);
+	virtual void LowLatencyInputSample();
 	virtual void LowLatencySimulationEnd();
 	virtual bool IsLowLatencyFrameLimitActive() const;
 	virtual bool SwitchOutputMonitor(HMONITOR hTargetMon, HWND hWnd, u32 g_screenmode, u32& vidModeW, u32& vidModeH);

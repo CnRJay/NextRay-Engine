@@ -1,10 +1,16 @@
 #include "stdafx.h"
 #include "MonitorList.h"
+#include "xr_input.h"
 
 bool CRenderDevice::on_message(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT& result)
 {
 	switch (uMsg)
 	{
+	case WM_INPUT:
+		if (pInput && GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT)
+			pInput->OnRawInput(lParam);
+		return false; // Win32 requires DefWindowProc cleanup for WM_INPUT
+
 	case WM_SYSKEYDOWN:
 		{
 			return true;

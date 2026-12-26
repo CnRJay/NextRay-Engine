@@ -26,7 +26,9 @@ public:
 	{
 		COUNT_MOUSE_BUTTONS = 8,
 		COUNT_MOUSE_AXIS = 3,
-		COUNT_KB_BUTTONS = 256
+		COUNT_KB_BUTTONS = 256,
+		RAW_KB_QUEUE_CAP = 512,
+		RAW_MOUSE_QUEUE_CAP = 512
 	};
 
 	struct sxr_mouse
@@ -45,10 +47,43 @@ public:
 	};
 
 private:
+	struct SRawKeyEvent
+	{
+		u16 dik;
+		u8 pressed;
+		u8 ignored;
+	};
+
+	struct SRawMouseEvent
+	{
+		u8 kind; // 0 = move, 1 = wheel, 2 = button
+		u8 button;
+		u8 pressed;
+		u8 pad;
+		int dx;
+		int dy;
+		u32 tsX;
+		u32 tsY;
+	};
+
 	BENCH_SEC_SCRAMBLEMEMBER1
-	LPDIRECTINPUT8 pDI; // The DInput object
-	LPDIRECTINPUTDEVICE8 pMouse; // The DIDevice7 interface
-	LPDIRECTINPUTDEVICE8 pKeyboard; // The DIDevice7 interface
+	bool m_keyboardEnabled;
+	bool m_mouseEnabled;
+	bool m_keyboardAcquired;
+	bool m_mouseAcquired;
+	bool m_e1Prefix;
+
+	u8 m_rawKeyState[COUNT_KB_BUTTONS];
+	SRawKeyEvent m_kbQueue[RAW_KB_QUEUE_CAP];
+	u32 m_kbHead;
+	u32 m_kbTail;
+	u32 m_kbCount;
+
+	SRawMouseEvent m_mouseQueue[RAW_MOUSE_QUEUE_CAP];
+	u32 m_mouseHead;
+	u32 m_mouseTail;
+	u32 m_mouseCount;
+
 	//----------------------
 	u32 timeStamp[COUNT_MOUSE_AXIS];
 	u32 timeSave[COUNT_MOUSE_AXIS];
@@ -58,17 +93,22 @@ private:
 	//----------------------
 	BOOL KBState[COUNT_KB_BUTTONS];
 
-	HRESULT CreateInputDevice(LPDIRECTINPUTDEVICE8* device, GUID guidDevice,
-	                          const DIDATAFORMAT* pdidDataFormat, u32 dwFlags,
-	                          u32 buf_size);
-
 	// xr_stack<IInputReceiver*> cbStack;
 	xr_vector<IInputReceiver*> cbStack;
+
+	void EnqueueKeyEvent(u16 dik, bool pressed);
+	void EnqueueMouseMove(int dx, int dy, u32 ts);
+	void EnqueueMouseWheel(int delta, u32 ts);
+	void EnqueueMouseButton(u8 button, bool pressed, u32 ts);
+	void ClearKeyboardQueue();
+	void ClearMouseQueue();
+	void ClearAllRawState();
 
 	void MouseUpdate();
 	void KeyUpdate();
 
 public:
+	void OnRawInput(LPARAM lParam);
 	void resetMouseState();
 	sxr_mouse mouse_property;
 	sxr_key key_property;
