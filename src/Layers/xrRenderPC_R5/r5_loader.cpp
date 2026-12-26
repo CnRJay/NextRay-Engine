@@ -2,6 +2,7 @@
 #include "r5.h"
 #include "r5_meshlet_culler.h"
 #include "r5_gpu_tree_cull.h"
+#include "r5_unified_skin.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -492,6 +493,7 @@ void CRender::level_Unload()
 	xrDX12::CDx12Device::Instance().FlushAllQueues();
 	CMeshletManagerDX12::Instance().UnloadLevel();
 	CGpuTreeCuller::Instance().UnloadLevel();
+	CUnifiedSkinManager::Instance().UnloadLevel();
 
 	GMBase.clear();
 	GMBaseSVP.clear();

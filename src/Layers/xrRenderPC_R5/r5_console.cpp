@@ -8,6 +8,7 @@
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_gpu_tree_cull.h"
+#include "r5_unified_skin.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -52,6 +53,7 @@ int ps_r5_dxr_quality = 1;
 int ps_r5_gpu_driven_gbuf = 1;
 int ps_r5_gpu_trees = 1;
 int ps_r5_gpu_trees_hiz = 1;
+int ps_r5_unified_skin = 1;
 int ps_r5_dlss_rr = 0;
 int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
@@ -155,6 +157,12 @@ namespace
 			Msg("* [DX12 R5] GpuTrees: %s (HiZ=%s, arch=%u, instances=%u, instVS=%u ok/%u fallback, batches=%u, merged=%u)",
 				ps_r5_gpu_trees ? "ON" : "OFF", ps_r5_gpu_trees_hiz ? "ON" : "OFF",
 				tArch, tInst, tVsOk, tVsFb, tBatches, tMerged);
+			bool usReady = false;
+			u32 usSlots = 0, usDisp = 0, usSkip = 0, usDraws = 0, usVsOk = 0, usVsFb = 0, usHiBone = 0;
+			CUnifiedSkinManager::Instance().GetTelemetry(usReady, usSlots, usDisp, usSkip, usDraws, usVsOk, usVsFb, usHiBone);
+			Msg("* [DX12 R5] UnifiedSkin: %s (CS=%s, slots=%u/%u, dispatches=%u, skipped=%u, draws=%u, hiBone=%u, passVS=%u ok/%u fallback)",
+				ps_r5_unified_skin ? "ON" : "OFF", usReady ? "READY" : "OFF",
+				usSlots, CUnifiedSkinManager::kMaxUnifiedSkins, usDisp, usSkip, usDraws, usHiBone, usVsOk, usVsFb);
 			Msg("* [DX12 R5] Upscalers: NVIDIA DLSS-RR=%s DLSS-G=%s | AMD FSR: %s (FG=%s) | DXC SM 6.6: %s (%s)",
 				CStreamlineManager::Instance().IsDlssRRActive() ? "ACTIVE" : (CStreamlineManager::Instance().IsDlssRRSupported() ? "READY" : "OFF"),
 				CStreamlineManager::Instance().IsDlssGActive() ? "ACTIVE" : (CStreamlineManager::Instance().IsDlssGSupported() ? "READY" : "OFF"),
@@ -238,6 +246,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_gpu_driven_gbuf", &ps_r5_gpu_driven_gbuf, 0, 1);
 	CMD4(CCC_Integer, "r5_gpu_trees", &ps_r5_gpu_trees, 0, 1);
 	CMD4(CCC_Integer, "r5_gpu_trees_hiz", &ps_r5_gpu_trees_hiz, 0, 1);
+	CMD4(CCC_Integer, "r5_unified_skin", &ps_r5_unified_skin, 0, 1);
 	CMD4(CCC_Integer, "r5_dlss_rr", &ps_r5_dlss_rr, 0, 2);
 	CMD4(CCC_Integer, "r5_dlss_fg", &ps_r5_dlss_fg, 0, 4);
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);

@@ -3,6 +3,7 @@
 #if defined(USE_DX12)
 
 #include "r5_gpu_tree_cull.h"
+#include "r5_unified_skin.h"
 #include "r5.h"
 #include "r5_console.h"
 #include "../xrRenderDX12/dx12_device.h"
@@ -28,11 +29,13 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 void R5_OnDeleteVS(const SVS* vs)
 {
 	CGpuTreeCuller::Instance().OnDeleteVS(vs);
+	CUnifiedSkinManager::Instance().OnDeleteVS(vs);
 }
 
 void R5_OnDeleteCTable(const R_constant_table* ct)
 {
 	CGpuTreeCuller::Instance().OnDeleteCTable(ct);
+	CUnifiedSkinManager::Instance().OnDeleteCTable(ct);
 }
 
 namespace

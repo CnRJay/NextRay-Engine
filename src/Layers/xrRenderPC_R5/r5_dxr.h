@@ -372,6 +372,9 @@ public:
 		u32* outMatCount = nullptr,
 		u32* outRestirDispatches = nullptr) const;
 
+	// Direct access to hit-surface vertex buffer so CUnifiedSkinManager can mirror DxrVertexGPU in one dispatch
+	xrDX12::CDx12NativeBuffer* GetDxrVertsBuffer() { return m_dxrVertsBuf.IsValid() ? &m_dxrVertsBuf : nullptr; }
+
 	// Helper: packs a unit world-space normal into octahedral SNORM16x2
 	static u32 PackOctNormal(const Fvector& n);
 
@@ -417,17 +420,22 @@ private:
 	// A skeleton posed on the GPU, with one shape for all its meshes
 	struct SDxrSkin
 	{
-		const CKinematics*         skeleton = nullptr;
-		std::vector<const void*>   meshData;  // Index data of each mesh, tells when the skeleton draws other meshes
-		std::vector<u32>           meshVerts;
-		std::vector<float>         pose;      // Bones as 3x4 matrices
-		D3D12MA::VirtualAllocation vertAlloc{}, triAlloc{}, blasAlloc{};
-		u64                        firstVert = 0, firstTri = 0, blasOffset = 0;
-		u32                        vertCount = 0, triCount = 0;
-		u32                        lastUsed = 0;
-		u32                        refits = 0;
-		u32                        poseGen = 0;
-		bool                       built = false;
+		const CKinematics*             skeleton = nullptr;
+		std::vector<const void*>       meshData;  // Index data of each mesh, tells when the skeleton draws other meshes
+		std::vector<u32>               meshVerts;
+		std::vector<const CSkeletonX*> meshPtrs;
+		std::vector<u32>               unifiedFirstVerts;
+		std::vector<u64>               unifiedSlotGens;
+		std::vector<float>             pose;      // Bones as 3x4 matrices (legacy fallback only)
+		D3D12MA::VirtualAllocation     vertAlloc{}, triAlloc{}, blasAlloc{};
+		u64                            firstVert = 0, firstTri = 0, blasOffset = 0;
+		u64                            unifiedPoolEpoch = 0;
+		u32                            vertCount = 0, triCount = 0;
+		u32                            lastUsed = 0;
+		u32                            refits = 0;
+		u32                            poseGen = 0;
+		bool                           built = false;
+		bool                           usesUnified = false;
 	};
 	struct SDxrSkinCopy
 	{
@@ -527,7 +535,8 @@ private:
 	Microsoft::WRL::ComPtr<D3D12MA::VirtualBlock>  m_skinBlasBlock;
 	Microsoft::WRL::ComPtr<ID3D12Resource>         m_skinBlasRes;
 	Microsoft::WRL::ComPtr<ID3D12Resource>         m_skinScratchRes;
-	xrDX12::CDx12NativeBuffer                      m_skinRestBuf; // Rest pose, same layout as the posed vertices
+	xrDX12::CDx12NativeBuffer                      m_skinRestBuf; // Rest pose, same layout as the posed vertices (legacy fallback)
+	xrDX12::CDx12NativeBuffer                      m_skinBlasIndicesBuf; // u32 indices into CUnifiedSkinManager::SkinnedPos (12B stride BLAS)
 	u32                                            m_skinFirstVert = 0;
 	u32                                            m_skinFirstTri = 0;
 	u32                                            m_skinFirstMat = 0;

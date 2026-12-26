@@ -400,6 +400,7 @@ public:
 	void CalculateBones_Invalidate();
 	virtual u32 GetBonePoseGen() const noexcept override { return m_bone_pose_gen.load(std::memory_order_acquire); }
 	u32 GetBoneUpdateGap() const noexcept { return UCalc_UpdateGap.load(std::memory_order_relaxed); }
+	u32 GetBoneUpdateFrame() const noexcept { return UCalc_UpdateFrame.load(std::memory_order_relaxed); }
 	bool CopyBonesFrom(IKinematics* from);
 
 	// Per-frame frozen bone palette snapshot for the decoupled Render Thread.

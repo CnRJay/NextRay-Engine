@@ -9,6 +9,7 @@
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_gpu_tree_cull.h"
+#include "r5_unified_skin.h"
 #include "r5_dxr.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
@@ -934,6 +935,43 @@ void CRender::RenderSubmit()
 	s_frameDeferredEligibleCount = 0;
 	s_frameDxrWorldLights.clear();
 	TargetMain->SetActive(true);
+	// Unified Compute Skinning: skin every visible dynamic skeleton mesh ONCE per frame into
+	// split streams (12B SkinnedPos + 24B SkinnedAttrs + 12B SkinnedPosPrev) shared by G-Buffer,
+	// Sun Cascades, Spot Shadows, Forward, and DXR 1.1 BLAS.
+	{
+		auto& uniSkin = CUnifiedSkinManager::Instance();
+		uniSkin.BeginFrameCollect(Device.m_rt_view.dwFrame);
+		if (ps_r5_unified_skin)
+		{
+			for (u32 prio = 0; prio < 2; ++prio)
+				for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+					uniSkin.CollectDynamicQueue(GMBase.RGraph.mapDynamicPasses[prio][p]);
+			uniSkin.CollectDynamicSorted(GMBase.RGraph.mapDynamicSorted.Sorted);
+			if (bSUN)
+			{
+				for (u32 ci = 0; ci < m_sun_cascades.size(); ++ci)
+				{
+					if (ci < 3 && m_rt_sun_cascade_reused[ci])
+						continue;
+					for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+						uniSkin.CollectDynamicQueue(m_sun_cascades[ci].GMCascade.RGraph.mapDynamicPasses[0][p]);
+				}
+			}
+			for (light* L : LP_normal.v_shadowed)
+			{
+				if (!L) continue;
+				for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+					uniSkin.CollectDynamicQueue(L->GMLight.RGraph.mapDynamicPasses[0][p]);
+			}
+			for (light* L : LP_pending.v_shadowed)
+			{
+				if (!L) continue;
+				for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+					uniSkin.CollectDynamicQueue(L->GMLight.RGraph.mapDynamicPasses[0][p]);
+			}
+			uniSkin.DispatchCollectedSkins();
+		}
+	}
 	TargetMain->phase_bus(ShaderBus::stage_frame);
 	svp_stats::section_begin(svp_stats::SEC_MAIN_GBUFFER);
 	renderGBuffer(!svp, true);

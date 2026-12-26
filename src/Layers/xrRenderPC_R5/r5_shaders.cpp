@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "r5.h"
 #include "r5_gpu_tree_cull.h"
+#include "r5_unified_skin.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRenderDX12/dx12_shader.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -504,7 +505,10 @@ HRESULT CRender::shader_compile(
 			_RELEASE(pErrorBuf);
 			const HRESULT hrPop = PopulateShaderResult(name, pTarget, bytecode.data(), bytecode.size(), result);
 			if (SUCCEEDED(hrPop) && pTarget && pTarget[0] == 'v')
+			{
 				CGpuTreeCuller::Instance().RecordTreeVsSource(static_cast<SVS*>(result), name, reinterpret_cast<const char*>(pSrcData), SrcDataLen, pFunctionName, defines);
+				CUnifiedSkinManager::Instance().RecordModelVsSource(static_cast<SVS*>(result), name, reinterpret_cast<const char*>(pSrcData), SrcDataLen, pFunctionName, defines);
+			}
 			return hrPop;
 		}
 		Msg("! [DX12] FXC compile FAILED for '%s' (%s/%s): hr=0x%08X",
@@ -568,7 +572,10 @@ HRESULT CRender::shader_compile(
 
 	const HRESULT hrPop = PopulateShaderResult(name, pTarget, codeBlob->GetBufferPointer(), codeBlob->GetBufferSize(), result);
 	if (SUCCEEDED(hrPop) && pTarget && pTarget[0] == 'v')
+	{
 		CGpuTreeCuller::Instance().RecordTreeVsSource(static_cast<SVS*>(result), name, reinterpret_cast<const char*>(pSrcData), SrcDataLen, pFunctionName, defines);
+		CUnifiedSkinManager::Instance().RecordModelVsSource(static_cast<SVS*>(result), name, reinterpret_cast<const char*>(pSrcData), SrcDataLen, pFunctionName, defines);
+	}
 	return hrPop;
 }
 

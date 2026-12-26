@@ -4,6 +4,9 @@
 
 #include 	"SkeletonCustom.h"
 #include	"SkeletonX.h"
+#if defined(USE_DX12)
+#include	"../xrRenderPC_R5/r5_unified_skin.h"
+#endif
 #include	"../../xrEngine/fmesh.h"
 #ifndef _EDITOR
 #include	"../../xrEngine/Render.h"
@@ -111,6 +114,9 @@ CKinematics::CKinematics()
 
 CKinematics::~CKinematics()
 {
+#if defined(USE_DX12)
+	CUnifiedSkinManager::Instance().OnDeleteSkeleton(this);
+#endif
 	IBoneInstances_Destroy();
 	// wallmarks
 	ClearWallmarks();

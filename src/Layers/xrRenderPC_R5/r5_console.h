@@ -32,6 +32,7 @@ extern int ps_r5_dxr_quality;
 extern int ps_r5_gpu_driven_gbuf;
 extern int ps_r5_gpu_trees;
 extern int ps_r5_gpu_trees_hiz;
+extern int ps_r5_unified_skin;
 extern int ps_r5_dlss_rr;
 extern int ps_r5_dlss_fg;
 extern int ps_r5_fsr_fg;
