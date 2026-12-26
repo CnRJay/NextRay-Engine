@@ -58,7 +58,7 @@ static class svp_mas_binder : public R_constant_setup
 		const bool see_through = (int(ps_s3ds_param_4.w) & S3DS_SEE_THROUGH_BIT) != 0;
 		const bool override_scale = authored && ps_r__svp_clean_optics
 			&& Device.true_pip_on && Device.m_SecondViewport.IsSVPActive()
-			&& ps_s3ds_param_3.x <= 1.5f && !see_through;
+			&& floorf(_max(ps_s3ds_param_3.x, 0.f)) <= 1.5f && !see_through;
 		const float effective_scale = override_scale ? 1.f : authored_scale;
 		RCache.set_c(C, effective_scale, override_scale ? 1.f : 0.f,
 			authored_scale, packed);

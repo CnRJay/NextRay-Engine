@@ -60,6 +60,7 @@ struct v_out {
 };
 
 Texture2D s_reticle;
+Texture2D s_owc_thermal_palettes;
 
 float4 m_hud_params;
 float4 m_hud_fov_params;
@@ -77,6 +78,16 @@ uniform float4 bus_s3ds_lenscolor;
 uniform float4 bus_s3ds_nvg;
 uniform float4 bus_s3ds_mark;
 uniform float4 bus_s3ds_marks;
+uniform float4 bus_s3ds_palette;
+uniform float4 bus_s3ds_thermal_fire_0;
+uniform float4 bus_s3ds_thermal_fire_1;
+uniform float4 bus_s3ds_thermal_fire_2;
+uniform float4 bus_s3ds_thermal_fire_3;
+
+// SVP camera matrices for accurate True PIP world-space thermal effects (bound in SCOPE_PHASE_IMAGE)
+uniform float3x4 svp_thermal_view;
+uniform float3x4 svp_thermal_inv_view;
+uniform float4   svp_thermal_proj;
 
 // Shader Bus tonemap console-variable lanes (auto-populated per frame by engine;
 // read as zero when Shader Bus is unavailable)

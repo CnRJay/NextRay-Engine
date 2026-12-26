@@ -14,6 +14,7 @@ function normal(shader, t_base, t_second, t_detail)
 	shader:dx10texture("s_dirt", "wpn\\scope_utility\\dirt")
 	shader:dx10texture("s_reflection", "wpn\\scope_utility\\reflection")
 	shader:dx10texture("s_heat_map", "wpn\\scope_utility\\heat_map")
+	shader:dx10texture("s_owc_thermal_palettes", "$user$owc_thermal_palettes")
 	shader:dx10texture("s_svp_rain", "fx\\svp_rain")
 	shader:dx10sampler("smp_base")
 	shader:dx10sampler("smp_rtlinear");

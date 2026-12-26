@@ -117,6 +117,163 @@ float3 Grain2(float3 color, float2 texcoord) { return s3ds_simple_grain(color, t
 #define COLOR_HOT 0.8
 #define COLOR_SKY 0.1
 
+#define OWC_PALETTE_BAND_PX   4.0
+#define OWC_THERMAL_SKY       0.10
+#define OWC_THERMAL_COLD_MIN  0.24
+#define OWC_THERMAL_COLD_MAX  0.36
+#define OWC_THERMAL_HOT       0.80
+#define OWC_LEVEL_SKY         0.03
+#define OWC_LEVEL_COLD_MIN    0.18
+#define OWC_LEVEL_COLD_MAX    0.46
+#define OWC_LEVEL_HOT         1.00
+#define OWC_THERMAL_GRAIN     0.025
+#define OWC_THERMAL_GRID      0.85
+
+#define S3DS_FIRE_HEAT_STEP   (1.0 / 255.0)
+#define S3DS_FLAME_HEIGHT     0.5
+#define S3DS_FLAME_ROOT       0.2
+#define S3DS_FLAME_RADIUS     0.17
+#define S3DS_FLAME_CORE       0.8
+#define S3DS_FLAME_EDGE       0.6
+#define S3DS_EMBER_DROP       0.15
+#define S3DS_EMBER_RADIUS     0.28
+#define S3DS_EMBER_HEAT       0.78
+#define S3DS_WARMED_MAX       0.75
+
+float s3ds_fire_hash(float3 p)
+{
+	p = frac(p * 0.1031);
+	p += dot(p, p.zyx + 31.32);
+	return frac((p.x + p.y) * p.z);
+}
+
+float s3ds_fire_cell(float3 i)
+{
+	return s3ds_fire_hash(i - 256.0 * floor(i / 256.0));
+}
+
+float s3ds_fire_noise(float3 p)
+{
+	float3 i = floor(p);
+	float3 f = frac(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = lerp(s3ds_fire_cell(i), s3ds_fire_cell(i + float3(1, 0, 0)), f.x);
+	float b = lerp(s3ds_fire_cell(i + float3(0, 1, 0)), s3ds_fire_cell(i + float3(1, 1, 0)), f.x);
+	float c = lerp(s3ds_fire_cell(i + float3(0, 0, 1)), s3ds_fire_cell(i + float3(1, 0, 1)), f.x);
+	float d = lerp(s3ds_fire_cell(i + float3(0, 1, 1)), s3ds_fire_cell(i + float3(1, 1, 1)), f.x);
+	return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+}
+
+float s3ds_fire_time(float rate)
+{
+	return frac(timers.x * rate / 256.0) * 256.0;
+}
+
+float s3ds_fire_heat(float4 fire, float3 world_pos, float3 world_n)
+{
+	if (fire.w <= 0.0)
+		return 0.0;
+	float3 to_fire = fire.xyz - world_pos;
+	float dist_sq = max(dot(to_fire, to_fire), 1e-4);
+	float facing = max(0.0, dot(world_n, to_fire * rsqrt(dist_sq)));
+	return fire.w * facing / dist_sq;
+}
+
+float s3ds_campfire_heat(float3 view_pos, float3 view_n, float3x4 inv_view)
+{
+	float3 world_pos = mul(inv_view, float4(view_pos, 1.0));
+	float3 world_n = normalize(mul((float3x3)inv_view, view_n) + float3(0.0, 0.0, 1e-5));
+	float heat = s3ds_fire_heat(bus_s3ds_thermal_fire_0, world_pos, world_n)
+		+ s3ds_fire_heat(bus_s3ds_thermal_fire_1, world_pos, world_n)
+		+ s3ds_fire_heat(bus_s3ds_thermal_fire_2, world_pos, world_n)
+		+ s3ds_fire_heat(bus_s3ds_thermal_fire_3, world_pos, world_n);
+	return saturate((heat - S3DS_FIRE_HEAT_STEP) / (1.0 - S3DS_FIRE_HEAT_STEP));
+}
+
+float2 s3ds_fire_flame(float4 fire, float3 dir, float scene_dist, float3x4 view_mat)
+{
+	float2 result = float2(0.0, 0.0);
+	float seed = s3ds_fire_hash(floor(fire.xyz * 4.0)) * 100.0;
+	float breath = s3ds_fire_noise(float3(seed, s3ds_fire_time(1.3), 0.0));
+	float height = S3DS_FLAME_HEIGHT * (0.85 + 0.3 * breath);
+	float3 base = mul(view_mat, float4(fire.xyz - float3(0.0, S3DS_FLAME_ROOT, 0.0), 1.0));
+	float3 up = normalize(mul((float3x3)view_mat, float3(0.0, 1.0, 0.0)));
+	float b = dot(dir, up);
+	float denom = max(1.0 - b * b, 1e-4);
+	float u = clamp((dot(up, -base) - b * dot(dir, -base)) / denom, 0.0, height);
+	float3 axis = base + up * u;
+	float t = dot(axis, dir);
+	[branch] if (t > 0.05 && t < scene_dist)
+	{
+		float h = saturate(u / height);
+		float3 side = normalize(cross(up, dir) + 1e-5);
+		float3 off = dir * t - axis - side * (0.05 * (breath - 0.5) * h * h);
+		float rho = length(off);
+		[branch] if (rho <= S3DS_FLAME_RADIUS * 1.6)
+		{
+			float lateral = dot(off, side) / S3DS_FLAME_RADIUS;
+			float z = u / S3DS_FLAME_HEIGHT;
+			float env = S3DS_FLAME_RADIUS * (0.85 + 0.25 * sin(3.14159 * pow(max(h, 0.0), 0.7))) * pow(saturate(1.0 - h), 0.65) + 0.002;
+			env *= 0.7 + 0.6 * s3ds_fire_noise(float3(lateral * 3.0, z * 1.4 - s3ds_fire_time(2.8), seed + 11.0)) * min(0.3 + h, 1.3);
+			float n = s3ds_fire_noise(float3(lateral * 4.0, z * 4.0 - s3ds_fire_time(4.0), seed));
+			float core = 1.0 - rho / env;
+			float density = 1.5 * core + (0.8 + 1.2 * h) * (n - 0.5) - 0.3 * h;
+			float cover = smoothstep(0.0, 0.3, density) * lerp(0.75, 1.0, saturate(1.5 * core)) * (1.0 - smoothstep(0.85, 1.0, h));
+			result = float2(cover, lerp(S3DS_FLAME_EDGE, S3DS_FLAME_CORE, saturate(1.5 * core)) - 0.15 * h + 0.08 * (n - 0.5));
+		}
+	}
+	return result;
+}
+
+float s3ds_fire_flames(float heat, float3 dir, float scene_dist, float3x4 view_mat)
+{
+	float4 fires[4] = { bus_s3ds_thermal_fire_0, bus_s3ds_thermal_fire_1, bus_s3ds_thermal_fire_2, bus_s3ds_thermal_fire_3 };
+	[loop] for (int i = 0; i < 4; i++)
+	{
+		[branch] if (fires[i].w <= 0.0)
+			break;
+		float2 f = s3ds_fire_flame(fires[i], dir, scene_dist, view_mat);
+		heat = lerp(heat, max(heat, f.y), f.x);
+	}
+	return heat;
+}
+
+float s3ds_campfire_embers(float heat, float3 view_pos, float3x4 inv_view)
+{
+	float3 world_pos = mul(inv_view, float4(view_pos, 1.0));
+	float4 fires[4] = { bus_s3ds_thermal_fire_0, bus_s3ds_thermal_fire_1, bus_s3ds_thermal_fire_2, bus_s3ds_thermal_fire_3 };
+	[loop] for (int i = 0; i < 4; i++)
+	{
+		[branch] if (fires[i].w <= 0.0)
+			break;
+		float glow = 1.0 - smoothstep(0.08, S3DS_EMBER_RADIUS, distance(world_pos, fires[i].xyz - float3(0.0, S3DS_EMBER_DROP, 0.0)));
+		[branch] if (glow > 0.0)
+		{
+			float breathe = 0.9 + 0.1 * s3ds_fire_noise(world_pos * 3.0 + float3(0.0, s3ds_fire_time(0.6), 0.0));
+			heat = lerp(heat, max(heat, lerp(S3DS_FLAME_EDGE, S3DS_EMBER_HEAT, glow) * breathe), 0.9 * glow);
+		}
+	}
+	return heat;
+}
+
+float owc_thermal_level(float heat, float2 pixel)
+{
+	float level;
+	if (heat <= OWC_THERMAL_COLD_MIN)
+		level = lerp(OWC_LEVEL_SKY, OWC_LEVEL_COLD_MIN, saturate((heat - OWC_THERMAL_SKY) / (OWC_THERMAL_COLD_MIN - OWC_THERMAL_SKY)));
+	else if (heat <= OWC_THERMAL_COLD_MAX)
+		level = lerp(OWC_LEVEL_COLD_MIN, OWC_LEVEL_COLD_MAX, (heat - OWC_THERMAL_COLD_MIN) / (OWC_THERMAL_COLD_MAX - OWC_THERMAL_COLD_MIN));
+	else
+		level = lerp(OWC_LEVEL_COLD_MAX, OWC_LEVEL_HOT, saturate((heat - OWC_THERMAL_COLD_MAX) / (OWC_THERMAL_HOT - OWC_THERMAL_COLD_MAX)));
+	float grain = frac(sin(dot(floor(pixel), float2(12.9898, 78.233)) + frac(timers.x * 7.13) * 91.7) * 43758.5453) - 0.5;
+	return saturate(level + grain * 2.0 * OWC_THERMAL_GRAIN);
+}
+
+float owc_thermal_grid(int2 hpos)
+{
+	return (uint(max(hpos.y, 0)) % 3u) == 0u ? OWC_THERMAL_GRID : 1.0;
+}
+
 float3 s3ds_normal_blur(float2 pos2d, int samples)
 {
 	float3 accum = float3(0.0, 0.0, 0.0);
@@ -141,26 +298,66 @@ float3 s3ds_normal_blur(float2 pos2d, int samples)
 
 float infrared(gbuffer_data gbd, float2 HPos, float2 Tex0)
 {
-#ifdef USE_MSAA
-	float3 hotness3 = s_heat.Load(int2(Tex0 * screen_res.xy), 0).rgb;
-#else
-	float3 hotness3 = s_heat.Load(int3(Tex0 * screen_res.xy, 0)).rgb;
-#endif
-	float hotness = max(hotness3.r, max(hotness3.g, hotness3.b));
 	float depth = gbd.P.z;
-	if (depth <= SKY_EPS)
-		return COLOR_SKY;
-	float hot_color = COLOR_COLD_MAX;
-	if (hotness > 0.0)
+	bool has_fire = S3DS_BUS && (bus_s3ds_thermal_fire_0.w > 0.0 || bus_s3ds_thermal_fire_1.w > 0.0
+		|| bus_s3ds_thermal_fire_2.w > 0.0 || bus_s3ds_thermal_fire_3.w > 0.0);
+
+	bool use_svp_cam = isSVPActive() && abs(svp_thermal_proj.x) > 1e-5 && abs(svp_thermal_proj.y) > 1e-5;
+	float3x4 cam_view = use_svp_cam ? svp_thermal_view : m_V;
+	float3x4 cam_inv_view = use_svp_cam ? svp_thermal_inv_view : m_inv_V;
+	float3 view_pos = gbd.P;
+	float3 view_dir;
+	if (use_svp_cam)
 	{
-		int samples = (int)lerp(15.0, 4.0, smoothstep(0.0, 60.0, depth));
-		float3 normal = s3ds_normal_blur(HPos, samples);
-		float projection = dot(normal, float3(0.0, 0.0, -1.0));
-		if (projection > 0.0f)
-			hot_color = lerp(COLOR_COLD_MAX, COLOR_HOT, smoothstep(0.0, 1.0, projection));
+		float2 ndc = float2(Tex0.x * 2.0 - 1.0, 1.0 - Tex0.y * 2.0);
+		float vx = (ndc.x - svp_thermal_proj.z) / svp_thermal_proj.x;
+		float vy = (ndc.y - svp_thermal_proj.w) / svp_thermal_proj.y;
+		view_dir = normalize(float3(vx, vy, 1.0));
+		view_pos = float3(vx * depth, vy * depth, depth);
 	}
-	float projection = dot(normalize(gbd.N + float3(0.0, 0.0, 1e-5)), float3(0.0, 0.0, -1.0));
-	return lerp(lerp(COLOR_COLD_MIN, COLOR_COLD_MAX, projection), hot_color, hotness);
+	else
+	{
+		view_dir = normalize(float3(HPos * pos_decompression_params.zw - pos_decompression_params.xy, 1.0));
+	}
+
+	float heat = COLOR_SKY;
+	float scene_dist = 1e6;
+
+	[branch] if (depth > SKY_EPS)
+	{
+#ifdef USE_MSAA
+		float3 hotness3 = s_heat.Load(int2(Tex0 * screen_res.xy), 0).rgb;
+#else
+		float3 hotness3 = s_heat.Load(int3(Tex0 * screen_res.xy, 0)).rgb;
+#endif
+		float hotness = max(hotness3.r, max(hotness3.g, hotness3.b));
+		float3 norm_n = normalize(gbd.N + float3(0.0, 0.0, 1e-5));
+		[branch] if (has_fire)
+			hotness = max(hotness, S3DS_WARMED_MAX * s3ds_campfire_heat(view_pos, norm_n, cam_inv_view));
+
+		float hot_color = COLOR_COLD_MAX;
+		if (hotness > 0.0)
+		{
+			int samples = (int)lerp(15.0, 4.0, smoothstep(0.0, 60.0, depth));
+			float3 normal = s3ds_normal_blur(HPos, samples);
+			float projection = dot(normal, float3(0.0, 0.0, -1.0));
+			if (projection > 0.0f)
+				hot_color = lerp(COLOR_COLD_MAX, COLOR_HOT, smoothstep(0.0, 1.0, projection));
+		}
+
+		float projection = dot(norm_n, float3(0.0, 0.0, -1.0));
+		float mixed = lerp(COLOR_COLD_MIN, COLOR_COLD_MAX, projection);
+		heat = lerp(mixed, hot_color, hotness);
+
+		[branch] if (has_fire)
+			heat = s3ds_campfire_embers(heat, view_pos, cam_inv_view);
+		scene_dist = length(view_pos);
+	}
+
+	[branch] if (has_fire)
+		heat = s3ds_fire_flames(heat, view_dir, scene_dist, cam_view);
+
+	return heat;
 }
 
 #define REFLECTIONS_FACTOR 0.3
@@ -197,10 +394,34 @@ float infrared(gbuffer_data gbd, float2 HPos, float2 Tex0)
 #define SETTING(settings, shift) (settings & (1 << shift))
 
 #define SETTINGS int(s3ds_param_4.w)
-#define IMAGE_TYPE int(s3ds_param_3.x)
+#define IMAGE_TYPE int(floor(S3DS_IMAGE.x))
 #define LENS_COLOR s3ds_param_4.xyz
 
-#define RETICLE_TYPE int(s3ds_param_3.y)
+#define RETICLE_TYPE int(floor(S3DS_IMAGE.y))
+
+float s3ds_image_mark()
+{
+	float image_frac = frac(max(S3DS_IMAGE.x, 0.0));
+	return (image_frac > 0.25) ? floor((image_frac - 0.5) * 8.0 + 0.5) : S3DS_MARK_CURRENT;
+}
+
+bool s3ds_thermal_image()
+{
+	return IMAGE_TYPE >= IT_THERMAL;
+}
+
+bool s3ds_owc_palette()
+{
+	float owc_state = S3DS_BUS ? bus_s3ds_palette.x : 0.0;
+	return s3ds_thermal_image() && (owc_state > 0.5);
+}
+
+bool s3ds_thermal_on()
+{
+	float owc_state = S3DS_BUS ? bus_s3ds_palette.x : 0.0;
+	bool owc_pal = s3ds_thermal_image() && (owc_state > 0.5);
+	return s3ds_thermal_image() && (owc_pal ? (owc_state < 1.5) : (s3ds_image_mark() < 2.0));
+}
 
 Texture2D s_inside;
 Texture2D s_dirt;

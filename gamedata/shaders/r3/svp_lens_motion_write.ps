@@ -26,8 +26,7 @@ float4 main(v_out I) : SV_Target
 	float2 scope_tc = scope.tc0;
 	if (shader_scope_params.w < -1.5)
 	{
-		bool is_panel = (RETICLE_TYPE == RT_FLAT_SCREEN)
-			|| ((IMAGE_TYPE == IT_THERMAL || IMAGE_TYPE == IT_THERMAL_COLOR) && S3DS_MARK_CURRENT < 2.0);
+		bool is_panel = (RETICLE_TYPE == RT_FLAT_SCREEN) || s3ds_thermal_on();
 		if (is_panel)
 		{
 			float vcrop = (svp_glass2.w > 0.0001) ? svp_glass2.w : 1.0;
