@@ -31,6 +31,10 @@ float snd_efx_environment_change_time = 1.66f;
 BOOL psSoundEfxOcclusionLpf = TRUE;
 BOOL psSoundEfxDynamicReverb = TRUE;
 BOOL psSoundEfxMultiRayOcc = TRUE;
+BOOL psSoundSteamAudio = TRUE;
+BOOL psSoundSteamAudioOcc = TRUE;
+BOOL psSoundSteamAudioReverb = TRUE;
+int psSoundSteamAudioRays = 256;
 int psSoundHrtf = 0;
 BOOL psSoundHdrMix = TRUE;
 float psSoundHdrHeadroom = 18.f;
@@ -67,6 +71,7 @@ CSoundRender_Core::CSoundRender_Core()
 
 CSoundRender_Core::~CSoundRender_Core()
 {
+	m_steam_audio.shutdown();
 	if (pSysNotification)
 	{
 		pSysNotification->Detach();
@@ -95,6 +100,9 @@ void CSoundRender_Core::_initialize(int stage)
 	cache_bytes_per_line = (sdef_target_block / 8) * 276400 / 1000;
 	cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
 
+	if (stage == 1)
+		m_steam_audio.initialize();
+
 	bReady = TRUE;
 
 	if (Core.ParamsData.test(ECoreParams::prefetch_sounds))
@@ -109,6 +117,7 @@ extern xr_vector<u8> g_target_temp_data_16;
 void CSoundRender_Core::_clear()
 {
 	bReady = FALSE;
+	m_steam_audio.shutdown();
 	cache.destroy();
 	env_unload();
 
@@ -193,6 +202,10 @@ void CSoundRender_Core::_restart()
 	cache.destroy();
 	cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
 	m_hdr_mix.reset();
+	m_steam_audio.shutdown();
+	m_steam_audio.initialize();
+	if (geom_MODEL)
+		m_steam_audio.set_geometry(geom_MODEL);
 	env_apply();
 }
 
@@ -231,6 +244,7 @@ void CSoundRender_Core::set_geometry_occ(CDB::MODEL* M)
 	m_dynamic_env_valid = false;
 	m_dynamic_env_timer = 0.f;
 	e_dynamic.set_identity();
+	m_steam_audio.set_geometry(M);
 }
 
 void CSoundRender_Core::set_geometry_som(IReader* I)

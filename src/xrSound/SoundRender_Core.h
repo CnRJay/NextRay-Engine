@@ -5,6 +5,7 @@
 #include "SoundRender_Environment.h"
 #include "SoundRender_Cache.h"
 #include "SoundRender_HdrMix.h"
+#include "SoundRender_SteamAudio.h"
 
 class CNotificationClient;
 
@@ -29,6 +30,8 @@ protected:
 	float m_dynamic_env_timer = 0.f;
 	bool m_dynamic_env_valid = false;
 	bool update_dynamic_environment(const Fvector& P);
+	void update_steam_audio_direct_batch(const Fvector& P, float dt_sec);
+	float get_som_occlusion(const Fvector& base, const Fvector& target);
 
 public:
 	typedef std::pair<ref_sound_data_ptr, float> event;
@@ -71,11 +74,13 @@ protected:
 	u32 m_target_buffers_primed = 0;
 	u64 m_target_prime_time_ticks = 0;
 	u64 m_target_prime_time_budget_ticks = 0;
+	u32 m_steam_occ_cursor = 0;
 public:
 	// Cache
 	CSoundRender_Cache cache;
 	u32 cache_bytes_per_line;
 	CHdrAudioMixer m_hdr_mix;
+	CSteamAudioSim m_steam_audio;
 
 public:
 	CSoundRender_Core();
@@ -148,6 +153,11 @@ public:
 
 	virtual float get_occlusion_to(const Fvector& hear_pt, const Fvector& snd_pt, float dispersion = 0.2f);
 	float get_occlusion(Fvector& P, float R, Fvector* occ) override;
+	float get_occlusion_ex(Fvector& P, float R, Fvector* occ, float* out_hf);
+	bool is_steam_audio_occ_active() const
+	{
+		return m_steam_audio.is_ready() && m_steam_audio.has_geometry() && psSoundSteamAudio && psSoundSteamAudioOcc;
+	}
 	bool try_begin_occlusion_query() const
 	{
 		if (m_occlusion_queries >= m_occlusion_query_budget)

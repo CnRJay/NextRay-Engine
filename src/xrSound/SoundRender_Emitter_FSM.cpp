@@ -143,7 +143,10 @@ void CSoundRender_Emitter::update(float dt)
 		fTimeToStop = fTime + (get_length_sec() / _max(psSpeedOfSound, EPS_S)); 
 		fTimeToPropagade = fTime;
 		fade_volume = 1.f;
-		occluder_volume = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+		occluder_volume = SoundRender->get_occlusion_ex(p_source.position, .2f, occluder, &m_cached_occ_hf);
+		occluder_hf = m_cached_occ_hf;
+		m_cached_occ = occluder_volume;
+		m_occ_timer = 0.05f + _max(dt, 0.f);
 		smooth_volume = p_source.base_volume * p_source.volume * (owner_data->s_type == st_Effect
 			                                                          ? psSoundVEffects * psSoundVFactor
 			                                                          : psSoundVMusic * psSoundVMusicFactor) * (b2D ? 1.f : occluder_volume);
@@ -172,7 +175,10 @@ void CSoundRender_Emitter::update(float dt)
 		fTimeToStop = 0xffffffff;
 		fTimeToPropagade = fTime;
 		fade_volume = 1.f;
-		occluder_volume = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+		occluder_volume = SoundRender->get_occlusion_ex(p_source.position, .2f, occluder, &m_cached_occ_hf);
+		occluder_hf = m_cached_occ_hf;
+		m_cached_occ = occluder_volume;
+		m_occ_timer = 0.05f + _max(dt, 0.f);
 		smooth_volume = p_source.base_volume * p_source.volume * (owner_data->s_type == st_Effect
 			                                                          ? psSoundVEffects * psSoundVFactor
 			                                                          : psSoundVMusic * psSoundVMusicFactor) * (b2D ? 1.f : occluder_volume);
@@ -364,6 +370,8 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 	if (b2D)
 	{
 		occluder_volume = 1.f;
+		m_cached_occ_hf = 1.f;
+		occluder_hf = 1.f;
 		fade_volume += dt * 10.f * (bStopping ? -1.f : 1.f);
 		volume_att = p_source.volume;
 	}
@@ -395,6 +403,7 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 		// Update occlusion at 20 Hz under a per-update count + 2ms CPU budget so massive gunfire
 		// never stalls the audio thread on cold CFORM/SOM raycasts.
 		float occ = 1.0f;
+		float occ_hf = 1.0f;
 		if (owner_data->g_type != SOUND_TYPE_WORLD_AMBIENT)
 		{
 			m_occ_timer -= dt;
@@ -403,7 +412,7 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 				if (SoundRender->try_begin_occlusion_query())
 				{
 					const u64 occ_start = CPU::qpc_freq ? CPU::QPC() : 0ull;
-					m_cached_occ = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+					m_cached_occ = SoundRender->get_occlusion_ex(p_source.position, .2f, occluder, &m_cached_occ_hf);
 					SoundRender->finish_occlusion_query(occ_start ? (CPU::QPC() - occ_start) : 0ull);
 					m_occ_timer = 0.05f;
 				}
@@ -413,9 +422,12 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 				}
 			}
 			occ = m_cached_occ;
+			occ_hf = m_cached_occ_hf;
 		}
 		volume_lerp(occluder_volume, occ, 1.f, dt);
 		clamp(occluder_volume, 0.f, 1.f);
+		volume_lerp(occluder_hf, occ_hf, 2.f, dt);
+		clamp(occluder_hf, 0.12f, 1.f);
 	}
 	clamp(fade_volume, 0.f, 1.f);
 

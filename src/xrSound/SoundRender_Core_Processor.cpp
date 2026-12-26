@@ -7,6 +7,7 @@
 #include "SoundRender_TargetA.h"
 #include "SoundRender_Source.h"
 #include "SoundRender_CoreA.h"
+#include "../xrServerEntities/ai_sounds.h"
 
 CSoundRender_Emitter* CSoundRender_Core::i_play(ref_sound* S, BOOL _loop, float delay)
 {
@@ -52,6 +53,13 @@ void CSoundRender_Core::update(const Fvector& P, const Fvector& D, const Fvector
 		m_occlusion_query_time_budget_ticks = CPU::qpc_freq
 			? (CPU::qpc_freq * kOcclusionTimeBudgetUs / 1000000ull)
 			: 0ull;
+	}
+
+	if (psSoundSteamAudio && m_steam_audio.is_ready())
+	{
+		m_steam_audio.set_listener(P, D, N);
+		if (is_steam_audio_occ_active())
+			update_steam_audio_direct_batch(P, dt_sec);
 	}
 
 	// Firstly update emitters, which are now being rendered
@@ -228,6 +236,14 @@ bool CSoundRender_Core::update_dynamic_environment(const Fvector& P)
 {
 	if (!geom_MODEL)
 		return false;
+
+	if (m_steam_audio.is_ready() && m_steam_audio.has_geometry() && psSoundSteamAudio && psSoundSteamAudioReverb)
+	{
+		bool simulated = false;
+		const bool indoor = m_steam_audio.update_reflections(e_dynamic, &simulated);
+		if (simulated)
+			return indoor;
+	}
 
 	// 8 hemispherical + cardinal acoustic probe rays (weighted toward ceiling/sky to separate indoor vs outdoor)
 	struct SProbeRay
@@ -413,10 +429,131 @@ float CSoundRender_Core::get_occlusion_to(const Fvector& hear_pt, const Fvector&
 	return occ_value;
 }
 
+float CSoundRender_Core::get_som_occlusion(const Fvector& base, const Fvector& target)
+{
+	float occ_value = 1.f;
+	if (0 != geom_SOM)
+	{
+		Fvector dir;
+		dir.sub(target, base);
+		const float range = dir.magnitude();
+		if (range <= EPS_S)
+			return occ_value;
+		dir.div(range);
+
+#ifdef _EDITOR
+		ETOOLS::ray_options(CDB::OPT_CULL);
+		ETOOLS::ray_query(geom_SOM, base, dir, range);
+		u32 r_cnt = ETOOLS::r_count();
+		CDB::RESULT* _B = ETOOLS::r_begin();
+#else
+		geom_DB.ray_options(CDB::OPT_CULL);
+		geom_DB.ray_query(geom_SOM, base, dir, range);
+		u32 r_cnt = geom_DB.r_count();
+		CDB::RESULT* _B = geom_DB.r_begin();
+#endif
+		if (0 != r_cnt)
+		{
+			for (u32 k = 0; k < r_cnt; k++)
+			{
+				CDB::RESULT* R = _B + k;
+				occ_value *= *(float*)&R->dummy;
+			}
+		}
+	}
+	return occ_value;
+}
+
+void CSoundRender_Core::update_steam_audio_direct_batch(const Fvector& P, float dt_sec)
+{
+	PROF_EVENT("CSoundRender_Core::update_steam_audio_direct_batch", PROF_CAT(Audio));
+
+	CSoundRender_Emitter* batch_emitters[CSteamAudioSim::kMaxSteamSources];
+	CSteamAudioSim::SDirectQuery queries[CSteamAudioSim::kMaxSteamSources];
+	CSteamAudioSim::SDirectResult results[CSteamAudioSim::kMaxSteamSources];
+	u32 batch_count = 0;
+
+	auto try_enqueue = [&](CSoundRender_Emitter* E)
+	{
+		if (batch_count >= CSteamAudioSim::kMaxSteamSources)
+			return;
+		if (!E || !E->isPlaying() || E->b2D || !E->owner_data)
+			return;
+		if (E->owner_data->g_type == SOUND_TYPE_WORLD_AMBIENT)
+			return;
+		if (E->m_current_state == CSoundRender_Emitter::stStarting ||
+			E->m_current_state == CSoundRender_Emitter::stStartingLooped ||
+			E->m_current_state == CSoundRender_Emitter::stStartingDelayed ||
+			E->m_current_state == CSoundRender_Emitter::stStartingLoopedDelayed)
+		{
+			return;
+		}
+		if (E->m_occ_timer - dt_sec > 0.f)
+			return;
+		if (!_valid(E->p_source.position))
+			return;
+		const float max_d = E->p_source.max_distance;
+		if (max_d > EPS_S && P.distance_to_sqr(E->p_source.position) > max_d * max_d)
+			return;
+
+		batch_emitters[batch_count] = E;
+		queries[batch_count].position = E->p_source.position;
+		queries[batch_count].radius = 0.35f;
+		++batch_count;
+	};
+
+	// Pass 1: actively rendering target emitters (highest priority, rotating cursor prevents >64 starvation)
+	const u32 target_n = static_cast<u32>(s_targets.size());
+	const u32 target_start = target_n ? (m_steam_occ_cursor % target_n) : 0u;
+	for (u32 offset = 0; offset < target_n && batch_count < CSteamAudioSim::kMaxSteamSources; ++offset)
+		try_enqueue(s_targets[(target_start + offset) % target_n]->get_emitter());
+
+	// Pass 2: remaining non-targeted emitters (disjoint from pass 1 via E->target == nullptr, rotating cursor)
+	const u32 emitter_n = static_cast<u32>(s_emitters.size());
+	const u32 emitter_start = emitter_n ? (m_steam_occ_cursor % emitter_n) : 0u;
+	for (u32 offset = 0; offset < emitter_n && batch_count < CSteamAudioSim::kMaxSteamSources; ++offset)
+	{
+		CSoundRender_Emitter* E = s_emitters[(emitter_start + offset) % emitter_n];
+		if (E && !E->target)
+			try_enqueue(E);
+	}
+
+	if (batch_count == 0)
+		return;
+
+	m_steam_occ_cursor += batch_count;
+
+	const u64 batch_start = CPU::qpc_freq ? CPU::QPC() : 0ull;
+	const bool ok = m_steam_audio.update_direct(queries, batch_count, results);
+	if (ok)
+	{
+		const float next_timer = 0.05f + _max(dt_sec, 0.f);
+		for (u32 i = 0; i < batch_count; ++i)
+		{
+			float occ = results[i].occlusion;
+			if (0 != geom_SOM)
+				occ *= get_som_occlusion(P, queries[i].position);
+			batch_emitters[i]->m_cached_occ = occ;
+			batch_emitters[i]->m_cached_occ_hf = results[i].hf_factor;
+			batch_emitters[i]->m_occ_timer = next_timer;
+		}
+		m_occlusion_queries += batch_count;
+		if (batch_start)
+			m_occlusion_query_time_ticks += (CPU::QPC() - batch_start);
+	}
+}
+
 float CSoundRender_Core::get_occlusion(Fvector& P, float R, Fvector* occ)
+{
+	return get_occlusion_ex(P, R, occ, nullptr);
+}
+
+float CSoundRender_Core::get_occlusion_ex(Fvector& P, float R, Fvector* occ, float* out_hf)
 {
 	PROF_EVENT("CSoundRender_Core::get_occlusion", PROF_CAT(Audio));
 	float occ_value = 1.f;
+	if (out_hf)
+		*out_hf = 1.f;
 
 	// Calculate RAY params
 	Fvector base = listener_position();
@@ -431,7 +568,21 @@ float CSoundRender_Core::get_occlusion(Fvector& P, float R, Fvector* occ)
 		return occ_value;
 	dir.div(range);
 
-	if (0 != geom_MODEL)
+	bool used_steam_audio = false;
+	if (is_steam_audio_occ_active())
+	{
+		float steam_occ = 1.f;
+		float steam_hf = 1.f;
+		if (m_steam_audio.query_direct_occlusion(P, 0.35f, steam_occ, steam_hf))
+		{
+			occ_value = steam_occ;
+			if (out_hf)
+				*out_hf = steam_hf;
+			used_steam_audio = true;
+		}
+	}
+
+	if (!used_steam_audio && 0 != geom_MODEL)
 	{
 		bool bNeedFullTest = true;
 		// 1. Check cached polygon

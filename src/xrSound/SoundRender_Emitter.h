@@ -48,8 +48,10 @@ public:
 	float priority_scale;
 	float smooth_volume;
 	float occluder_volume; // USER
+	float occluder_hf;
 	float fade_volume;
 	float m_cached_occ;
+	float m_cached_occ_hf;
 	float m_occ_timer;
 	Fvector occluder [3];
 

@@ -372,6 +372,7 @@
     <ClInclude Include="SoundRender_Environment.h" />
     <ClInclude Include="SoundRender_HdrMix.h" />
     <ClInclude Include="SoundRender_Source.h" />
+    <ClInclude Include="SoundRender_SteamAudio.h" />
     <ClInclude Include="SoundRender_Target.h" />
     <ClInclude Include="SoundRender_TargetA.h" />
     <ClInclude Include="stdafx.h" />
@@ -408,6 +409,7 @@
     <ClCompile Include="SoundRender_HdrMix.cpp" />
     <ClCompile Include="SoundRender_Source.cpp" />
     <ClCompile Include="SoundRender_Source_loader.cpp" />
+    <ClCompile Include="SoundRender_SteamAudio.cpp" />
     <ClCompile Include="SoundRender_Target.cpp" />
     <ClCompile Include="SoundRender_TargetA.cpp" />
     <ClCompile Include="stdafx.cpp">

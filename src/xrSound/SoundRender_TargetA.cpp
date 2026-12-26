@@ -360,6 +360,11 @@ void CSoundRender_TargetA::fill_parameters()
 				const float occ_span = _max(1.f - psSoundOcclusionScale, 0.1f);
 				const float occ_amount = clampr((1.f - m_pEmitter->occluder_volume) / occ_span, 0.f, 1.f);
 				wall_gain_hf = 1.f - 0.86f * (occ_amount * occ_amount * (3.f - 2.f * occ_amount));
+				if (SoundRender->is_steam_audio_occ_active())
+				{
+					// Combine Steam Audio frequency-dependent HF transmission with SOM occlusion LPF
+					wall_gain_hf = _min(wall_gain_hf, clampr(m_pEmitter->occluder_hf, 0.12f, 1.f));
+				}
 
 				// 2. Distance air absorption HF rolloff beyond 15m (keeps close sounds crisp, distant gunfights bassy)
 				const float dist = SoundRender->listener_position().distance_to(position);
