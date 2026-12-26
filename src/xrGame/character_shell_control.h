@@ -1,6 +1,7 @@
 #pragma	once
 struct SHit;
 class CPhysicsShell;
+class IKinematics;
 
 class character_shell_control
 {
@@ -15,10 +16,27 @@ public:
 	void TestForWounded(const Fmatrix& xform, IKinematics* CKA);
 	void UpdateFrictionAndJointResistanse(CPhysicsShell* sh);
 	void CalculateTimeDelta();
-	void reset_active_ragdoll() { m_death_elapsed = 0.f; m_ragdoll_started = false; }
-	void expire_active_ragdoll() { m_death_elapsed = kMuscleDecaySec; m_ragdoll_started = false; }
+	void reset_active_ragdoll();
+	void expire_active_ragdoll();
+	void OnShellActivated(CPhysicsShell* sh, IKinematics* K, u16 fatal_bone, float hit_impulse);
+	void OnPostDeathHit(IKinematics* K, u16 hit_bone, float hit_impulse);
 private:
-	static constexpr float kMuscleDecaySec = 0.45f;
+	static constexpr float kMuscleDecaySec = 0.65f;
+
+	struct SActiveRagdollJoint
+	{
+		Fquaternion q_target;
+		u16         bone_id;
+		float       weakness;
+		float       hold_time;
+		float       strength;
+		bool        valid;
+	};
+
+	void CaptureTargetPose(CPhysicsShell* sh, IKinematics* K);
+	void ApplyHitWeakening(IKinematics* K, u16 hit_bone, float hit_impulse);
+	void ApplyActiveRagdollMotors(CPhysicsShell* sh, float tone, float dt);
+
 	//skeleton modell(!share?)
 	float skel_airr_lin_factor;
 	float skel_airr_ang_factor;
@@ -58,7 +76,11 @@ private:
 	bool m_stuck_anchor_init;
 	bool m_stuck_damped;
 
-	// Lightweight active-ragdoll muscle-tone decay during first 0.45s of free ragdoll after death
+	// Active-ragdoll angular muscle motors + inertia counter-reaction + hit-chain weakening
 	float m_death_elapsed;
 	bool m_ragdoll_started;
+	bool m_pose_captured;
+	u16 m_fatal_bone;
+	float m_fatal_impulse;
+	xr_vector<SActiveRagdollJoint> m_active_joints;
 };

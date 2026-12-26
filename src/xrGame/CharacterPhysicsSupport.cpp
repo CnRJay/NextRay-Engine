@@ -134,6 +134,7 @@ CCharacterPhysicsSupport::CCharacterPhysicsSupport(EType atype, CEntityAlive* ae
 void CCharacterPhysicsSupport::SetRemoved()
 {
 	m_eState = esRemoved;
+	m_character_shell_control.expire_active_ragdoll();
 	if (m_flags.test(fl_skeleton_in_shell))
 	{
 		if (m_pPhysicsShell)
@@ -527,6 +528,14 @@ void CCharacterPhysicsSupport::KillHit(SHit& H)
 		EndActivateFreeShell(H.who, start, death_position, velocity);
 		m_flags.set(fl_block_hit, TRUE);
 	}
+
+	if (m_pPhysicsShell)
+	{
+		IKinematics* K = m_EntityAlife.Visual() ? m_EntityAlife.Visual()->dcast_PKinematics() : nullptr;
+		const u16 fatal_bone = H.is_valide() ? H.bone() : BI_NONE;
+		const float fatal_impulse = H.is_valide() ? H.phys_impulse() : 0.f;
+		m_character_shell_control.OnShellActivated(m_pPhysicsShell, K, fatal_bone, fatal_impulse);
+	}
 }
 
 const u32 hit_valide_time = 1000;
@@ -575,6 +584,11 @@ void CCharacterPhysicsSupport::in_Hit(SHit& H, bool is_killing)
 				Msg( "death anim: applied fatal impulse dir: (%f,%f,%f), value: (%f) ", H.dir.x,H.dir.y,H.dir.z, H.impulse );
 		}
 #endif
+		if (!is_killing && m_eState == esDead && H.is_valide())
+		{
+			IKinematics* K = m_EntityAlife.Visual() ? m_EntityAlife.Visual()->dcast_PKinematics() : nullptr;
+			m_character_shell_control.OnPostDeathHit(K, H.bone(), H.phys_impulse());
+		}
 		m_pPhysicsShell->applyHit(H.bone_space_position(), H.direction(), H.phys_impulse(), H.bone(), H.type());
 	}
 }
@@ -1388,6 +1402,7 @@ void CCharacterPhysicsSupport::RecreateSkeleton()
 			CreateSkeleton(m_physics_skeleton);
 		if (m_pPhysicsShell)
 			m_pPhysicsShell->Deactivate();
+		m_character_shell_control.expire_active_ragdoll();
 		ClearActiveWeaponCollisionState();
 		xr_delete(m_pPhysicsShell);
 		if (m_EntityAlife.Visual())
@@ -1536,9 +1551,15 @@ void CCharacterPhysicsSupport::in_Die(bool hit)
 	{
 		if (m_EntityAlife.use_simplified_visual())
 			return;
-		if (!m_pPhysicsShell && m_eState != esDead)
+		const bool fresh_death = (!m_pPhysicsShell && m_eState != esDead);
+		if (fresh_death)
 			m_character_shell_control.reset_active_ragdoll();
 		ActivateShell(NULL);
+		if (fresh_death && m_pPhysicsShell)
+		{
+			IKinematics* K = m_EntityAlife.Visual() ? m_EntityAlife.Visual()->dcast_PKinematics() : nullptr;
+			m_character_shell_control.OnShellActivated(m_pPhysicsShell, K, BI_NONE, 0.f);
+		}
 		m_PhysicMovementControl->DestroyCharacter();
 		return;
 	}
