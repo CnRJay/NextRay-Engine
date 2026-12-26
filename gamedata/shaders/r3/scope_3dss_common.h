@@ -359,11 +359,42 @@ float2 fisheye(float2 tc, float2 tangent)
 	return fished - tc;
 }
 
+#ifndef S3DS_TM_REF_MIDDLEGRAY
+#define S3DS_TM_REF_MIDDLEGRAY 1.0
+#define S3DS_TM_REF_LOWLUM     0.4
+#define S3DS_TM_REF_AMOUNT     0.7
+#endif
+
+float s3ds_exposure()
+{
+	float tm = s_tonemap.Load(int3(0, 0, 0)).x;
+
+	float middlegray = bus_cvar_r2_tonemap_middlegray.x;
+	float lowlum     = bus_cvar_r2_tonemap_lowlum.x;
+	float amount     = bus_cvar_r2_tonemap.x > 0.5 ? bus_cvar_r2_tonemap_amount.x : 0.0;
+
+	// An unbound lane reads as zero; fall back to raw s_tonemap cleanly.
+	if (middlegray < 1e-4)
+		return tm;
+
+	float3 mg_user = lerp(float3(1.0, 0.0, 1.0), float3(middlegray, 1.0, lowlum), amount);
+	float3 mg_ref  = lerp(float3(1.0, 0.0, 1.0),
+	                      float3(S3DS_TM_REF_MIDDLEGRAY, 1.0, S3DS_TM_REF_LOWLUM),
+	                      S3DS_TM_REF_AMOUNT);
+
+	// amount == 0 (or r2_tonemap off) makes the engine scale constant, so luminance cannot be recovered.
+	if (mg_user.y < 1e-3)
+		return mg_ref.x / (mg_ref.y + mg_ref.z);
+
+	float lum = max((mg_user.x / max(tm, 1e-4) - mg_user.z) / mg_user.y, 0.0);
+	return mg_ref.x / (lum * mg_ref.y + mg_ref.z);
+}
+
 float current_lum()
 {
 	float lum_min = 0.85;
-	float lum_max = 2.0;
-	float lum = s_tonemap.Load(int3(0, 0, 0)).x;
+	float lum_max = 3.0;
+	float lum = s3ds_exposure();
 	return clamp(1.0 - (lum - lum_min) / (lum_max - lum_min), 0.0, 1.0);
 }
 
@@ -471,7 +502,7 @@ float3 tonemap(float3 color, float3 v_pos)
 	color = lerp(color, fog_color, fog);
 	color = lerp(color, fog_color, saturate(fog * fog));
 
-	color *= s_tonemap.Load(int3(0, 0, 0)).x;
+	color *= s3ds_exposure();
 	const float fWhiteIntensity = 1.7;
 	const float fWhiteIntensitySQR = fWhiteIntensity * fWhiteIntensity;
 	return (color * (1.0 + color / fWhiteIntensitySQR)) / (color + 1.0);

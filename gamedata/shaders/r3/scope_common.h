@@ -73,6 +73,13 @@ uniform float4 markswitch_color;
 uniform float4 shader_param_6;
 uniform float4 shader_param_8;
 
+// Shader Bus tonemap console-variable lanes (auto-populated per frame by engine;
+// read as zero when Shader Bus is unavailable)
+uniform float4 bus_cvar_r2_tonemap;
+uniform float4 bus_cvar_r2_tonemap_middlegray;
+uniform float4 bus_cvar_r2_tonemap_lowlum;
+uniform float4 bus_cvar_r2_tonemap_amount;
+
 uniform float4 output_res;
 
 float4 scope_w_ffp;
