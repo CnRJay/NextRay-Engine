@@ -29,6 +29,7 @@ int ps_r5_mesh_shaders = 1;
 int ps_r5_meshlet_zprepass = 1;
 int ps_r5_enhanced_barriers = 1;
 int ps_r5_directstorage = 1;
+int ps_r5_directstorage_gdeflate = 1;
 int ps_r5_mt_cmdlist = 1;
 int ps_r5_dxr = 0;
 int ps_r5_dxr_shadows = 1;
@@ -72,9 +73,11 @@ namespace
 			CTextureStreamerDX12::Instance().GetTelemetry(tsTracked, tsPromoted, tsCopyUploads, tsResBytes, tsSavedBytes);
 
 			bool dsAvail = false;
-			uint32_t dsFileReqs = 0, dsMemReqs = 0;
-			uint64_t dsFileBytes = 0, dsMemBytes = 0;
-			xrDX12::CDx12DirectStorage::Instance().GetTelemetry(dsAvail, dsFileReqs, dsMemReqs, dsFileBytes, dsMemBytes);
+			uint32_t dsFileReqs = 0, dsMemReqs = 0, dsGDeflateReqs = 0;
+			uint64_t dsFileBytes = 0, dsMemBytes = 0, dsGDeflateCompBytes = 0, dsGDeflateUncompBytes = 0;
+			auto& ds = xrDX12::CDx12DirectStorage::Instance();
+			ds.GetTelemetry(dsAvail, dsFileReqs, dsMemReqs, dsFileBytes, dsMemBytes);
+			ds.GetGDeflateTelemetry(dsGDeflateReqs, dsGDeflateCompBytes, dsGDeflateUncompBytes);
 
 			bool dxrReady = false;
 			u32 dxrTris = 0, dxrShDisp = 0, dxrAoDisp = 0, dxrReflDisp = 0, dxrGiDisp = 0;
@@ -118,11 +121,16 @@ namespace
 			Msg("* [DX12 R5] AsyncCompute: %s (%u dispatches/frame) | MT CmdLists: %s (%u worker lists/frame, shadowMT=%u lists / %u draws)",
 				dev.IsAsyncComputeAvailable() ? "ACTIVE" : "OFF", dev.GetLastFrameAsyncDispatches(),
 				(ps_r5_mt_cmdlist != 0) ? "ON" : "OFF", dev.GetLastFrameMtWorkerLists(), shWorkers, shDraws);
-			Msg("* [DX12 R5] TexStream: %u tracked (%u full, %u uploads, saved %.1f MB) | DirectStorage: %s (%u file %.1fMB, %u mem %.1fMB)",
+			Msg("* [DX12 R5] TexStream: %u tracked (%u full, %u uploads, saved %.1f MB) | DirectStorage: %s (%u file %.1fMB, %u mem %.1fMB | GDeflate=%s/%s %s: %u reqs %.1f->%.1fMB)",
 				tsTracked, tsPromoted, tsCopyUploads, double(tsSavedBytes) / (1024.0 * 1024.0),
 				(dsAvail && ps_r5_directstorage) ? "ACTIVE" : "OFF",
 				dsFileReqs, double(dsFileBytes) / (1024.0 * 1024.0),
-				dsMemReqs, double(dsMemBytes) / (1024.0 * 1024.0));
+				dsMemReqs, double(dsMemBytes) / (1024.0 * 1024.0),
+				ds.GetGDeflateModeString(), ds.GetGDeflateQueueTypeString(),
+				(ds.IsGDeflateSupported() && ps_r5_directstorage && ps_r5_directstorage_gdeflate) ? "ON" : "OFF",
+				dsGDeflateReqs,
+				double(dsGDeflateCompBytes) / (1024.0 * 1024.0),
+				double(dsGDeflateUncompBytes) / (1024.0 * 1024.0));
 			Msg("* [DX12 R5] DXR 1.1: %s (%u tris, %u mats, %.1f MB, sh=%u ao=%u refl=%u gi=%u sharc=%u dynL=%u dynInst=%u)",
 				(dxrReady && ps_r5_dxr) ? "ACTIVE" : "OFF", dxrTris, dxrMatCount, double(dxrBytes) / (1024.0 * 1024.0),
 				dxrShDisp, dxrAoDisp, dxrReflDisp, dxrGiDisp, dxrSharcDisp, dxrDynLDisp, dxrDynInsts);
@@ -186,6 +194,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_meshlet_zprepass", &ps_r5_meshlet_zprepass, 0, 1);
 	CMD4(CCC_Integer, "r5_enhanced_barriers", &ps_r5_enhanced_barriers, 0, 1);
 	CMD4(CCC_Integer, "r5_directstorage", &ps_r5_directstorage, 0, 1);
+	CMD4(CCC_Integer, "r5_directstorage_gdeflate", &ps_r5_directstorage_gdeflate, 0, 1);
 	CMD4(CCC_Integer, "r5_mt_cmdlist", &ps_r5_mt_cmdlist, 0, 1);
 	CMD4(CCC_Integer, "r5_dxr", &ps_r5_dxr, 0, 1);
 	CMD4(CCC_Integer, "r5_dxr_shadows", &ps_r5_dxr_shadows, 0, 1);

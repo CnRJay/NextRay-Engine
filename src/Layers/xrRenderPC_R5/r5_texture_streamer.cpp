@@ -570,7 +570,7 @@ bool CTextureStreamerDX12::ReadAndStageMipSlice(SDdsSource& src, const SDdsInfo&
 	return true;
 }
 
-bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDdsSource& src, const SDdsInfo& info, u32 firstMip, SStagedPromotion& outStaged)
+bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, LPCSTR dsDdsPath, SDdsSource& src, const SDdsInfo& info, u32 firstMip, SStagedPromotion& outStaged)
 {
 	auto& ds = xrDX12::CDx12DirectStorage::Instance();
 	auto& dev = xrDX12::CDx12Device::Instance();
@@ -578,13 +578,15 @@ bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDd
 	if (!d3d || !ds.IsAvailable() || firstMip >= info.mipCount)
 		return false;
 
+	constexpr u64 kMaxDsRequestBytes = 60ull * 1024ull * 1024ull; // stay safely within 64 MiB DirectStorage staging buffer
+
 	const u32 subMipCount = info.mipCount - firstMip;
 	const u64 sliceStart = info.mips[firstMip].fileOffset;
 	const u64 sliceEnd = info.mips[info.mipCount - 1].fileOffset + info.mips[info.mipCount - 1].slicePitch;
 	if (sliceEnd <= sliceStart || sliceEnd > info.fileSize)
 		return false;
 	const u64 totalBytes64 = sliceEnd - sliceStart;
-	if (totalBytes64 > 60ull * 1024ull * 1024ull) // stay within 64 MB DirectStorage staging buffer
+	if (totalBytes64 > 128ull * 1024ull * 1024ull)
 		return false;
 
 	D3D12_RESOURCE_DESC texDesc{};
@@ -602,16 +604,163 @@ bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDd
 	UINT64 stagingTotalBytes = 0;
 	d3d->GetCopyableFootprints(&texDesc, 0, subMipCount, 0, outStaged.footprints, numRows, rowSizeBytes, &stagingTotalBytes);
 
+	bool isBC = false;
+	u32 bpb = 0;
+	GetFormatMetrics(info.format, isBC, bpb);
+
+	// Fast path A: DX12-only .dsdds v2 sidecar (pre-padded 256-byte rows + per-mip GDeflate GPU decompression)
+	if (dsDdsPath && dsDdsPath[0] && (ps_r5_directstorage_gdeflate != 0) && ds.IsGDeflateSupported())
+	{
+		bool headerValid = false;
+		bool exceedsCap = false;
+		bool pitchMatch = true;
+		SDsDdsHeaderV2 dsHdr{};
+		SDsDdsMipEntryV2 dsEntries[16]{};
+
+		const HANDLE hDs = CreateFileA(dsDdsPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (hDs != INVALID_HANDLE_VALUE)
+		{
+			LARGE_INTEGER sz{};
+			if (GetFileSizeEx(hDs, &sz) && sz.QuadPart >= LONGLONG(sizeof(SDsDdsHeaderV2)))
+			{
+				const u64 dsFileSize = u64(sz.QuadPart);
+				DWORD gotHdr = 0;
+				if (ReadFile(hDs, &dsHdr, sizeof(dsHdr), &gotHdr, nullptr) && gotHdr == sizeof(dsHdr) &&
+					dsHdr.magic == kDsDdsMagicV2 &&
+					dsHdr.version == kDsDdsVersionV2 &&
+					dsHdr.width == info.width &&
+					dsHdr.height == info.height &&
+					dsHdr.mipCount == info.mipCount &&
+					dsHdr.mipCount >= 1 && dsHdr.mipCount <= 16 &&
+					dsHdr.dxgiFormat == static_cast<u32>(info.format))
+				{
+					const u64 tableBytes = u64(dsHdr.mipCount) * sizeof(SDsDdsMipEntryV2);
+					const u64 headerAndTableBytes = sizeof(SDsDdsHeaderV2) + tableBytes;
+					DWORD gotTable = 0;
+					if (dsFileSize >= headerAndTableBytes &&
+						ReadFile(hDs, dsEntries, DWORD(tableBytes), &gotTable, nullptr) &&
+						gotTable == DWORD(tableBytes))
+					{
+						headerValid = true;
+						for (u32 m = 0; m < dsHdr.mipCount; ++m)
+						{
+							const SDsDdsMipEntryV2& me = dsEntries[m];
+							const bool codecValid =
+								(me.codec == DSTORAGE_COMPRESSION_FORMAT_NONE && me.compressedSize == me.uncompressedSize) ||
+								(me.codec == DSTORAGE_COMPRESSION_FORMAT_GDEFLATE && me.compressedSize < me.uncompressedSize);
+							if (!codecValid || me.compressedSize == 0 || me.uncompressedSize == 0 ||
+								me.fileOffset < headerAndTableBytes || me.fileOffset > dsFileSize ||
+								u64(me.compressedSize) > (dsFileSize - me.fileOffset))
+							{
+								headerValid = false;
+								break;
+							}
+						}
+					}
+				}
+			}
+			CloseHandle(hDs);
+
+			if (!headerValid)
+			{
+				// Corrupt or mismatched .dsdds sidecar -> remove safely and fall back to uncompressed .dds
+				CTextureCompressor::Instance().InvalidateDsDds(dsDdsPath);
+			}
+			else
+			{
+				for (u32 i = 0; i < subMipCount; ++i)
+				{
+					const SDsDdsMipEntryV2& me = dsEntries[firstMip + i];
+					// Enforce 60 MiB per-mip staging cap on BOTH uncompressedSize and compressedSize
+					if (u64(me.uncompressedSize) > kMaxDsRequestBytes || u64(me.compressedSize) > kMaxDsRequestBytes)
+					{
+						exceedsCap = true;
+						break;
+					}
+					const UINT fpRowPitch = outStaged.footprints[i].Footprint.RowPitch;
+					const u64 fpMipBytes = (numRows[i] > 0)
+						? (u64(numRows[i] - 1u) * u64(fpRowPitch) + u64(rowSizeBytes[i]))
+						: 0ull;
+					if (me.d3dRowPitch != fpRowPitch || u64(me.uncompressedSize) != fpMipBytes)
+					{
+						pitchMatch = false;
+						break;
+					}
+				}
+
+				if (exceedsCap)
+					return false; // 8K mip 0 (>60 MiB) -> cleanly fall back to DX12 Copy Queue
+
+				if (pitchMatch)
+				{
+					Microsoft::WRL::ComPtr<IDStorageFile> dsSidecarFile;
+					if (ds.OpenFile(dsDdsPath, dsSidecarFile))
+					{
+						if (!xrDX12::CDx12Allocator::Instance().CreateResource(
+							texDesc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, nullptr, outStaged.dstAlloc, L"xrDX12_DS_GDeflateTex"))
+						{
+							return false;
+						}
+
+						outStaged.dsFileMips.clear();
+						outStaged.dsMemMips.clear();
+						outStaged.dsMemBuffer.clear();
+						outStaged.dsFileMips.reserve(subMipCount);
+
+						for (u32 i = 0; i < subMipCount; ++i)
+						{
+							const SMipLayout& ml = info.mips[firstMip + i];
+							const SDsDdsMipEntryV2& me = dsEntries[firstMip + i];
+							const u32 regW = isBC ? std::max(4u, (ml.width + 3u) & ~3u) : ml.width;
+							const u32 regH = isBC ? std::max(4u, (ml.height + 3u) & ~3u) : ml.height;
+
+							SDsFileMipReq fr{};
+							fr.subresource = i;
+							fr.fileOffset = me.fileOffset;
+							fr.byteSize = me.compressedSize;
+							fr.width = regW;
+							fr.height = regH;
+							fr.compressionFormat = static_cast<DSTORAGE_COMPRESSION_FORMAT>(me.codec);
+							fr.uncompressedSize = me.uncompressedSize;
+							outStaged.dsFileMips.push_back(fr);
+						}
+
+						outStaged.dsFile = std::move(dsSidecarFile);
+						outStaged.useDirectStorage = true;
+						outStaged.usedDsDds = true;
+						outStaged.dsDdsPath = dsDdsPath;
+						outStaged.width = info.mips[firstMip].width;
+						outStaged.height = info.mips[firstMip].height;
+						outStaged.subMipCount = subMipCount;
+						outStaged.format = info.format;
+						outStaged.bytes = u32(totalBytes64);
+						outStaged.ok = true;
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+	// Fast path B: Uncompressed .dds DirectStorage path (check 60 MiB per-mip cap first)
+	for (u32 i = 0; i < subMipCount; ++i)
+	{
+		const UINT fpRowPitch = outStaged.footprints[i].Footprint.RowPitch;
+		const u64 fpMipBytes = (numRows[i] > 0)
+			? (u64(numRows[i] - 1u) * fpRowPitch + rowSizeBytes[i])
+			: 0ull;
+		if (fpMipBytes > kMaxDsRequestBytes)
+			return false;
+	}
+	if (totalBytes64 > kMaxDsRequestBytes)
+		return false;
+
 	// DirectStorage requires destination texture to be in D3D12_RESOURCE_STATE_COMMON
 	if (!xrDX12::CDx12Allocator::Instance().CreateResource(
 		texDesc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, nullptr, outStaged.dstAlloc, L"xrDX12_DS_StreamedTex"))
 	{
 		return false;
 	}
-
-	bool isBC = false;
-	u32 bpb = 0;
-	GetFormatMetrics(info.format, isBC, bpb);
 
 	Microsoft::WRL::ComPtr<IDStorageFile> dsFile;
 	const bool canUseFileQueue = !src.packed && ds.OpenFile(resolvedPath, dsFile);
@@ -640,6 +789,8 @@ bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDd
 			fr.byteSize = ml.slicePitch;
 			fr.width = regW;
 			fr.height = regH;
+			fr.compressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+			fr.uncompressedSize = ml.slicePitch;
 			outStaged.dsFileMips.push_back(fr);
 		}
 		else
@@ -713,6 +864,8 @@ bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDd
 			mr.byteSize = mipBytes;
 			mr.width = regW;
 			mr.height = regH;
+			mr.compressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+			mr.uncompressedSize = mipBytes;
 			outStaged.dsMemMips.push_back(mr);
 			cursor += (mipBytes + 255u) & ~255u;
 		}
@@ -720,6 +873,8 @@ bool CTextureStreamerDX12::PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDd
 
 	outStaged.dsFile = std::move(dsFile);
 	outStaged.useDirectStorage = true;
+	outStaged.usedDsDds = false;
+	outStaged.dsDdsPath.clear();
 	outStaged.width = info.mips[firstMip].width;
 	outStaged.height = info.mips[firstMip].height;
 	outStaged.subMipCount = subMipCount;
@@ -867,6 +1022,14 @@ bool CTextureStreamerDX12::TryLoadTexture(CTexture* tex, LPCSTR rawName, std::sh
 			CTextureCompressor::Instance().Consider(resolvedPath, lowerName, header, sizeof(header));
 	}
 
+	string_path dsDdsPath{};
+	if ((ps_r5_directstorage != 0) && (ps_r5_directstorage_gdeflate != 0) &&
+		xrDX12::CDx12DirectStorage::Instance().IsGDeflateSupported())
+	{
+		if (!CTextureCompressor::TryGetDsDdsPath(resolvedPath, dsDdsPath) && compressed)
+			CTextureCompressor::Instance().QueueDsDdsSidecar(resolvedPath);
+	}
+
 	const u32 minAllowedMip = u32(clampr(psTextureLOD, 0, int(info.mipCount) - 1));
 	const u32 targetTailRes = u32(clampr(ps_r4_tex_stream_tail_res, 64, 256));
 	u32 tailMip = minAllowedMip;
@@ -925,6 +1088,8 @@ bool CTextureStreamerDX12::TryLoadTexture(CTexture* tex, LPCSTR rawName, std::sh
 	SStreamEntry* entry = xr_new<SStreamEntry>();
 	entry->tex = tex;
 	entry->resolvedPath = resolvedPath;
+	entry->dsDdsPath = dsDdsPath;
+	entry->isCachedDds = compressed;
 	entry->dds = info;
 	entry->minAllowedMip = minAllowedMip;
 	entry->tailMip = tailMip;
@@ -1048,8 +1213,16 @@ void CTextureStreamerDX12::WorkerLoop()
 		if (stillAlive)
 		{
 			SDdsSource src(req.resolvedPath.c_str());
-			const bool tryDS = !req.forceCopyQueue && (ps_r5_directstorage != 0) && xrDX12::CDx12DirectStorage::Instance().IsAvailable();
-			if (!tryDS || !PrepareDirectStorageMipSlice(req.resolvedPath.c_str(), src, req.dds, req.targetMip, staged))
+			auto& ds = xrDX12::CDx12DirectStorage::Instance();
+			const bool tryDS = !req.forceCopyQueue && (ps_r5_directstorage != 0) && ds.IsAvailable();
+			if (tryDS && req.dsDdsPath.empty() && req.isCachedDds &&
+				(ps_r5_directstorage_gdeflate != 0) && ds.IsGDeflateSupported())
+			{
+				string_path probedDsDds{};
+				if (CTextureCompressor::TryGetDsDdsPath(req.resolvedPath.c_str(), probedDsDds))
+					req.dsDdsPath = probedDsDds;
+			}
+			if (!tryDS || !PrepareDirectStorageMipSlice(req.resolvedPath.c_str(), req.dsDdsPath.c_str(), src, req.dds, req.targetMip, staged))
 				ReadAndStageMipSlice(src, req.dds, req.targetMip, staged);
 		}
 
@@ -1199,19 +1372,27 @@ void CTextureStreamerDX12::Update(u32 curFrame)
 			auto& batch = m_inFlightDs[bi];
 			if (batch.fileFence <= compFile && batch.memFence <= compMem)
 			{
-				const bool fileOk = !batch.hasFileReqs || ds.DidFileBatchSucceed(batch.fileStatusSlot);
-				const bool memOk = !batch.hasMemReqs || ds.DidMemoryBatchSucceed(batch.memStatusSlot);
+				const HRESULT fileHr = batch.hasFileReqs ? ds.GetFileBatchHResult(batch.fileStatusSlot) : S_OK;
+				const HRESULT memHr = batch.hasMemReqs ? ds.GetMemoryBatchHResult(batch.memStatusSlot) : S_OK;
+				const bool fileOk = SUCCEEDED(fileHr);
+				const bool memOk = SUCCEEDED(memHr);
 				const bool batchOk = fileOk && memOk;
+				const bool isFileDecompError = (fileHr == E_DSTORAGE_DECOMPRESSION_ERROR);
 				if (!batchOk)
 				{
-					Msg("! [DX12 TexStream] DirectStorage batch failed (fileOk=%d memOk=%d); discarding %zu textures & falling back to Copy Queue.",
-						int(fileOk), int(memOk), batch.items.size());
+					Msg("! [DX12 TexStream] DirectStorage batch failed (fileHr=0x%08X %s, memHr=0x%08X %s); discarding %zu textures & falling back to Copy Queue.",
+						fileHr, xrDX12::CDx12DirectStorage::ErrorCodeToString(fileHr),
+						memHr, xrDX12::CDx12DirectStorage::ErrorCodeToString(memHr),
+						batch.items.size());
 				}
 				for (auto& item : batch.items)
 				{
 					m_inFlightBytes -= std::min<u64>(m_inFlightBytes, item.requestedBytes);
 					item.dsFile.Reset();
 					item.dsMemBuffer.clear();
+
+					if (!batchOk && isFileDecompError && item.usedDsDds && !item.dsDdsPath.empty())
+						CTextureCompressor::Instance().InvalidateDsDds(item.dsDdsPath.c_str());
 
 					auto it = m_entries.find(item.tex);
 					if (it == m_entries.end() || !it->second || !it->second->alive || it->second->generation != item.generation)
@@ -1227,6 +1408,8 @@ void CTextureStreamerDX12::Update(u32 curFrame)
 					{
 						// Never promote uninitialized VRAM after a DirectStorage queue failure; retry via Copy Queue
 						item.dstAlloc.Reset();
+						if (isFileDecompError && item.usedDsDds)
+							e->dsDdsPath.clear();
 						e->forceCopyQueue = true;
 						continue;
 					}
@@ -1245,6 +1428,9 @@ void CTextureStreamerDX12::Update(u32 curFrame)
 						item.dstAlloc.Reset();
 						continue;
 					}
+
+					if (item.usedDsDds && e->dsDdsPath.empty() && !item.dsDdsPath.empty())
+						e->dsDdsPath = item.dsDdsPath;
 
 					m_totalHiBytes = (m_totalHiBytes >= e->hiBytes) ? (m_totalHiBytes - e->hiBytes) : 0;
 					e->hiTex = std::move(newHiTex);
@@ -1316,7 +1502,10 @@ void CTextureStreamerDX12::Update(u32 curFrame)
 					{
 						for (const auto& fr : item.dsFileMips)
 						{
-							ds.EnqueueFileTextureRegion(item.dsFile.Get(), fr.fileOffset, fr.byteSize, dstRes, fr.subresource, fr.width, fr.height);
+							ds.EnqueueFileTextureRegion(
+								item.dsFile.Get(), fr.fileOffset, fr.byteSize,
+								dstRes, fr.subresource, fr.width, fr.height,
+								fr.compressionFormat, fr.uncompressedSize);
 							hasFileReqs = true;
 						}
 					}
@@ -1324,7 +1513,10 @@ void CTextureStreamerDX12::Update(u32 curFrame)
 					{
 						for (const auto& mr : item.dsMemMips)
 						{
-							ds.EnqueueMemoryTextureRegion(item.dsMemBuffer.data() + mr.memOffset, mr.byteSize, dstRes, mr.subresource, mr.width, mr.height);
+							ds.EnqueueMemoryTextureRegion(
+								item.dsMemBuffer.data() + mr.memOffset, mr.byteSize,
+								dstRes, mr.subresource, mr.width, mr.height,
+								mr.compressionFormat, mr.uncompressedSize);
 							hasMemReqs = true;
 						}
 					}
@@ -1534,10 +1726,12 @@ void CTextureStreamerDX12::Update(u32 curFrame)
 					req.tex = e->tex;
 					req.generation = e->generation;
 					req.resolvedPath = e->resolvedPath;
+					req.dsDdsPath = e->dsDdsPath;
 					req.dds = e->dds;
 					req.targetMip = targetMip;
 					req.bytes = MipBytes(*e, targetMip);
 					req.forceCopyQueue = e->forceCopyQueue;
+					req.isCachedDds = e->isCachedDds;
 
 					e->inFlight = true;
 					++m_inFlightCount;
@@ -1586,9 +1780,11 @@ void CTextureStreamerDX12::DumpStats()
 	GetTelemetry(tracked, promoted, copyUploads, residentBytes, savedBytes);
 
 	bool dsAvail = false;
-	uint32_t dsFileReqs = 0, dsMemReqs = 0;
-	uint64_t dsFileBytes = 0, dsMemBytes = 0;
-	xrDX12::CDx12DirectStorage::Instance().GetTelemetry(dsAvail, dsFileReqs, dsMemReqs, dsFileBytes, dsMemBytes);
+	uint32_t dsFileReqs = 0, dsMemReqs = 0, dsGDeflateReqs = 0;
+	uint64_t dsFileBytes = 0, dsMemBytes = 0, dsGDeflateCompBytes = 0, dsGDeflateUncompBytes = 0;
+	auto& ds = xrDX12::CDx12DirectStorage::Instance();
+	ds.GetTelemetry(dsAvail, dsFileReqs, dsMemReqs, dsFileBytes, dsMemBytes);
+	ds.GetGDeflateTelemetry(dsGDeflateReqs, dsGDeflateCompBytes, dsGDeflateUncompBytes);
 
 	const double resMB = double(residentBytes) / (1024.0 * 1024.0);
 	const double tailMB = double(m_totalTailBytes) / (1024.0 * 1024.0);
@@ -1598,13 +1794,18 @@ void CTextureStreamerDX12::DumpStats()
 	const double dxgiUseMB = double(m_dxgiUsageBytes) / (1024.0 * 1024.0);
 	const double dxgiBudMB = double(m_dxgiBudgetBytes) / (1024.0 * 1024.0);
 
-	Msg("* [DX12 TexStream] tracked=%u (full=%u, tail=%u) | resident=%.1f MB (tail=%.1f + hi=%.1f) / budget=%.0f MB | saved=%.1f MB | DXGI=%.0f/%.0f MB | uploads=%u (DirectStorage=%s: %u file %.1fMB, %u mem %.1fMB) promos=%u demos=%u | mip bias=%u",
+	Msg("* [DX12 TexStream] tracked=%u (full=%u, tail=%u) | resident=%.1f MB (tail=%.1f + hi=%.1f) / budget=%.0f MB | saved=%.1f MB | DXGI=%.0f/%.0f MB | uploads=%u (DirectStorage=%s: %u file %.1fMB, %u mem %.1fMB | GDeflate=%s/%s %s: %u reqs %.1f->%.1fMB) promos=%u demos=%u | mip bias=%u",
 		tracked, promoted, (tracked >= promoted) ? (tracked - promoted) : 0u,
 		resMB, tailMB, hiMB, budgetMB, savedMB,
 		dxgiUseMB, dxgiBudMB, copyUploads,
 		(dsAvail && ps_r5_directstorage) ? "ON" : "OFF",
 		dsFileReqs, double(dsFileBytes) / (1024.0 * 1024.0),
 		dsMemReqs, double(dsMemBytes) / (1024.0 * 1024.0),
+		ds.GetGDeflateModeString(), ds.GetGDeflateQueueTypeString(),
+		(ds.IsGDeflateSupported() && ps_r5_directstorage && ps_r5_directstorage_gdeflate) ? "ON" : "OFF",
+		dsGDeflateReqs,
+		double(dsGDeflateCompBytes) / (1024.0 * 1024.0),
+		double(dsGDeflateUncompBytes) / (1024.0 * 1024.0),
 		m_totalPromotions, m_totalDemotions, m_mipBias);
 }
 

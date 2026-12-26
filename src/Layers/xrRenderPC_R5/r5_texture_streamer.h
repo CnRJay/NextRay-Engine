@@ -91,6 +91,7 @@ private:
 		u64                                   generation = 0;
 		u32                                   listIdx = u32(-1);
 		std::string                           resolvedPath;
+		std::string                           dsDdsPath;
 		SDdsInfo                              dds{};
 		u32                                   minAllowedMip = 0;
 		u32                                   tailMip = 0;
@@ -110,6 +111,7 @@ private:
 		bool                                  pinned = false;
 		bool                                  inFlight = false;
 		bool                                  forceCopyQueue = false;
+		bool                                  isCachedDds = false;
 		bool                                  alive = true;
 	};
 
@@ -118,10 +120,12 @@ private:
 		CTexture*   tex = nullptr;
 		u64         generation = 0;
 		std::string resolvedPath;
+		std::string dsDdsPath;
 		SDdsInfo    dds{};
 		u32         targetMip = 0;
 		u32         bytes = 0;
 		bool        forceCopyQueue = false;
+		bool        isCachedDds = false;
 	};
 
 	struct SDsFileMipReq
@@ -131,6 +135,8 @@ private:
 		u32 byteSize = 0;
 		u32 width = 0;
 		u32 height = 0;
+		DSTORAGE_COMPRESSION_FORMAT compressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+		u32 uncompressedSize = 0;
 	};
 
 	struct SDsMemMipReq
@@ -140,6 +146,8 @@ private:
 		u32 byteSize = 0;
 		u32 width = 0;
 		u32 height = 0;
+		DSTORAGE_COMPRESSION_FORMAT compressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+		u32 uncompressedSize = 0;
 	};
 
 	struct SStagedPromotion
@@ -155,11 +163,13 @@ private:
 		u32                                  requestedBytes = 0; // Same as the request, also set when the load failed
 		bool                                 ok = false;
 		bool                                 useDirectStorage = false;
+		bool                                 usedDsDds = false;
+		std::string                          dsDdsPath;
 		xrDX12::SGpuAllocation               dstAlloc;
 		xrDX12::SGpuAllocation               stagingAlloc;
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT   footprints[16]{};
 
-		// DirectStorage NVMe file + memory payload (zero CPU staging for aligned top mips!)
+		// DirectStorage NVMe file + memory payload (zero CPU staging for aligned/GDeflate mips!)
 		Microsoft::WRL::ComPtr<IDStorageFile> dsFile;
 		std::vector<SDsFileMipReq>            dsFileMips;
 		std::vector<SDsMemMipReq>             dsMemMips;
@@ -197,7 +207,7 @@ private:
 	bool DropTopMips(SStreamEntry& e, u32 newMip);
 	static bool ParseDdsHeader(SDdsSource& src, SDdsInfo& outInfo);
 	static bool ReadAndStageMipSlice(SDdsSource& src, const SDdsInfo& info, u32 firstMip, SStagedPromotion& outStaged);
-	static bool PrepareDirectStorageMipSlice(LPCSTR resolvedPath, SDdsSource& src, const SDdsInfo& info, u32 firstMip, SStagedPromotion& outStaged);
+	static bool PrepareDirectStorageMipSlice(LPCSTR resolvedPath, LPCSTR dsDdsPath, SDdsSource& src, const SDdsInfo& info, u32 firstMip, SStagedPromotion& outStaged);
 
 	std::mutex                              m_mutex;
 	std::unordered_map<CTexture*, SStreamEntry*> m_entries;

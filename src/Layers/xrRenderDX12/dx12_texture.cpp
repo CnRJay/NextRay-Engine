@@ -1501,8 +1501,8 @@ namespace xrDX12
 
 	void CDx12TextureManager::Shutdown()
 	{
-		CTextureCompressor::Instance().Shutdown();
 		textures_load_tasks.wait();
+		CTextureCompressor::Instance().Shutdown();
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (auto& kv : m_cache)
 		{

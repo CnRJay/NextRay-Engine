@@ -39,6 +39,7 @@ namespace xrDX12
 
 		auto pSetConfig1 = reinterpret_cast<PFN_DStorageSetConfiguration1>(GetProcAddress(m_dll, "DStorageSetConfiguration1"));
 		auto pGetFactory = reinterpret_cast<PFN_DStorageGetFactory>(GetProcAddress(m_dll, "DStorageGetFactory"));
+		auto pCreateCodec = reinterpret_cast<PFN_DStorageCreateCompressionCodec>(GetProcAddress(m_dll, "DStorageCreateCompressionCodec"));
 		if (!pGetFactory)
 		{
 			Msg("! [DX12 DirectStorage] dstorage.dll missing DStorageGetFactory export.");
@@ -84,6 +85,13 @@ namespace xrDX12
 			return false;
 		}
 
+		DSTORAGE_COMPRESSION_SUPPORT gdeflateSupport = DSTORAGE_COMPRESSION_SUPPORT_NONE;
+		{
+			ComPtr<IDStorageQueue2> fileQueue2;
+			if (SUCCEEDED(m_fileQueue.As(&fileQueue2)) && fileQueue2)
+				gdeflateSupport = fileQueue2->GetCompressionSupport(DSTORAGE_COMPRESSION_FORMAT_GDEFLATE);
+		}
+
 		DSTORAGE_QUEUE_DESC memDesc{};
 		memDesc.SourceType = DSTORAGE_REQUEST_SOURCE_MEMORY;
 		memDesc.Capacity = 1024;
@@ -123,10 +131,76 @@ namespace xrDX12
 		m_totalMemRequests.store(0, std::memory_order_relaxed);
 		m_totalFileBytes.store(0, std::memory_order_relaxed);
 		m_totalMemBytes.store(0, std::memory_order_relaxed);
+		m_totalGDeflateReqs.store(0, std::memory_order_relaxed);
+		m_totalGDeflateCompressedBytes.store(0, std::memory_order_relaxed);
+		m_totalGDeflateUncompressedBytes.store(0, std::memory_order_relaxed);
+		m_pCreateCodec.store(pCreateCodec, std::memory_order_release);
+		m_gdeflateSupport.store(static_cast<uint32_t>(gdeflateSupport), std::memory_order_release);
 
 		m_available.store(true, std::memory_order_release);
-		Msg("* [DX12 DirectStorage] Initialized (NVMe BypassIO File Queue + Memory Queue, 64 MB staging).");
+		Msg("* [DX12 DirectStorage] Initialized (NVMe BypassIO File Queue + Memory Queue, 64 MB staging | GDeflate: %s, queue=%s, codec=%s).",
+			GetGDeflateModeString(), GetGDeflateQueueTypeString(), pCreateCodec ? "OK" : "MISSING");
 		return true;
+	}
+
+	const char* CDx12DirectStorage::GetGDeflateModeString() const
+	{
+		const DSTORAGE_COMPRESSION_SUPPORT sup = GetGDeflateSupport();
+		if (sup & DSTORAGE_COMPRESSION_SUPPORT_GPU_OPTIMIZED)
+			return "GPU_OPTIMIZED";
+		if (sup & DSTORAGE_COMPRESSION_SUPPORT_GPU_FALLBACK)
+			return "GPU_FALLBACK";
+		if (sup & DSTORAGE_COMPRESSION_SUPPORT_CPU_FALLBACK)
+			return "CPU_FALLBACK";
+		return "NONE";
+	}
+
+	const char* CDx12DirectStorage::GetGDeflateQueueTypeString() const
+	{
+		const DSTORAGE_COMPRESSION_SUPPORT sup = GetGDeflateSupport();
+		if (sup & DSTORAGE_COMPRESSION_SUPPORT_USES_COMPUTE_QUEUE)
+			return "COMPUTE";
+		if (sup & DSTORAGE_COMPRESSION_SUPPORT_USES_COPY_QUEUE)
+			return "COPY";
+		return "NONE";
+	}
+
+	const char* CDx12DirectStorage::ErrorCodeToString(HRESULT hr)
+	{
+		switch (hr)
+		{
+		case S_OK:                                  return "S_OK";
+		case E_DSTORAGE_STAGING_BUFFER_TOO_SMALL:   return "E_DSTORAGE_STAGING_BUFFER_TOO_SMALL";
+		case E_DSTORAGE_DECOMPRESSION_ERROR:        return "E_DSTORAGE_DECOMPRESSION_ERROR";
+		case E_DSTORAGE_COMPRESSED_DATA_TOO_LARGE:  return "E_DSTORAGE_COMPRESSED_DATA_TOO_LARGE";
+		case E_DSTORAGE_REQUEST_TOO_LARGE:          return "E_DSTORAGE_REQUEST_TOO_LARGE";
+		case E_DSTORAGE_END_OF_FILE:                return "E_DSTORAGE_END_OF_FILE";
+		case E_DSTORAGE_INVALID_DESTINATION_SIZE:   return "E_DSTORAGE_INVALID_DESTINATION_SIZE";
+		case E_DSTORAGE_INVALID_FILE_OFFSET:        return "E_DSTORAGE_INVALID_FILE_OFFSET";
+		case E_DSTORAGE_SCRATCH_BUFFER_TOO_SMALL:   return "E_DSTORAGE_SCRATCH_BUFFER_TOO_SMALL";
+		case E_DSTORAGE_FILE_NOT_OPEN:              return "E_DSTORAGE_FILE_NOT_OPEN";
+		case E_DSTORAGE_QUEUE_CLOSED:               return "E_DSTORAGE_QUEUE_CLOSED";
+		default:                                    return "UNKNOWN";
+		}
+	}
+
+	bool CDx12DirectStorage::CreateCompressionCodec(
+		DSTORAGE_COMPRESSION_FORMAT fmt,
+		UINT32 numThreads,
+		ComPtr<IDStorageCompressionCodec>& outCodec) const
+	{
+		outCodec.Reset();
+		if (!m_available.load(std::memory_order_acquire))
+			return false;
+		auto pCreateCodec = m_pCreateCodec.load(std::memory_order_acquire);
+		if (!pCreateCodec)
+			return false;
+		const HRESULT hr = pCreateCodec(
+			fmt,
+			numThreads,
+			__uuidof(IDStorageCompressionCodec),
+			reinterpret_cast<void**>(outCodec.ReleaseAndGetAddressOf()));
+		return SUCCEEDED(hr) && outCodec != nullptr;
 	}
 
 	void CDx12DirectStorage::Shutdown()
@@ -135,6 +209,8 @@ namespace xrDX12
 			FlushAll();
 
 		m_available.store(false, std::memory_order_release);
+		m_gdeflateSupport.store(DSTORAGE_COMPRESSION_SUPPORT_NONE, std::memory_order_release);
+		m_pCreateCodec.store(nullptr, std::memory_order_release);
 
 		{
 			std::lock_guard<std::mutex> lock(m_submitMutex);
@@ -189,13 +265,20 @@ namespace xrDX12
 		ID3D12Resource* dstTex,
 		uint32_t subresourceIndex,
 		uint32_t width,
-		uint32_t height)
+		uint32_t height,
+		DSTORAGE_COMPRESSION_FORMAT compressionFormat,
+		uint32_t uncompressedSize)
 	{
 		if (!m_available.load(std::memory_order_acquire) || !file || !dstTex || byteSize == 0)
 			return;
 
+		const uint32_t effectiveUncompressedSize =
+			(compressionFormat == DSTORAGE_COMPRESSION_FORMAT_NONE) ? byteSize : uncompressedSize;
+		if (effectiveUncompressedSize == 0)
+			return;
+
 		DSTORAGE_REQUEST req{};
-		req.Options.CompressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+		req.Options.CompressionFormat = compressionFormat;
 		req.Options.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
 		req.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION;
 		req.Source.File.Source = file;
@@ -204,7 +287,7 @@ namespace xrDX12
 		req.Destination.Texture.Resource = dstTex;
 		req.Destination.Texture.SubresourceIndex = subresourceIndex;
 		req.Destination.Texture.Region = { 0, 0, 0, width, height, 1 };
-		req.UncompressedSize = byteSize;
+		req.UncompressedSize = effectiveUncompressedSize;
 
 		std::lock_guard<std::mutex> lock(m_submitMutex);
 		if (m_fileQueue)
@@ -212,6 +295,12 @@ namespace xrDX12
 			m_fileQueue->EnqueueRequest(&req);
 			m_totalFileRequests.fetch_add(1, std::memory_order_relaxed);
 			m_totalFileBytes.fetch_add(byteSize, std::memory_order_relaxed);
+			if (compressionFormat == DSTORAGE_COMPRESSION_FORMAT_GDEFLATE)
+			{
+				m_totalGDeflateReqs.fetch_add(1, std::memory_order_relaxed);
+				m_totalGDeflateCompressedBytes.fetch_add(byteSize, std::memory_order_relaxed);
+				m_totalGDeflateUncompressedBytes.fetch_add(effectiveUncompressedSize, std::memory_order_relaxed);
+			}
 		}
 	}
 
@@ -221,13 +310,20 @@ namespace xrDX12
 		ID3D12Resource* dstTex,
 		uint32_t subresourceIndex,
 		uint32_t width,
-		uint32_t height)
+		uint32_t height,
+		DSTORAGE_COMPRESSION_FORMAT compressionFormat,
+		uint32_t uncompressedSize)
 	{
 		if (!m_available.load(std::memory_order_acquire) || !srcData || !dstTex || byteSize == 0)
 			return;
 
+		const uint32_t effectiveUncompressedSize =
+			(compressionFormat == DSTORAGE_COMPRESSION_FORMAT_NONE) ? byteSize : uncompressedSize;
+		if (effectiveUncompressedSize == 0)
+			return;
+
 		DSTORAGE_REQUEST req{};
-		req.Options.CompressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+		req.Options.CompressionFormat = compressionFormat;
 		req.Options.SourceType = DSTORAGE_REQUEST_SOURCE_MEMORY;
 		req.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION;
 		req.Source.Memory.Source = srcData;
@@ -235,7 +331,7 @@ namespace xrDX12
 		req.Destination.Texture.Resource = dstTex;
 		req.Destination.Texture.SubresourceIndex = subresourceIndex;
 		req.Destination.Texture.Region = { 0, 0, 0, width, height, 1 };
-		req.UncompressedSize = byteSize;
+		req.UncompressedSize = effectiveUncompressedSize;
 
 		std::lock_guard<std::mutex> lock(m_submitMutex);
 		if (m_memQueue)
@@ -243,6 +339,12 @@ namespace xrDX12
 			m_memQueue->EnqueueRequest(&req);
 			m_totalMemRequests.fetch_add(1, std::memory_order_relaxed);
 			m_totalMemBytes.fetch_add(byteSize, std::memory_order_relaxed);
+			if (compressionFormat == DSTORAGE_COMPRESSION_FORMAT_GDEFLATE)
+			{
+				m_totalGDeflateReqs.fetch_add(1, std::memory_order_relaxed);
+				m_totalGDeflateCompressedBytes.fetch_add(byteSize, std::memory_order_relaxed);
+				m_totalGDeflateUncompressedBytes.fetch_add(effectiveUncompressedSize, std::memory_order_relaxed);
+			}
 		}
 	}
 
@@ -280,16 +382,26 @@ namespace xrDX12
 
 	bool CDx12DirectStorage::DidFileBatchSucceed(uint32_t statusSlot) const
 	{
-		if (!m_fileStatusArray || statusSlot >= kStatusSlots)
-			return true;
-		return SUCCEEDED(m_fileStatusArray->GetHResult(statusSlot));
+		return SUCCEEDED(GetFileBatchHResult(statusSlot));
 	}
 
 	bool CDx12DirectStorage::DidMemoryBatchSucceed(uint32_t statusSlot) const
 	{
+		return SUCCEEDED(GetMemoryBatchHResult(statusSlot));
+	}
+
+	HRESULT CDx12DirectStorage::GetFileBatchHResult(uint32_t statusSlot) const
+	{
+		if (!m_fileStatusArray || statusSlot >= kStatusSlots)
+			return S_OK;
+		return m_fileStatusArray->GetHResult(statusSlot);
+	}
+
+	HRESULT CDx12DirectStorage::GetMemoryBatchHResult(uint32_t statusSlot) const
+	{
 		if (!m_memStatusArray || statusSlot >= kStatusSlots)
-			return true;
-		return SUCCEEDED(m_memStatusArray->GetHResult(statusSlot));
+			return S_OK;
+		return m_memStatusArray->GetHResult(statusSlot);
 	}
 
 	uint64_t CDx12DirectStorage::GetCompletedFileFence() const
@@ -354,8 +466,8 @@ namespace xrDX12
 			if (rec.FailureCount > 0)
 			{
 				failures += rec.FailureCount;
-				Msg("! [DX12 DirectStorage] FileQueue errors=%u firstHr=0x%08X cmd=%d",
-					rec.FailureCount, rec.FirstFailure.HResult, int(rec.FirstFailure.CommandType));
+				Msg("! [DX12 DirectStorage] FileQueue errors=%u firstHr=0x%08X (%s) cmd=%d",
+					rec.FailureCount, rec.FirstFailure.HResult, ErrorCodeToString(rec.FirstFailure.HResult), int(rec.FirstFailure.CommandType));
 			}
 		}
 		if (m_memQueue && m_memErrorEvent && WaitForSingleObject(m_memErrorEvent, 0) == WAIT_OBJECT_0)
@@ -365,8 +477,8 @@ namespace xrDX12
 			if (rec.FailureCount > 0)
 			{
 				failures += rec.FailureCount;
-				Msg("! [DX12 DirectStorage] MemQueue errors=%u firstHr=0x%08X cmd=%d",
-					rec.FailureCount, rec.FirstFailure.HResult, int(rec.FirstFailure.CommandType));
+				Msg("! [DX12 DirectStorage] MemQueue errors=%u firstHr=0x%08X (%s) cmd=%d",
+					rec.FailureCount, rec.FirstFailure.HResult, ErrorCodeToString(rec.FirstFailure.HResult), int(rec.FirstFailure.CommandType));
 			}
 		}
 		return failures;
@@ -384,6 +496,16 @@ namespace xrDX12
 		outMemRequests = m_totalMemRequests.load(std::memory_order_relaxed);
 		outFileBytes = m_totalFileBytes.load(std::memory_order_relaxed);
 		outMemBytes = m_totalMemBytes.load(std::memory_order_relaxed);
+	}
+
+	void CDx12DirectStorage::GetGDeflateTelemetry(
+		uint32_t& outReqs,
+		uint64_t& outCompressedBytes,
+		uint64_t& outUncompressedBytes) const
+	{
+		outReqs = m_totalGDeflateReqs.load(std::memory_order_relaxed);
+		outCompressedBytes = m_totalGDeflateCompressedBytes.load(std::memory_order_relaxed);
+		outUncompressedBytes = m_totalGDeflateUncompressedBytes.load(std::memory_order_relaxed);
 	}
 }
 

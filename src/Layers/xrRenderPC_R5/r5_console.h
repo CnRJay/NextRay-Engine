@@ -13,6 +13,7 @@ extern int ps_r5_mesh_shaders;
 extern int ps_r5_meshlet_zprepass;
 extern int ps_r5_enhanced_barriers;
 extern int ps_r5_directstorage;
+extern int ps_r5_directstorage_gdeflate;
 extern int ps_r5_mt_cmdlist;
 extern int ps_r5_dxr;
 extern int ps_r5_dxr_shadows;
