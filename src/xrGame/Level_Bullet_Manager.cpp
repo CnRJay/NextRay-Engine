@@ -1421,8 +1421,11 @@ void CBulletManager::RegisterEvent(EventType Type, BOOL _dynamic, SBullet* bulle
 			E.point = end_point;
 			E.R = R;
 			E.tgt_material = tgt_material;
+			E.hit_cos_theta = 1.0f;
+			E.plate_effective_mult = 1.0f;
 
-			ObjectHit(&E.hit_result, bullet, end_point, R, u16(tgt_material), E.normal);
+			ObjectHit(&E.hit_result, bullet, end_point, R, u16(tgt_material), E.normal,
+			          &E.hit_cos_theta, &E.plate_effective_mult);
 
 			if (_dynamic)
 			{

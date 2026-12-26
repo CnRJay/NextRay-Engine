@@ -3532,6 +3532,9 @@ void CCC_RegisterCommands()
 	extern BOOL g_async_quicksave;
 	CMD4(CCC_Integer, "g_async_quicksave", &g_async_quicksave, 0, 1);
 
+	extern BOOL g_ballistics_plate_angle;
+	CMD4(CCC_Integer, "g_ballistics_plate_angle", &g_ballistics_plate_angle, 0, 1);
+
 	extern BOOL g_cam_stair_smooth;
 	CMD4(CCC_Integer, "cam_stair_smooth", &g_cam_stair_smooth, 0, 1);
 

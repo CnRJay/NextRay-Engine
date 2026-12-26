@@ -31,7 +31,7 @@ public:
 	float GetHitTypeProtection(ALife::EHitType hit_type, s16 element);
 	float GetBoneArmor(s16 element);
 
-	float HitThroughArmor(float hit_power, s16 element, float ap, bool& add_wound, ALife::EHitType hit_type);
+	float HitThroughArmor(float hit_power, s16 element, float ap, bool& add_wound, ALife::EHitType hit_type, float plate_mult = 1.0f);
 
 protected:
 	HitImmunity::HitTypeSVec m_HitTypeProtection;
@@ -39,6 +39,13 @@ protected:
 
 	std::optional<float> m_fireWoundParam1 = std::nullopt;
 	std::optional<float> m_fireWoundParam2 = std::nullopt;
+
+	struct SArmorLayer
+	{
+		float thickness_mult = 1.0f;
+		float ap_reduction = 0.0f;
+	};
+	xr_vector<SArmorLayer> m_armorLayers;
 	
 public:
 	float m_fPowerLoss;

@@ -427,6 +427,7 @@ void CAI_Stalker::Hit(SHit* pHDS)
 
 	if (g_Alive() && (!m_hit_callback || m_hit_callback(&HDS)))
 	{
+		const float powerBeforeLua = HDS.power;
 		CScriptHit tLuaHit(&HDS);
 
 		::luabind::functor<bool>	funct;
@@ -437,6 +438,7 @@ void CAI_Stalker::Hit(SHit* pHDS)
 		}
 
 		HDS.ApplyScriptHit(&tLuaHit);
+		HDS.lua_modified_power = !fsimilar(HDS.power, powerBeforeLua, 1e-5f);
 
 		if (HDS.hit_type == ALife::eHitTypeFireWound ||
 		    HDS.hit_type == ALife::eHitTypeWound ||

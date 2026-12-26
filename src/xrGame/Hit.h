@@ -1,6 +1,7 @@
 #pragma once
 
 class CScriptHit;
+extern BOOL g_ballistics_plate_angle;
 
 struct SHit
 {
@@ -77,6 +78,9 @@ struct SHit
 
 	ALife::EHitType hit_type;
 	float armor_piercing;
+	float hit_cos_theta;
+	float plate_effective_mult;
+	bool lua_modified_power;
 	bool add_wound;
 	bool aim_bullet;
 	//---------------------------------------------------

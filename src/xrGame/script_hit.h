@@ -25,6 +25,8 @@ public:
 	int m_tHitType;
 	u16 m_tpWeaponID;
 	u32 bulletId;
+	float m_fHitCosTheta;
+	float m_fPlateEffectiveMult;
 
 public:
 	IC CScriptHit();

@@ -141,6 +141,8 @@ private:
 		Fvector point;
 		collide::rq_result R;
 		u32 tgt_material;
+		float hit_cos_theta = 1.0f;
+		float plate_effective_mult = 1.0f;
 	};
 
 	static void CalculateNewVelocity(Fvector& dest_new_vel, Fvector const& old_velocity, float ar, float life_time);
@@ -202,7 +204,8 @@ protected:
 
 	//попадание по любому объекту, на выходе - импульс и сила переданные пулей объекту
 	bool ObjectHit(SBullet_Hit* hit_res, SBullet* bullet, const Fvector& end_point,
-	               collide::rq_result& R, u16 target_material, Fvector& hit_normal);
+	               collide::rq_result& R, u16 target_material, Fvector& hit_normal,
+	               float* out_cos_theta = nullptr, float* out_plate_mult = nullptr);
 	//отметка на пораженном объекте
 	void FireShotmark(SBullet* bullet, const Fvector& vDir,
 	                  const Fvector& vEnd, collide::rq_result& R, u16 target_material,

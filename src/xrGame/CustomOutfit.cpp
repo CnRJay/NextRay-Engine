@@ -122,6 +122,30 @@ void CCustomOutfit::Load(LPCSTR section)
 
 	// Added by Axel, to enable optional condition use on any item
 	m_flags.set(FUsingCondition, READ_IF_EXISTS(pSettings, r_bool, section, "use_condition", TRUE));
+
+	m_armorLayers.clear();
+	if (pSettings->line_exist(section, "armor_layers"))
+	{
+		LPCSTR layersStr = pSettings->r_string(section, "armor_layers");
+		if (layersStr && layersStr[0])
+		{
+			const int count = _GetItemCount(layersStr);
+			string128 layerSect;
+			for (int i = 0; i < count; ++i)
+			{
+				_GetItem(layersStr, i, layerSect);
+				if (layerSect[0] && pSettings->section_exist(layerSect))
+				{
+					SArmorLayer layer;
+					const float rawMult = READ_IF_EXISTS(pSettings, r_float, layerSect, "thickness_mult", 1.0f);
+					const float rawApRed = READ_IF_EXISTS(pSettings, r_float, layerSect, "ap_reduction", 0.0f);
+					layer.thickness_mult = std::isfinite(rawMult) ? clampr(rawMult, 0.1f, 10.0f) : 1.0f;
+					layer.ap_reduction = std::isfinite(rawApRed) ? _max(rawApRed, 0.0f) : 0.0f;
+					m_armorLayers.push_back(layer);
+				}
+			}
+		}
+	}
 }
 
 void CCustomOutfit::ReloadBonesProtection()
@@ -157,7 +181,7 @@ float CCustomOutfit::GetBoneArmor(s16 element)
 	return m_boneProtection->getBoneArmor(element);
 }
 #pragma optimize( "", off )
-float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, bool& add_wound, ALife::EHitType hit_type)
+float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, bool& add_wound, ALife::EHitType hit_type, float plate_mult)
 {
 	if (Core.ParamsData.test(ECoreParams::dbgbullet))
 		Msg("CCustomOutfit::HitThroughArmor hit_type=%d | unmodified hit_power=%f", (u32)hit_type, hit_power);
@@ -165,6 +189,19 @@ float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, boo
 	float NewHitPower = hit_power;
 	if (hit_type == ALife::eHitTypeFireWound)
 	{
+		const float effPlateMult = (plate_mult > 1.0f) ? clampr(plate_mult, 1.0f, 2.3662f) : 1.0f;
+		float effAp = ap;
+		float layerMult = 1.0f;
+		if (!m_armorLayers.empty())
+		{
+			const float cond = GetCondition();
+			for (const SArmorLayer& layer : m_armorLayers)
+			{
+				layerMult *= layer.thickness_mult;
+				effAp = _max(0.0f, effAp - layer.ap_reduction * cond * effPlateMult);
+			}
+		}
+
 		// demonized: Alternative formula by Jurko, to be revised later
 		if (m_fireWoundParam1.has_value() && m_fireWoundParam2.has_value())
 		{
@@ -172,14 +209,14 @@ float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, boo
 			if (ba <= 0.0f)
 				return NewHitPower;
 
-			float BoneArmor = ba * GetCondition();
+			float BoneArmor = ba * GetCondition() * effPlateMult * layerMult;
 			float var1 = m_fireWoundParam1.value();
 			float var2 = m_fireWoundParam2.value();
-			if (ap <= BoneArmor / var2)
+			if (effAp <= 0.0f || var2 <= 1e-4f || effAp <= BoneArmor / var2)
 			{
 				float d_hit_power = m_boneProtection->m_fHitFracActor;
 
-				if (ap <= BoneArmor * var2)
+				if (effAp <= BoneArmor * var2)
 				{
 					d_hit_power = m_boneProtection->m_fHitFracActor * var1;
 				}
@@ -187,13 +224,15 @@ float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, boo
 				NewHitPower *= d_hit_power;
 
 				if (Core.ParamsData.test(ECoreParams::dbgbullet))
-					Msg("CHelmet::HitThroughArmor AP(%f) <= bone_armor(%f) [HitFracActor=%f] modified hit_power=%f", ap,
+					Msg("CHelmet::HitThroughArmor AP(%f) <= bone_armor(%f) [HitFracActor=%f] modified hit_power=%f", effAp,
 						BoneArmor, m_boneProtection->m_fHitFracActor, NewHitPower);
 			}
 			else
 			{
-				float d_hit_power = (ap - BoneArmor * var2) / (ap * (1.1f - BoneArmor * var1));
-				if (ap / 2 > BoneArmor / var2)
+				const float safeAp = _max(effAp, 1e-4f);
+				float denom = _max(1.1f - BoneArmor * var1, 0.05f);
+				float d_hit_power = (safeAp - BoneArmor * var2) / (safeAp * denom);
+				if (var1 > 1e-4f && safeAp / 2 > BoneArmor / var2)
 				{
 					d_hit_power = d_hit_power / var1;
 				}
@@ -203,7 +242,7 @@ float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, boo
 				NewHitPower *= d_hit_power;
 
 				if (Core.ParamsData.test(ECoreParams::dbgbullet))
-					Msg("CHelmet::HitThroughArmor AP(%f) > bone_armor(%f) [HitFracActor=%f] modified hit_power=%f", ap,
+					Msg("CHelmet::HitThroughArmor AP(%f) > bone_armor(%f) [HitFracActor=%f] modified hit_power=%f", effAp,
 						BoneArmor, m_boneProtection->m_fHitFracActor, NewHitPower);
 			}
 		}
@@ -213,8 +252,8 @@ float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, boo
 			if (ba <= 0.0f)
 				return NewHitPower;
 
-			float BoneArmor = ba * GetCondition();
-			if (ap <= BoneArmor)
+			float BoneArmor = ba * GetCondition() * effPlateMult * layerMult;
+			if (effAp <= BoneArmor)
 			{
 				//пуля НЕ пробила бронь
 				NewHitPower *= m_boneProtection->m_fHitFracActor;
@@ -222,18 +261,18 @@ float CCustomOutfit::HitThroughArmor(float hit_power, s16 element, float ap, boo
 
 				if (Core.ParamsData.test(ECoreParams::dbgbullet))
 					Msg("CCustomOutfit::HitThroughArmor AP(%f) <= bone_armor(%f) [HitFracActor=%f] modified hit_power=%f",
-						ap, BoneArmor, m_boneProtection->m_fHitFracActor, NewHitPower);
+						effAp, BoneArmor, m_boneProtection->m_fHitFracActor, NewHitPower);
 			}
 			else
 			{
-				float d_hit_power = (ap - BoneArmor) / (ap * m_boneProtection->APScale);
+				float d_hit_power = (effAp - BoneArmor) / (effAp * m_boneProtection->APScale);
 				clamp(d_hit_power, m_boneProtection->m_fHitFracActor, 1.0f);
 
 				NewHitPower *= d_hit_power;
 
 				if (Core.ParamsData.test(ECoreParams::dbgbullet))
 					Msg("CCustomOutfit::HitThroughArmor AP(%f) > bone_armor(%f) [HitFracActor=%f] modified hit_power=%f",
-						ap, BoneArmor, m_boneProtection->m_fHitFracActor, NewHitPower);
+						effAp, BoneArmor, m_boneProtection->m_fHitFracActor, NewHitPower);
 			}
 		}
 	}

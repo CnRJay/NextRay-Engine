@@ -696,6 +696,7 @@ void CActor::Hit(SHit* pHDS)
 		{
 			if (g_Alive())
 			{
+				const float powerBeforeLua = HDS.power;
 				CScriptHit tLuaHit(&HDS);
 
 				::luabind::functor<bool> funct;
@@ -706,6 +707,7 @@ void CActor::Hit(SHit* pHDS)
 				}
 
 				HDS.ApplyScriptHit(&tLuaHit);
+				HDS.lua_modified_power = !fsimilar(HDS.power, powerBeforeLua, 1e-5f);
 				HDS.power = HitArtefactsOnBelt(HDS.damage(), HDS.hit_type);
 				HDS.add_wound = true;
 

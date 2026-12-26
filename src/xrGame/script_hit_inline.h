@@ -20,6 +20,8 @@ IC CScriptHit::CScriptHit()
 	m_tpWeaponID = 0;
 	m_tHitType = ALife::eHitTypeWound;
 	bulletId = u32(-1);
+	m_fHitCosTheta = 1.0f;
+	m_fPlateEffectiveMult = 1.0f;
 }
 
 IC CScriptHit::CScriptHit(const CScriptHit* tpLuaHit)
@@ -36,6 +38,8 @@ IC CScriptHit::CScriptHit(const SHit* tpHit)
 	m_tpWeaponID = tpHit->weaponID;
 	m_tHitType = tpHit->hit_type;
 	bulletId = tpHit->BulletID;
+	m_fHitCosTheta = tpHit->hit_cos_theta;
+	m_fPlateEffectiveMult = tpHit->plate_effective_mult;
 }
 
 IC LPCSTR CScriptHit::get_bone_name() const

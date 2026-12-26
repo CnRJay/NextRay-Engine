@@ -10,6 +10,8 @@
 #include "script_game_object.h"
 #include "GameObject.h"
 
+BOOL g_ballistics_plate_angle = FALSE;
+
 SHit::SHit(float powerA, Fvector& dirA, CObject* whoA, u16 elementA, Fvector p_in_bone_spaceA,
            float impulseA, ALife::EHitType hit_typeA, float armor_piercingA, bool AimBullet)
 {
@@ -29,6 +31,9 @@ SHit::SHit(float powerA, Fvector& dirA, CObject* whoA, u16 elementA, Fvector p_i
 
 	hit_type = hit_typeA;
 	armor_piercing = armor_piercingA;
+	hit_cos_theta = 1.0f;
+	plate_effective_mult = 1.0f;
+	lua_modified_power = false;
 	PACKET_TYPE = 0;
 	BulletID = u32(-1);
 	SenderID = 0;
@@ -60,6 +65,9 @@ void SHit::invalidate()
 	hit_type = ALife::eHitTypeMax;
 
 	armor_piercing = 0.0f;
+	hit_cos_theta = 1.0f;
+	plate_effective_mult = 1.0f;
+	lua_modified_power = false;
 	BulletID = u32(-1);
 	SenderID = 0;
 	aim_bullet = false;
@@ -106,7 +114,15 @@ void SHit::Read_Packet_Cont(NET_Packet Packet)
 	if (hit_type == ALife::eHitTypeFireWound)
 	{
 		Packet.r_float(armor_piercing);
+		Packet.r_float(hit_cos_theta);
+		Packet.r_float(plate_effective_mult);
 	}
+	else
+	{
+		hit_cos_theta = 1.0f;
+		plate_effective_mult = 1.0f;
+	}
+	lua_modified_power = false;
 	Packet.r_u32(BulletID);
 	if (PACKET_TYPE == GE_HIT_STATISTIC)
 	{
@@ -129,6 +145,8 @@ void SHit::Write_Packet_Cont(NET_Packet& Packet)
 	if (hit_type == ALife::eHitTypeFireWound)
 	{
 		Packet.w_float(armor_piercing);
+		Packet.w_float(hit_cos_theta);
+		Packet.w_float(plate_effective_mult);
 	}
 	Packet.w_u32(BulletID);
 	if (PACKET_TYPE == GE_HIT_STATISTIC)

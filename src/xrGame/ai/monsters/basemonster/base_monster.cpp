@@ -493,6 +493,7 @@ void CBaseMonster::Hit(SHit* pHDS)
 		}
 	}
 
+	const float powerBeforeLua = pHDS->power;
 	CScriptHit tLuaHit(pHDS);
 
 	::luabind::functor<bool>	funct;
@@ -503,6 +504,7 @@ void CBaseMonster::Hit(SHit* pHDS)
 	}
 
 	pHDS->ApplyScriptHit(&tLuaHit);
+	pHDS->lua_modified_power = !fsimilar(pHDS->power, powerBeforeLua, 1e-5f);
 
 	inherited::Hit(pHDS);
 }

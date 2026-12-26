@@ -25,7 +25,7 @@ public:
 	float GetDefHitTypeProtection(ALife::EHitType hit_type);
 	float GetBoneArmor(s16 element);
 
-	float HitThroughArmor(float hit_power, s16 element, float ap, bool& add_wound, ALife::EHitType hit_type);
+	float HitThroughArmor(float hit_power, s16 element, float ap, bool& add_wound, ALife::EHitType hit_type, float plate_mult = 1.0f);
 
 	virtual void OnMoveToSlot(const SInvItemPlace& prev);
 	virtual void OnMoveToRuck(const SInvItemPlace& previous_place);
@@ -43,6 +43,13 @@ protected:
 
 	std::optional<float> m_fireWoundParam1 = std::nullopt;
 	std::optional<float> m_fireWoundParam2 = std::nullopt;
+
+	struct SArmorLayer
+	{
+		float thickness_mult = 1.0f;
+		float ap_reduction = 0.0f;
+	};
+	xr_vector<SArmorLayer> m_armorLayers;
 
 protected:
 	u32 m_ef_equipment_type;

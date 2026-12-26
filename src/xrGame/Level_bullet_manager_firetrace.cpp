@@ -355,6 +355,8 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
 		Hit.whoID = E.bullet.parent_id;
 		Hit.weaponID = E.bullet.weapon_id;
 		Hit.BulletID = E.bullet.m_dwID;
+		Hit.hit_cos_theta = E.hit_cos_theta;
+		Hit.plate_effective_mult = E.plate_effective_mult;
 		Hit.GenHeader(u16((AddStatistic) ? GE_HIT_STATISTIC : GE_HIT) & 0xffff, E.R.O->ID());
 		
 		NET_Packet np;
@@ -372,7 +374,8 @@ FvectorVec g_hit[3];
 extern void random_dir(Fvector& tgt_dir, const Fvector& src_dir, float dispersion);
 
 bool CBulletManager::ObjectHit(SBullet_Hit* hit_res, SBullet* bullet, const Fvector& end_point,
-                               collide::rq_result& R, u16 target_material, Fvector& hit_normal)
+                               collide::rq_result& R, u16 target_material, Fvector& hit_normal,
+                               float* out_cos_theta, float* out_plate_mult)
 {
 	::luabind::functor<void> funct;
 	if (ai().script_engine().functor("_g.CBulletManager__ObjectHit", funct))
@@ -392,6 +395,10 @@ bool CBulletManager::ObjectHit(SBullet_Hit* hit_res, SBullet* bullet, const Fvec
 			float len = hit_normal.square_magnitude();
 			if (!fis_zero(len)) hit_normal.div(_sqrt(len));
 			else hit_normal.invert(bullet->dir);
+		}
+		else
+		{
+			hit_normal.invert(bullet->dir);
 		}
 	}
 	else
@@ -426,6 +433,11 @@ bool CBulletManager::ObjectHit(SBullet_Hit* hit_res, SBullet* bullet, const Fvec
 		}
 	}
 	//----------- normal - end
+	const float cos_theta = clampr(_abs(hit_normal.dotproduct(bullet->dir)), 0.0f, 1.0f);
+	// cos(65 deg) = 0.42261826f -> max effective thickness multiplier 2.3662x
+	const float eff_mult = clampr(1.0f / _max(cos_theta, 0.42261826f), 1.0f, 2.3662f);
+	if (out_cos_theta) *out_cos_theta = cos_theta;
+	if (out_plate_mult) *out_plate_mult = eff_mult;
 	float old_speed = bullet->speed;
 
 	//коэффициент уменьшение силы с падением скорости

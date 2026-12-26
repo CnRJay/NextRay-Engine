@@ -345,7 +345,7 @@ void CEntityCondition::UpdateCondition()
 
 
 float CEntityCondition::HitOutfitEffect(float hit_power, ALife::EHitType hit_type, s16 element, float ap,
-                                        bool& add_wound)
+                                        bool& add_wound, float plate_mult)
 {
 	CInventoryOwner* pInvOwner = smart_cast<CInventoryOwner*>(m_object);
 	if (!pInvOwner)
@@ -358,13 +358,13 @@ float CEntityCondition::HitOutfitEffect(float hit_power, ALife::EHitType hit_typ
 
 	float new_hit_power = hit_power;
 	if (pOutfit)
-		new_hit_power = pOutfit->HitThroughArmor(hit_power, element, ap, add_wound, hit_type);
+		new_hit_power = pOutfit->HitThroughArmor(hit_power, element, ap, add_wound, hit_type, plate_mult);
 
 	if (pHelmet)
-		new_hit_power = pHelmet->HitThroughArmor(new_hit_power, element, ap, add_wound, hit_type);
+		new_hit_power = pHelmet->HitThroughArmor(new_hit_power, element, ap, add_wound, hit_type, plate_mult);
 
 	if (bDebug)
-		Msg("new_hit_power = %.3f  hit_type = %s  ap = %.3f", new_hit_power, ALife::g_cafHitType2String(hit_type), ap);
+		Msg("new_hit_power = %.3f  hit_type = %s  ap = %.3f  plate_mult = %.3f", new_hit_power, ALife::g_cafHitType2String(hit_type), ap, plate_mult);
 
 	return new_hit_power;
 }
@@ -453,7 +453,9 @@ CWound* CEntityCondition::ConditionHit(SHit* pHDS)
 
 	float hit_power_org = pHDS->damage();
 	float hit_power = hit_power_org;
-	hit_power = HitOutfitEffect(hit_power_org, pHDS->hit_type, pHDS->boneID, pHDS->armor_piercing, bAddWound);
+	const float plateMult = (g_ballistics_plate_angle && !pHDS->lua_modified_power &&
+		pHDS->hit_type == ALife::eHitTypeFireWound) ? pHDS->plate_effective_mult : 1.0f;
+	hit_power = HitOutfitEffect(hit_power_org, pHDS->hit_type, pHDS->boneID, pHDS->armor_piercing, bAddWound, plateMult);
 
 	// demonized: add lua callback before hit but after calculations
 	// don't call if there is no target
