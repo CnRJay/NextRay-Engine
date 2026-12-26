@@ -132,6 +132,7 @@ namespace xrDX12
 		D3D12_CPU_DESCRIPTOR_HANDLE GetCurrentBackBufferRtv() const;
 		D3D12_CPU_DESCRIPTOR_HANDLE GetMainDepthDsv() const;
 		D3D12_CPU_DESCRIPTOR_HANDLE GetDepthDsv() const { return GetMainDepthDsv(); }
+		SDescriptorIndex            GetMainDepthSrv() const { return m_depthSrvIndex; }
 		DXGI_FORMAT                 GetBackBufferFormat() const { return m_backBufferFormat; }
 		DXGI_FORMAT                 GetDepthFormat() const { return m_depthFormat; }
 
@@ -285,6 +286,7 @@ namespace xrDX12
 		uint32_t                                            m_backBufferRtvSlots[kMaxFramesInFlight] = { kInvalidDescriptor, kInvalidDescriptor, kInvalidDescriptor };
 		Microsoft::WRL::ComPtr<ID3D12Resource>              m_depthBuffer;
 		uint32_t                                            m_depthDsvSlot = kInvalidDescriptor;
+		SDescriptorIndex                                    m_depthSrvIndex;
 		bool                                                m_depthNeedsInitialTransition = false;
 
 		HANDLE                                              m_frameLatencyWaitable = nullptr;

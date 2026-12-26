@@ -5,6 +5,7 @@
 #include "r5_gpu_grass_cull.h"
 #include "r5_gpu_tree_cull.h"
 #include "r5_unified_skin.h"
+#include "r5_deferred_decals.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_upscaler.h"
@@ -398,6 +399,7 @@ void CRender::destroy()
 	CGpuGrassCuller::Instance().Destroy();
 	CGpuTreeCuller::Instance().Destroy();
 	CUnifiedSkinManager::Instance().Destroy();
+	CDeferredDecalsDX12::Instance().Destroy();
 	xr_delete(Wallmarks);
 	xr_delete(Details);
 	xr_delete(Models);
@@ -438,6 +440,7 @@ void CRender::reset_begin()
 	CGpuGrassCuller::Instance().Destroy();
 	CGpuTreeCuller::Instance().EndPass();
 	CUnifiedSkinManager::Instance().OnDeviceResetBegin();
+	CDeferredDecalsDX12::Instance().OnDeviceReset();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();
@@ -1092,6 +1095,9 @@ void CRender::add_StaticWallmark(ref_shader& S, const Fvector& P, float s, CDB::
 void CRender::add_StaticWallmark(ref_shader& S, const Fvector& P, float s, CDB::TRI* T, Fvector* verts, float ttl, bool ignore_opt, float rotation)
 {
 	if (!Wallmarks || !T || T->suppress_wm) return;
+	if (CDeferredDecalsDX12::Instance().IsEnabled() &&
+		CDeferredDecalsDX12::Instance().AddDecal(T, verts, P, S, s, ttl, ignore_opt, rotation))
+		return;
 	Wallmarks->AddStaticWallmark(T, verts, P, &*S, s, ttl, ignore_opt, rotation);
 }
 void CRender::add_StaticWallmark(const wm_shader& S, const Fvector& P, float s, CDB::TRI* T, Fvector* V)
@@ -1112,7 +1118,11 @@ void CRender::add_StaticWallmark(IWallMarkArray* pArray, const Fvector& P, float
 	if (pShader)
 		add_StaticWallmark(*pShader, P, s, T, V, ttl, ignore_opt, rotation);
 }
-void CRender::clear_static_wallmarks() { if (Wallmarks) Wallmarks->clear(); }
+void CRender::clear_static_wallmarks()
+{
+	CDeferredDecalsDX12::Instance().Clear();
+	if (Wallmarks) Wallmarks->clear();
+}
 void CRender::add_SkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm)
 {
 	if (Wallmarks) Wallmarks->AddSkeletonWallmark(std::move(wm));

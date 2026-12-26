@@ -115,6 +115,7 @@
     <ClInclude Include="r5_dxr.h" />
     <ClInclude Include="r5_gpu_tree_cull.h" />
     <ClInclude Include="r5_unified_skin.h" />
+    <ClInclude Include="r5_deferred_decals.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_allocator.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_directstorage.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_backend.h" />
@@ -176,6 +177,7 @@
     <ClCompile Include="r5_gpu_grass_cull.cpp" />
     <ClCompile Include="r5_gpu_tree_cull.cpp" />
     <ClCompile Include="r5_unified_skin.cpp" />
+    <ClCompile Include="r5_deferred_decals.cpp" />
     <ClCompile Include="r5_texture_streamer.cpp" />
     <ClCompile Include="..\xrRenderPC_R4\r4_texture_compressor.cpp" />
     <ClCompile Include="r5_meshlet_culler.cpp" />

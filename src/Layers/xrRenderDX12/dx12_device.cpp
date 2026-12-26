@@ -153,10 +153,22 @@ namespace xrDX12
 		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &opt5, sizeof(opt5))))
 			m_caps.supportsRaytracing11 = (opt5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
 
-		// Resource Heap Tier (Options)
+		// Resource Heap Tier & Typed UAV Load (Options)
 		D3D12_FEATURE_DATA_D3D12_OPTIONS opt0{};
 		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt0, sizeof(opt0))))
+		{
 			m_caps.supportsHeapTier2 = (opt0.ResourceHeapTier >= D3D12_RESOURCE_HEAP_TIER_2);
+			if (opt0.TypedUAVLoadAdditionalFormats != FALSE)
+			{
+				D3D12_FEATURE_DATA_FORMAT_SUPPORT fsRgba8{ DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_FORMAT_SUPPORT1_NONE, D3D12_FORMAT_SUPPORT2_NONE };
+				D3D12_FEATURE_DATA_FORMAT_SUPPORT fsRgba16f{ DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_FORMAT_SUPPORT1_NONE, D3D12_FORMAT_SUPPORT2_NONE };
+				const bool ok8 = SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &fsRgba8, sizeof(fsRgba8))) &&
+					((fsRgba8.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0);
+				const bool ok16 = SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &fsRgba16f, sizeof(fsRgba16f))) &&
+					((fsRgba16f.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0);
+				m_caps.supportsTypedUavLoad = (ok8 && ok16);
+			}
+		}
 
 		// Wave Ops (Options1)
 		D3D12_FEATURE_DATA_D3D12_OPTIONS1 opt1{};
@@ -172,13 +184,14 @@ namespace xrDX12
 		if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &opt4, sizeof(opt4))))
 			m_caps.supportsNative16BitOps = (opt4.Native16BitShaderOpsSupported != FALSE);
 
-		Msg("* [DX12] Caps: SM6.6=%d EnhancedBarriers=%d MeshShaders=%d SamplerFeedback=%d DXR1.1=%d HeapTier2=%d FP16=%d WaveOps=%d(%u..%u) Tearing=%d",
+		Msg("* [DX12] Caps: SM6.6=%d EnhancedBarriers=%d MeshShaders=%d SamplerFeedback=%d DXR1.1=%d HeapTier2=%d TypedUavLoad=%d FP16=%d WaveOps=%d(%u..%u) Tearing=%d",
 			int(m_caps.supportsShaderModel66),
 			int(m_caps.supportsEnhancedBarrier),
 			int(m_caps.supportsMeshShaders),
 			int(m_caps.supportsSamplerFeedback),
 			int(m_caps.supportsRaytracing11),
 			int(m_caps.supportsHeapTier2),
+			int(m_caps.supportsTypedUavLoad),
 			int(m_caps.supportsNative16BitOps),
 			int(m_caps.supportsWaveOps),
 			m_caps.waveLaneCountMin,
@@ -501,6 +514,18 @@ namespace xrDX12
 		dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
 		m_device->CreateDepthStencilView(m_depthBuffer.Get(), &dsvDesc, m_dsvHeap.GetCpuHandle(m_depthDsvSlot));
 
+		if (!m_depthSrvIndex.IsValid())
+			m_depthSrvIndex = m_srvUavHeap.Allocate();
+		if (m_depthSrvIndex.IsValid())
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			srvDesc.Texture2D.MipLevels = 1;
+			m_srvUavHeap.WriteSrv(m_device.Get(), m_depthSrvIndex.index, m_depthBuffer.Get(), &srvDesc);
+		}
+
 		m_backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
 		if (m_backBufferIndex >= kMaxFramesInFlight || !m_backBuffers[m_backBufferIndex])
 			return false;
@@ -761,6 +786,11 @@ namespace xrDX12
 		{
 			m_dsvHeap.Free(m_depthDsvSlot);
 			m_depthDsvSlot = kInvalidDescriptor;
+		}
+		if (m_depthSrvIndex.IsValid())
+		{
+			m_srvUavHeap.FreeDeferred(m_depthSrvIndex, 0);
+			m_depthSrvIndex = {};
 		}
 
 		m_directCmdList7.Reset();

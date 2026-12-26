@@ -83,6 +83,7 @@ namespace xrDX12
 		bool supportsDirectStorage   = false; // GPU decompression + NVMe texture streaming queue
 		bool supportsTearing         = false; // DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
 		bool supportsHeapTier2       = false; // ResourceHeapTier >= TIER_2 (aliased buffers + RTs + textures)
+		bool supportsTypedUavLoad    = false; // TypedUAVLoadAdditionalFormats + UAV_TYPED_LOAD on RGBA8_UNORM & RGBA16F
 		bool supportsNative16BitOps  = false; // Native FP16 / int16 shader ops (Options4)
 		bool supportsWaveOps         = false; // HLSL SM 6.0+ Wave intrinsics (Options1)
 		uint32_t waveLaneCountMin    = 0;

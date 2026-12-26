@@ -32,6 +32,7 @@ cbuffer NativeBindlessIndices : register(b0)
 #endif
 #endif
 
+#ifndef NATIVE_CUSTOM_FRAME_CB
 cbuffer NativeFrameCB : NATIVE_CB_FRAME
 {
     row_major float4x4 mView;
@@ -60,6 +61,7 @@ cbuffer NativeFrameCB : NATIVE_CB_FRAME
     float4 vBloomPass;        // x = srcW, y = srcH, z = dstW, w = dstH
     float4 vExposureParams;   // x = middleGray, y = lowLum, z = adaptDt, w = tonemapAmount (0..1)
 };
+#endif
 
 static const float NATIVE_PI = 3.14159265359f;
 static const float NATIVE_HALF_PI = 1.57079632679f;

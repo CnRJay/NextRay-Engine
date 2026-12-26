@@ -39,5 +39,6 @@ extern int ps_r5_fsr_fg;
 extern int ps_r5_transient_aliasing;
 extern int ps_r5_dxc_compute;
 extern int ps_r5_clustered_deferred;
+extern int ps_r5_deferred_decals;
 
 void xrRenderR5_initconsole();

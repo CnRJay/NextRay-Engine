@@ -9,6 +9,7 @@
 #include "r5_meshlet_culler.h"
 #include "r5_gpu_tree_cull.h"
 #include "r5_unified_skin.h"
+#include "r5_deferred_decals.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -60,6 +61,7 @@ int ps_r5_fsr_fg = 0;
 int ps_r5_transient_aliasing = 1;
 int ps_r5_dxc_compute = 1;
 int ps_r5_clustered_deferred = 1;
+int ps_r5_deferred_decals = 1;
 
 namespace
 {
@@ -178,6 +180,12 @@ namespace
 			Msg("* [DX12 R5] ClusteredDeferred: %s (shader=%s, lights=%u deferred/%u clustered, zFar=%.0fm, dispatches=%u)",
 				(ps_r4_native_graphics && ps_r4_clustered_lights && ps_r5_clustered_deferred) ? "ON" : "OFF",
 				clReady ? "READY" : "OFF", clDeferred, clTotal, clZFar, clDispatches);
+			bool ddEnabled = false, ddReady = false, ddTypedUav = false;
+			u32 ddActive = 0, ddDispatches = 0;
+			CDeferredDecalsDX12::Instance().GetTelemetry(ddEnabled, ddReady, ddTypedUav, ddActive, ddDispatches);
+			Msg("* [DX12 R5] DeferredDecals: %s (active=%u/%u, typedUAV=%d, shader=%s, dispatches=%u)",
+				ddEnabled ? "ON" : "OFF", ddActive, CDeferredDecalsDX12::MAX_DEFERRED_DECALS,
+				int(ddTypedUav), ddReady ? "READY" : "LAZY", ddDispatches);
 		}
 	};
 
@@ -253,4 +261,5 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_transient_aliasing", &ps_r5_transient_aliasing, 0, 1);
 	CMD4(CCC_Integer, "r5_dxc_compute", &ps_r5_dxc_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_clustered_deferred", &ps_r5_clustered_deferred, 0, 1);
+	CMD4(CCC_Integer, "r5_deferred_decals", &ps_r5_deferred_decals, 0, 1);
 }

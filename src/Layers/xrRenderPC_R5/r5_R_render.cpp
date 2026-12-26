@@ -10,6 +10,7 @@
 #include "r5_meshlet_culler.h"
 #include "r5_gpu_tree_cull.h"
 #include "r5_unified_skin.h"
+#include "r5_deferred_decals.h"
 #include "r5_dxr.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
@@ -1981,6 +1982,14 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 		if (!svp_pass && mvRt && Target->baseZB)
 			Target->m_native_gfx->StampHudMask(mvRt, Target->baseZB, Target->Width, Target->Height);
+
+		if (CDeferredDecalsDX12::Instance().IsEnabled() && Target->rt_Color && Target->rt_Color->pSurface)
+		{
+			auto* colRt = Target->rt_Color->pSurface->renderTarget;
+			CDeferredDecalsDX12::Instance().Dispatch(
+				posRt, colRt, mvRt, Target->baseZB,
+				Target->Width, Target->Height, svp_pass);
+		}
 
 		Target->m_native_gfx->BuildHiZPyramid(posRt, mvRt, Target->Width, Target->Height, svp_pass);
 
