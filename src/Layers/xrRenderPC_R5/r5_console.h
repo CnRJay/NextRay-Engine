@@ -44,5 +44,12 @@ extern int ps_r5_deferred_decals;
 extern int ps_r5_gpu_particles;
 extern int ps_r5_gpu_particles_max;
 extern int ps_r5_gpu_particles_collide;
+extern int ps_r5_rt_rain;
+extern int ps_r5_rt_rain_drops;
+extern int ps_r5_rt_rain_puddles;
+extern int ps_r5_rt_rain_runoff;
+extern int ps_r5_rt_rain_ripples;
+extern int ps_r5_rt_rain_shelter_dxr;
+extern int ps_r5_rt_rain_visor_sim;
 
 void xrRenderR5_initconsole();

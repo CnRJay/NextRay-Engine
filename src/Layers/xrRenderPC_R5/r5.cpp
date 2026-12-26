@@ -10,6 +10,7 @@
 #include "r5_gpu_particles.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
+#include "r5_rain_bake.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
@@ -396,6 +397,7 @@ void CRender::destroy()
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	CTextureStreamerDX12::Instance().DrainAndShutdown();
+	CRainBakeManagerDX12::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();

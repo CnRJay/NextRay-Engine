@@ -11,6 +11,7 @@
 #include "r5_unified_skin.h"
 #include "r5_deferred_decals.h"
 #include "r5_gpu_particles.h"
+#include "r5_rain_bake.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -67,6 +68,13 @@ int ps_r5_deferred_decals = 1;
 int ps_r5_gpu_particles = 1;
 int ps_r5_gpu_particles_max = 65536;
 int ps_r5_gpu_particles_collide = 1;
+int ps_r5_rt_rain = 1;
+int ps_r5_rt_rain_drops = 32768;
+int ps_r5_rt_rain_puddles = 2;
+int ps_r5_rt_rain_runoff = 1;
+int ps_r5_rt_rain_ripples = 1;
+int ps_r5_rt_rain_shelter_dxr = 1;
+int ps_r5_rt_rain_visor_sim = 0;
 
 namespace
 {
@@ -198,6 +206,13 @@ namespace
 			Msg("* [DX12 R5] GpuParticles: %s (cap=%u, collide=%s, shader=%s, spawnedLast=%u, spawnedTotal=%llu, sim=%u, draws=%u)",
 				gpEnabled ? "ON" : "OFF", gpCap, gpCollide ? "ON" : "OFF",
 				gpReady ? "READY" : "LAZY", gpLast, gpTotal, gpSim, gpDraws);
+			bool rbReady = false, rbBaking = false, rbCacheHit = false;
+			u32 rbW = 0, rbH = 0, rbRoofs = 0, rbMs = 0;
+			float rbCell = 0.0f;
+			CRainBakeManagerDX12::Instance().GetTelemetry(rbReady, rbBaking, rbCacheHit, rbW, rbH, rbCell, rbRoofs, rbMs);
+			Msg("* [DX12 R5] RainBake: %s (%ux%u h=%.2fm, roofEdges=%u, %s, %u ms)",
+				rbReady ? "READY" : (rbBaking ? "BAKING" : "IDLE"),
+				rbW, rbH, rbCell, rbRoofs, rbCacheHit ? "cache" : "baked", rbMs);
 		}
 	};
 
@@ -248,6 +263,15 @@ namespace
 				count, mode, kModeNames[mode], origin.x, origin.y, origin.z);
 		}
 	};
+	class CCC_R5RtRainRebake final : public IConsole_Command
+	{
+	public:
+		CCC_R5RtRainRebake(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+		void Execute(LPCSTR /*args*/) override
+		{
+			CRainBakeManagerDX12::Instance().ForceRebakeCurrentLevel();
+		}
+	};
 }
 
 void xrRenderR5_initconsole()
@@ -265,6 +289,7 @@ void xrRenderR5_initconsole()
 	CMD1(CCC_R5MemDump, "r5_mem_dump");
 	CMD1(CCC_R5DxcTest, "r5_dxc_test");
 	CMD1(CCC_R5GpuParticlesTest, "r5_gpu_particles_test");
+	CMD1(CCC_R5RtRainRebake, "r5_rt_rain_rebake");
 	CMD4(CCC_Integer, "r5_async_compute", &ps_r5_async_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_async_ao_gi", &ps_r5_async_ao_gi, 0, 1);
 	CMD4(CCC_Integer, "r5_mesh_shaders", &ps_r5_mesh_shaders, 0, 1);
@@ -302,4 +327,11 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_gpu_particles", &ps_r5_gpu_particles, 0, 1);
 	CMD4(CCC_Integer, "r5_gpu_particles_max", &ps_r5_gpu_particles_max, 16384, 131072);
 	CMD4(CCC_Integer, "r5_gpu_particles_collide", &ps_r5_gpu_particles_collide, 0, 1);
+	CMD4(CCC_Integer, "r5_rt_rain", &ps_r5_rt_rain, 0, 1);
+	CMD4(CCC_Integer, "r5_rt_rain_drops", &ps_r5_rt_rain_drops, 8192, 65536);
+	CMD4(CCC_Integer, "r5_rt_rain_puddles", &ps_r5_rt_rain_puddles, 0, 2);
+	CMD4(CCC_Integer, "r5_rt_rain_runoff", &ps_r5_rt_rain_runoff, 0, 1);
+	CMD4(CCC_Integer, "r5_rt_rain_ripples", &ps_r5_rt_rain_ripples, 0, 1);
+	CMD4(CCC_Integer, "r5_rt_rain_shelter_dxr", &ps_r5_rt_rain_shelter_dxr, 0, 1);
+	CMD4(CCC_Integer, "r5_rt_rain_visor_sim", &ps_r5_rt_rain_visor_sim, 0, 1);
 }

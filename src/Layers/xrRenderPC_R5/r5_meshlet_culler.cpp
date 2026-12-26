@@ -5,6 +5,7 @@
 #include "r5_meshlet_culler.h"
 #include "r5.h"
 #include "r5_dxr.h"
+#include "r5_rain_bake.h"
 #include "r5_console.h"
 #include "../xrRender/uv_density.h"
 #include "../xrRenderPC_R4/r4_dxc_compiler.h"
@@ -537,6 +538,77 @@ void CMeshletManagerDX12::BuildFromVisuals(
 			[&](u32 i) -> const Fvector& { return pos[i]; },
 			[&](u32 i) { return Fvector2().set(uv[i].x * uvAdjust, uv[i].y * uvAdjust); }) / meshScale;
 	});
+
+	// Always synchronously snapshot static non-landscape opaque roof-candidate triangles BEFORE FreeCaptureData()
+	// so late r5_rt_rain 0->1 toggles and Underground->Outdoor transitions (where SSS24 updates ps_ssfx_is_underground
+	// after level_Load) never miss roof geometry.
+	{
+		std::vector<CRainBakeManagerDX12::SRoofCandidateTri> roofCandidates;
+		for (dxRender_Visual* baseV : visuals)
+		{
+			if (!baseV || baseV->Type != MT_NORMAL)
+				continue;
+			const Fvisual* fv = static_cast<const Fvisual*>(baseV);
+			if (VisualIsLandscape(fv))
+				continue;
+			if (fv->iCount < 3u || (fv->iCount % 3u) != 0 || fv->vCount == 0u)
+				continue;
+			if (VisualIsAlphaTestedFoliage(baseV) || !VisualIsOpaqueSolidForDxr(baseV))
+				continue;
+
+			const auto vbIt = vbLookup.find(fv->p_rm_Vertices);
+			const auto ibIt = ibLookup.find(fv->p_rm_Indices);
+			if (vbIt == vbLookup.end() || ibIt == ibLookup.end())
+				continue;
+			const u32 vbId = vbIt->second;
+			const u32 ibId = ibIt->second;
+			if (vbId >= m_capPositions.size() || m_capPositions[vbId].empty() ||
+				ibId >= m_capIndices.size() || m_capIndices[ibId].empty())
+				continue;
+			if (size_t(fv->vBase) + fv->vCount > m_capPositions[vbId].size() ||
+				size_t(fv->iBase) + fv->iCount > m_capIndices[ibId].size())
+				continue;
+
+			const auto& srcPos = m_capPositions[vbId];
+			const auto& srcIdx = m_capIndices[ibId];
+			const bool twoSided = VisualMayBeTwoSided(baseV);
+
+			for (u32 k = 0; k < fv->iCount; k += 3u)
+			{
+				const u32 i0 = srcIdx[fv->iBase + k + 0u];
+				const u32 i1 = srcIdx[fv->iBase + k + 1u];
+				const u32 i2 = srcIdx[fv->iBase + k + 2u];
+				if (i0 >= fv->vCount || i1 >= fv->vCount || i2 >= fv->vCount)
+					continue;
+				const Fvector& p0 = srcPos[fv->vBase + i0];
+				Fvector p1 = srcPos[fv->vBase + i1];
+				Fvector p2 = srcPos[fv->vBase + i2];
+				Fvector e1, e2, n;
+				e1.sub(p1, p0);
+				e2.sub(p2, p0);
+				n.crossproduct(e1, e2);
+				const float lenSq = n.square_magnitude();
+				if (lenSq < 1e-10f)
+					continue;
+				n.mul(1.0f / _sqrt(lenSq));
+				if (n.y < -0.30f && twoSided)
+				{
+					std::swap(p1, p2);
+					n.invert();
+				}
+				if (n.y > 0.30f)
+				{
+					CRainBakeManagerDX12::SRoofCandidateTri tri{};
+					tri.v0[0] = p0.x; tri.v0[1] = p0.y; tri.v0[2] = p0.z;
+					tri.v1[0] = p1.x; tri.v1[1] = p1.y; tri.v1[2] = p1.z;
+					tri.v2[0] = p2.x; tri.v2[1] = p2.y; tri.v2[2] = p2.z;
+					tri.normal[0] = n.x; tri.normal[1] = n.y; tri.normal[2] = n.z;
+					roofCandidates.push_back(tri);
+				}
+			}
+		}
+		CRainBakeManagerDX12::Instance().SetRoofCandidates(std::move(roofCandidates));
+	}
 
 	struct SVisualJob
 	{

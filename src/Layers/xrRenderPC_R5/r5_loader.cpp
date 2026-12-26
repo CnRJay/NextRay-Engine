@@ -6,6 +6,7 @@
 #include "r5_deferred_decals.h"
 #include "r5_gpu_particles.h"
 #include "r5_grass_trails.h"
+#include "r5_rain_bake.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -477,6 +478,11 @@ void CRender::level_Load(IReader* fs)
 	pApp->LoadEnd();
 	b_loaded = TRUE;
 
+	// Kick off cancelable background Priority-Flood puddle + roof-edge runoff bake (or .nrrc cache load)
+	// strictly AFTER b_loaded = TRUE so level_Unload() is guaranteed to cancel & wait before ObjectSpace tears down.
+	if (!g_dedicated_server)
+		CRainBakeManagerDX12::Instance().BeginLevelBake();
+
 	Msg("* [DX12 R5] Level loaded in %u ms (shaders=%u buffers=%u visuals=%u meshlets=%u details=%u sectors=%u hom=%u lights=%u flush=%u): %u visuals, %u sectors, %u portals, %u shaders",
 		loadTotalTimer.GetElapsed_ms(), msShaders, msBuffers, msVisuals, msMeshlets, msDetails,
 		msSectors, msHom, msLights, msFlush,
@@ -485,6 +491,9 @@ void CRender::level_Load(IReader* fs)
 
 void CRender::level_Unload()
 {
+	// Always cancel & wait on background rain bake before any early return so CDB::MODEL* can never UAF
+	CRainBakeManagerDX12::Instance().UnloadLevel();
+
 	if (0 == g_pGameLevel) return;
 	if (!b_loaded) return;
 

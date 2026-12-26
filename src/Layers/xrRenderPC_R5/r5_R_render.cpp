@@ -13,6 +13,7 @@
 #include "r5_unified_skin.h"
 #include "r5_deferred_decals.h"
 #include "r5_dxr.h"
+#include "r5_rain_bake.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -535,6 +536,7 @@ void CRender::ExtractFrame()
 
 	EnsureMainRenderScale();
 	CDxrManagerDX12::Instance().EnsureLevelAS(); // r5_dxr can be switched on mid-level
+	CRainBakeManagerDX12::Instance().EnsureBakeStartedIfEnabled(); // r5_rt_rain can be switched on mid-level
 	if (!ps_r4_native_graphics || !ps_r5_dxr)
 		CDxrManagerDX12::Instance().ReleaseSizeResources();
 	if (!ps_r4_native_graphics || !ps_r5_dlss_rr)
@@ -2103,6 +2105,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				ps_r5_async_compute != 0 && !dxDev.HasPendingAsyncCompute());
 			if (windFence != 0)
 				Target->m_asyncAoGiFence = std::max(Target->m_asyncAoGiFence, windFence);
+		}
+
+		if (!svp_pass && ps_r4_native_graphics && ps_r5_rt_rain &&
+			CRainBakeManagerDX12::Instance().HasPendingUpload())
+		{
+			if (ID3D12GraphicsCommandList* uploadCmd = dxDev.GetCommandList())
+				CRainBakeManagerDX12::Instance().EnsureGpuResourcesUploaded(uploadCmd);
 		}
 
 		const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
