@@ -306,40 +306,58 @@ void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real
 
 IReader* open_chunk(void* ptr, u32 ID)
 {
+	if (ptr == nullptr || ptr == INVALID_HANDLE_VALUE)
+		return NULL;
+
 	BOOL res;
-	u32 dwType, dwSize;
-	DWORD read_byte;
-	u32 pt = SetFilePointer(ptr, 0, 0, FILE_BEGIN);
-	VERIFY(pt != INVALID_SET_FILE_POINTER);
+	u32 dwType = 0, dwSize = 0;
+	DWORD read_byte = 0;
+	LARGE_INTEGER zero{};
+	if (!SetFilePointerEx(ptr, zero, nullptr, FILE_BEGIN))
+		return NULL;
+
 	while (true)
 	{
-		res = ReadFile(ptr, &dwType, 4, &read_byte, 0);
-		if (read_byte == 0)
+		read_byte = 0;
+		res = ReadFile(ptr, &dwType, sizeof(dwType), &read_byte, 0);
+		if (!res || read_byte != sizeof(dwType))
 			return NULL;
-		//. VERIFY(res&&(read_byte==4));
 
-		res = ReadFile(ptr, &dwSize, 4, &read_byte, 0);
-		if (read_byte == 0)
+		read_byte = 0;
+		res = ReadFile(ptr, &dwSize, sizeof(dwSize), &read_byte, 0);
+		if (!res || read_byte != sizeof(dwSize))
 			return NULL;
-		//. VERIFY(res&&(read_byte==4));
 
 		if ((dwType & (~CFS_CompressMark)) == ID)
 		{
+			if (dwSize == 0)
+				return xr_new<CTempReader>(nullptr, 0, 0);
+
 			u8* src_data = xr_alloc_raw<u8>(dwSize);
+			if (!src_data)
+				return NULL;
+
+			read_byte = 0;
 			res = ReadFile(ptr, src_data, dwSize, &read_byte, 0);
-			VERIFY(res && (read_byte == dwSize));
-			if (!res)
-				read_byte = 0;
-			if (read_byte < dwSize)
-				ZeroMemory(src_data + read_byte, dwSize - read_byte);
+			if (!res || read_byte != dwSize)
+			{
+				xr_free(src_data);
+				return NULL;
+			}
 			if (dwType & CFS_CompressMark)
 			{
-				BYTE* dest;
-				unsigned dest_sz;
+				BYTE* dest = nullptr;
+				unsigned dest_sz = 0;
 				// if (g_temporary_stuff)
 				// g_temporary_stuff (src_data,dwSize,src_data);
 				_decompressLZ(&dest, &dest_sz, src_data, dwSize);
 				xr_free(src_data);
+				if (!dest || dest_sz == 0)
+				{
+					if (dest)
+						xr_free(dest);
+					return NULL;
+				}
 				return xr_new<CTempReader>(dest, dest_sz, 0);
 			}
 			else
@@ -349,8 +367,10 @@ IReader* open_chunk(void* ptr, u32 ID)
 		}
 		else
 		{
-			pt = SetFilePointer(ptr, dwSize, 0, FILE_CURRENT);
-			if (pt == INVALID_SET_FILE_POINTER) return 0;
+			LARGE_INTEGER move{};
+			move.QuadPart = static_cast<LONGLONG>(dwSize);
+			if (!SetFilePointerEx(ptr, move, nullptr, FILE_CURRENT))
+				return NULL;
 		}
 	}
 	return 0;
@@ -874,12 +894,19 @@ bool CLocatorAPI::Recurse(const char* path)
 
 		if (preloaded.size() >= 2)
 		{
-			tbb::parallel_for(tbb::blocked_range<size_t>(0, preloaded.size(), 1),
-				[&](const tbb::blocked_range<size_t>& r)
-				{
-					for (size_t i = r.begin(); i < r.end(); ++i)
-						loadOneArchive(i);
-				});
+			// Cap parallel archive TOC I/O concurrency (<= 4 native, 2 under USVFS) to avoid
+			// Wine / USVFS parallel file-handle thrashing across 12+ worker threads.
+			static const int s_archiveLoadThreads = (GetModuleHandleA("usvfs_x64.dll") != nullptr) ? 2 : 4;
+			tbb::task_arena archiveArena(s_archiveLoadThreads);
+			archiveArena.execute([&]()
+			{
+				tbb::parallel_for(tbb::blocked_range<size_t>(0, preloaded.size(), 1),
+					[&](const tbb::blocked_range<size_t>& r)
+					{
+						for (size_t i = r.begin(); i < r.end(); ++i)
+							loadOneArchive(i);
+					});
+			});
 		}
 		else
 		{
@@ -933,6 +960,12 @@ bool CLocatorAPI::Recurse(const char* path)
 					continue;
 				}
 				BOOL bAutoLoad = TRUE;
+				if (!pa.hdrReader && pa.arch.hSrcFile && pa.arch.hSrcFile != INVALID_HANDLE_VALUE)
+				{
+					pa.hdrReader = open_chunk(pa.arch.hSrcFile, CFS_HeaderChunkID);
+					if (pa.hdrReader)
+						Msg("! [VFS] Parallel header load failed for archive '%s', synchronous retry succeeded.", pa.arch.path.c_str());
+				}
 				if (pa.hdrReader)
 				{
 					pa.arch.header = xr_new<CInifile>(pa.hdrReader, "archive_header");
@@ -953,8 +986,14 @@ bool CLocatorAPI::Recurse(const char* path)
 					m_archive_epoch.fetch_add(1, std::memory_order_release);
 				}
 				archive& A = m_archives.back();
-				if (doLoad && pa.toc)
+				if (doLoad)
 				{
+					if (!pa.toc)
+					{
+						Msg("! [VFS] Parallel TOC load failed for archive '%s', retrying synchronously...", A.path.c_str());
+						pa.toc = open_chunk(A.hSrcFile, 1);
+					}
+					R_ASSERT2(pa.toc != nullptr, make_string("Failed to read TOC from archive '%s' (corrupted or unreadable file)", A.path.c_str()).c_str());
 					LoadArchiveFromToc(A, pa.toc);
 					pa.toc->close();
 					pa.toc = nullptr;
