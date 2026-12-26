@@ -220,6 +220,7 @@ namespace xrDX12
 			m_activeRtvs[i] = nullptr;
 		}
 		m_activeDepthRt = nullptr;
+		m_customRtv0 = {};
 		m_activeSwapchainRtv0 = true;
 		m_activeSwapchainDsv = true;
 		m_rtvFormats[0] = dev.GetBackBufferFormat();
@@ -264,6 +265,7 @@ namespace xrDX12
 			rtvHandles[i] = m_nullRtvHandle;
 		}
 		m_activeDepthRt = nullptr;
+		m_customRtv0 = {};
 
 		auto unbindConflictingSrv = [&](CDx12RenderTarget* rt)
 		{
@@ -366,6 +368,73 @@ namespace xrDX12
 			m_rtHeight = targetH;
 			// Do NOT clobber m_viewport / m_scissor here: callers (u_setrt, phase_smap_spot,
 			// rmNear/rmFar, RCache.set_Scissor) set the desired viewport/scissor before deferred ApplyRTandZB().
+			m_viewportDirty = true;
+			m_scissorDirty = true;
+		}
+	}
+
+	void CDx12Backend::SetCustomRenderTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle, DXGI_FORMAT rtvFormat,
+		uint32_t width, uint32_t height, CDx12RenderTarget* depthRt, bool useSwapchainDepth)
+	{
+		auto& dev = CDx12Device::Instance();
+		ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+		if (!cmd || !dev.IsFrameActive())
+			return;
+
+		for (uint32_t i = 0; i < kMaxRtvs; ++i)
+		{
+			m_rtvFormats[i] = DXGI_FORMAT_UNKNOWN;
+			m_activeRtvs[i] = nullptr;
+		}
+		m_activeDepthRt = nullptr;
+		m_activeSwapchainRtv0 = false;
+		m_customRtv0 = rtvHandle;
+
+		const bool hasRtv = (rtvHandle.ptr != 0 && rtvFormat != DXGI_FORMAT_UNKNOWN);
+		m_numRtvs = hasRtv ? 1u : 0u;
+		if (hasRtv)
+			m_rtvFormats[0] = rtvFormat;
+
+		D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle{};
+		const D3D12_CPU_DESCRIPTOR_HANDLE* pDsv = nullptr;
+		m_dsvFormat = DXGI_FORMAT_UNKNOWN;
+		if (useSwapchainDepth)
+		{
+			dev.EnsureMainDepthWrite();
+			dsvHandle = dev.GetDepthDsv();
+			pDsv = &dsvHandle;
+			m_dsvFormat = dev.GetDepthFormat();
+		}
+		else if (depthRt && depthRt->IsValid() && depthRt->IsDepth())
+		{
+			for (uint32_t s = 0; s < kMaxPsSrvs; ++s)
+			{
+				if (m_psSrvRts[s] == depthRt) { m_psSrvs[s] = {}; m_psSrvRts[s] = nullptr; m_psSrvDirty = true; }
+			}
+			for (uint32_t s = 0; s < kMaxStageSrvs; ++s)
+			{
+				if (m_vsSrvRts[s] == depthRt) { m_vsSrvs[s] = {}; m_vsSrvRts[s] = nullptr; m_vsSrvDirty = true; }
+				if (m_gsSrvRts[s] == depthRt) { m_gsSrvs[s] = {}; m_gsSrvRts[s] = nullptr; m_gsSrvDirty = true; }
+				if (m_dsSrvRts[s] == depthRt) { m_dsSrvs[s] = {}; m_dsSrvRts[s] = nullptr; m_dsSrvDirty = true; }
+			}
+			depthRt->TransitionTo(cmd, EResourceState::DepthWrite);
+			dsvHandle = depthRt->GetDsvHandle();
+			pDsv = &dsvHandle;
+			m_dsvFormat = depthRt->GetFormat();
+			m_activeDepthRt = depthRt;
+		}
+
+		m_activeSwapchainDsv = useSwapchainDepth;
+		m_rtDirty = false;
+		m_psoDirty = true;
+
+		dev.FlushBarriers(cmd);
+		cmd->OMSetRenderTargets(m_numRtvs, hasRtv ? &rtvHandle : nullptr, FALSE, pDsv);
+
+		if (width > 0 && height > 0)
+		{
+			m_rtWidth = width;
+			m_rtHeight = height;
 			m_viewportDirty = true;
 			m_scissorDirty = true;
 		}
@@ -545,6 +614,11 @@ namespace xrDX12
 			if (i == 0 && m_activeSwapchainRtv0)
 			{
 				rtvHandles[0] = dev.GetCurrentBackBufferRtv();
+				highestNonNullPlusOne = 1;
+			}
+			else if (i == 0 && m_customRtv0.ptr != 0)
+			{
+				rtvHandles[0] = m_customRtv0;
 				highestNonNullPlusOne = 1;
 			}
 			else if (m_activeRtvs[i] && m_activeRtvs[i]->IsValid())

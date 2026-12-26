@@ -325,6 +325,7 @@ public:
 	ref_shader s_svp_gun_composite;
 	ref_shader s_svp_distort_stamp;
 	ref_shader s_svp_taa_stamp;
+	ref_shader s_svp_lens_motion;
 	ref_texture t_svp_nearblur_src;
 	ref_texture t_svp_nearblur_pos;
 	ref_texture t_svp_nearblur_tile;
@@ -332,6 +333,8 @@ public:
 	ref_texture t_svp_generic2;
 	ref_texture t_svp_heat;
 	ref_texture t_svp_tonemap;
+	ref_texture t_svp_mv;
+	ref_texture t_svp_lens_pos;
 	bool m_scope_shaders_ready = false;
 	bool m_svp_dlss_built = false;
 
@@ -472,6 +475,7 @@ public:
 	u32  draw_transparent_hud();
 	bool draw_hybrid_reflex();
 	void phase_3DSSReticle();
+	void phase_svp_lens_motion(xrDX12::CDx12NativeTexture2D* dstMvTex);
 
 	// RT Binding helpers
 	void u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3, const ref_rt& _4, ID3DDepthStencilView* zb);

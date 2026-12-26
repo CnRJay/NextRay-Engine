@@ -1570,9 +1570,10 @@ bool CNativeGraphics::EnsureUpscaleScratch(u32 renderW, u32 renderH)
 
 	ReleaseUpscaleScratch();
 
-	// Invariant #3 & #4: m_upscaleMvTex (read by DLSS-G/FSR-FG after combine_2/phase_pp) and
+	// Invariant #3 & #4: m_upscaleMvTex (read by DLSS-G/FSR-FG after combine_2/phase_pp, and
+	// patched by phase_svp_lens_motion with Jacobian-mapped True PIP lens MVs) and
 	// m_upscaleDeltaTex (live across Bloom/Blur) MUST remain dedicated committed allocations.
-	if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
+	if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true, true) ||
 		!m_upscaleDeltaTex.Create("NativeUpscaleDelta", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))
 	{
 		ReleaseUpscaleScratch();
