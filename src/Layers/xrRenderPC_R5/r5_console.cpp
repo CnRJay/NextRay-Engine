@@ -7,6 +7,7 @@
 #include "r5_streamline.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
+#include "r5_gpu_tree_cull.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -49,6 +50,8 @@ int ps_r5_dxr_restir_spatial = 3;
 int ps_r5_dxr_dynamic_tlas = 1;
 int ps_r5_dxr_quality = 1;
 int ps_r5_gpu_driven_gbuf = 1;
+int ps_r5_gpu_trees = 1;
+int ps_r5_gpu_trees_hiz = 1;
 int ps_r5_dlss_rr = 0;
 int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
@@ -147,6 +150,11 @@ namespace
 				mCs, mHw, mVis, mHwReady ? "READY" : "CS_FALLBACK", mHwDisp, mHwZPreDisp,
 				(ps_r4_meshlets && ps_r5_mesh_shaders && ps_r5_meshlet_zprepass && mHwReady) ? "ON" : "OFF",
 				ps_r5_gpu_driven_gbuf ? "ON" : "OFF", mIndBatches, mIndMerged);
+			u32 tArch = 0, tInst = 0, tVsOk = 0, tVsFb = 0, tBatches = 0, tMerged = 0;
+			CGpuTreeCuller::Instance().GetTelemetry(tArch, tInst, tVsOk, tVsFb, tBatches, tMerged);
+			Msg("* [DX12 R5] GpuTrees: %s (HiZ=%s, arch=%u, instances=%u, instVS=%u ok/%u fallback, batches=%u, merged=%u)",
+				ps_r5_gpu_trees ? "ON" : "OFF", ps_r5_gpu_trees_hiz ? "ON" : "OFF",
+				tArch, tInst, tVsOk, tVsFb, tBatches, tMerged);
 			Msg("* [DX12 R5] Upscalers: NVIDIA DLSS-RR=%s DLSS-G=%s | AMD FSR: %s (FG=%s) | DXC SM 6.6: %s (%s)",
 				CStreamlineManager::Instance().IsDlssRRActive() ? "ACTIVE" : (CStreamlineManager::Instance().IsDlssRRSupported() ? "READY" : "OFF"),
 				CStreamlineManager::Instance().IsDlssGActive() ? "ACTIVE" : (CStreamlineManager::Instance().IsDlssGSupported() ? "READY" : "OFF"),
@@ -228,6 +236,8 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_dxr_dynamic_tlas", &ps_r5_dxr_dynamic_tlas, 0, 1);
 	CMD4(CCC_Integer, "r5_dxr_quality", &ps_r5_dxr_quality, 0, 2);
 	CMD4(CCC_Integer, "r5_gpu_driven_gbuf", &ps_r5_gpu_driven_gbuf, 0, 1);
+	CMD4(CCC_Integer, "r5_gpu_trees", &ps_r5_gpu_trees, 0, 1);
+	CMD4(CCC_Integer, "r5_gpu_trees_hiz", &ps_r5_gpu_trees_hiz, 0, 1);
 	CMD4(CCC_Integer, "r5_dlss_rr", &ps_r5_dlss_rr, 0, 2);
 	CMD4(CCC_Integer, "r5_dlss_fg", &ps_r5_dlss_fg, 0, 4);
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);

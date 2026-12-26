@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "r5.h"
 #include "r5_meshlet_culler.h"
+#include "r5_gpu_tree_cull.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -402,6 +403,7 @@ void CRender::level_Load(IReader* fs)
 		// Build static level DX12 Meshlets (SM 6.6 HW AS/MS + CS ExecuteIndirect)
 		stageTimer.Start();
 		CMeshletManagerDX12::Instance().BuildFromVisuals(Visuals, nVB, nIB);
+		CGpuTreeCuller::Instance().BuildFromVisuals(Visuals);
 		msMeshlets = stageTimer.GetElapsed_ms();
 
 		// 5. Grass / Details
@@ -489,6 +491,7 @@ void CRender::level_Unload()
 	textures_load_tasks.wait();
 	xrDX12::CDx12Device::Instance().FlushAllQueues();
 	CMeshletManagerDX12::Instance().UnloadLevel();
+	CGpuTreeCuller::Instance().UnloadLevel();
 
 	GMBase.clear();
 	GMBaseSVP.clear();

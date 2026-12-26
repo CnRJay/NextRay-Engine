@@ -12,6 +12,7 @@
 #if RENDER == R_R5
 #include "FVisual.h"
 #include "../xrRenderPC_R5/r5_meshlet_culler.h"
+#include "../xrRenderPC_R5/r5_gpu_tree_cull.h"
 #include "../xrRenderPC_R5/r5_console.h"
 #endif
 
@@ -358,10 +359,19 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 		if (queue.empty())
 			continue;
 
+#if defined(USE_DX12)
+		const bool gpuTreePassActive =
+			static_geometry && !BusMask && _priority == 0 &&
+			!RCache.is_TessEnabled() &&
+			CGpuTreeCuller::Instance().IsPassActiveForQueue(&queue);
+#else
+		const bool gpuTreePassActive = false;
+#endif
+
 		// 1. Sort by generated sort key to replicate previous fixed map behaviour
 		// the memo skips a queue nothing appended to since its last sort, the counters tally real invocations only
 		if constexpr (!BusMask)
-		if (!ps_r__dsgraph_sort_memo || !queue.sorted)
+		if (!gpuTreePassActive && (!ps_r__dsgraph_sort_memo || !queue.sorted))
 		{
 			if (ps_r__svp_stats)
 			{
@@ -420,24 +430,40 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 					++runEnd;
 				if (runEnd - runStart >= 2)
 				{
-					std::sort(queue.begin() + runStart, queue.begin() + runEnd,
-						[hwZPrepassActive](const R_dsgraph::RenderPacket& a, const R_dsgraph::RenderPacket& b)
+					bool hasNormalVisual = false;
+					bool hasTreeVisual = false;
+					for (size_t ri = runStart; ri < runEnd; ++ri)
+					{
+						if (queue[ri].item.pVisual)
 						{
-							const Fvisual* fva = (a.item.pVisual && a.item.pVisual->Type == MT_NORMAL)
-								? static_cast<const Fvisual*>(a.item.pVisual) : nullptr;
-							const Fvisual* fvb = (b.item.pVisual && b.item.pVisual->Type == MT_NORMAL)
-								? static_cast<const Fvisual*>(b.item.pVisual) : nullptr;
-							if (hwZPrepassActive)
+							const u32 vt = queue[ri].item.pVisual->Type;
+							if (vt == MT_NORMAL)
+								hasNormalVisual = true;
+							else if (vt == MT_TREE_ST || vt == MT_TREE_PM)
+								hasTreeVisual = true;
+						}
+					}
+					if (hasNormalVisual && !(gpuTreePassActive && hasTreeVisual))
+					{
+						std::stable_sort(queue.begin() + runStart, queue.begin() + runEnd,
+							[hwZPrepassActive](const R_dsgraph::RenderPacket& a, const R_dsgraph::RenderPacket& b)
 							{
-								const bool pa = (fva && a.item.fov == 0.f && fva->m_meshletHwShadow);
-								const bool pb = (fvb && b.item.fov == 0.f && fvb->m_meshletHwShadow);
-								if (pa != pb)
-									return pa < pb;
-							}
-							const u32 ida = fva ? fva->m_meshletVisualId : u32(-1);
-							const u32 idb = fvb ? fvb->m_meshletVisualId : u32(-1);
-							return ida < idb;
-						});
+								const Fvisual* fva = (a.item.pVisual && a.item.pVisual->Type == MT_NORMAL)
+									? static_cast<const Fvisual*>(a.item.pVisual) : nullptr;
+								const Fvisual* fvb = (b.item.pVisual && b.item.pVisual->Type == MT_NORMAL)
+									? static_cast<const Fvisual*>(b.item.pVisual) : nullptr;
+								if (hwZPrepassActive)
+								{
+									const bool pa = (fva && a.item.fov == 0.f && fva->m_meshletHwShadow);
+									const bool pb = (fvb && b.item.fov == 0.f && fvb->m_meshletHwShadow);
+									if (pa != pb)
+										return pa < pb;
+								}
+								const u32 ida = fva ? fva->m_meshletVisualId : u32(-1);
+								const u32 idb = fvb ? fvb->m_meshletVisualId : u32(-1);
+								return ida < idb;
+							});
+					}
 				}
 				runStart = runEnd;
 			}
@@ -463,6 +489,56 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 if ((tree_filter == 1 && is_tree) || (tree_filter == 2 && !is_tree))
                     continue;
             }
+#if defined(USE_DX12)
+            if (gpuTreePassActive)
+            {
+                if (const auto* treeBatch = CGpuTreeCuller::Instance().MatchPreparedBatch(iPass, pktIdx))
+                {
+                    if (packet.pState != pState)
+                    {
+                        pState = packet.pState;
+                        RCache.set_States(pState);
+                        prepassDepthBound = false;
+                    }
+                    if (packet.pGS != pGS)
+                    {
+                        pGS = packet.pGS;
+                        RCache.set_GS(pGS);
+                    }
+                    if (packet.pHS != pHS)
+                    {
+                        pHS = packet.pHS;
+                        RCache.set_HS(pHS);
+                    }
+                    if (packet.pDS != pDS)
+                    {
+                        pDS = packet.pDS;
+                        RCache.set_DS(pDS);
+                    }
+                    if (packet.pPS != pPS)
+                    {
+                        pPS = packet.pPS;
+                        RCache.set_PS(pPS);
+                    }
+                    if (packet.pTextures != pTextures)
+                    {
+                        pTextures = packet.pTextures;
+                        RCache.set_Textures(pTextures);
+                    }
+                    if (prepassDepthBound)
+                    {
+                        StateManager.SetDepthFunc(D3DCMP_LESSEQUAL);
+                        StateManager.SetDepthWriteEnable(1);
+                        prepassDepthBound = false;
+                    }
+                    CGpuTreeCuller::Instance().EmitBatch(*treeBatch, RImplementation.phase == CRender::PHASE_SMAP);
+                    pVS = nullptr;
+                    pCS = nullptr;
+                    pktIdx = treeBatch->endPkt - 1;
+                    continue;
+                }
+            }
+#endif
             if (svp_cull_reject(packet.item.pVisual, packet.item.pMatrix)) { if (ps_r__svp_stats) ++svp_stats_cull_reject; continue; } // pip skip off-cone SVP geometry
             if (s_svp_ssa_cull > 0.f && !packet.item.pMatrix && packet.item.ssa < s_svp_ssa_cull) { if (ps_r__svp_stats) ++svp_stats_ssa_culled; if (!svp_ledger_ssa_culled) svp_ledger_ssa_culled = 1; continue; } // pip skip tiny STATIC clutter only (null matrix), never dynamic NPCs/items (matrix carriers)
             if (ps_r__svp_stats && !Device.m_SecondViewport.m_render_pass_is_svp && packet.item.ssa < r_ssaLOD_A) ++svp_stats_tiny; // overlay count only, main view

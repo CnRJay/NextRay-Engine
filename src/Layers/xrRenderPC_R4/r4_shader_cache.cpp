@@ -1653,12 +1653,16 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 		{ "native_histogram_build.cs",         "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
 		{ "native_histogram_adapt.cs",         "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
 
-		// GPU Grass & Meshlet Culling CS (5)
+		// GPU Grass & Meshlet Culling CS (5 + DX12 GPU Trees 2)
 		{ "native_grass_cull.cs",              "CSClearArgs",         "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
 		{ "native_grass_cull.cs",              "CSCullGrass",         "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
 		{ "native_grass_cull.cs",              "CSCullGrassResident", "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
 		{ "native_meshlet_cull.cs",            "CSClearVisualArgs",   "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
 		{ "native_meshlet_cull.cs",            "CSCullMeshlets",      "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+#if defined(USE_DX12)
+		{ "native_tree_cull.cs",               "CSClearArgs",         "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+		{ "native_tree_cull.cs",               "CSCullTrees",         "cs_5_0", nullptr, nullptr, kNativeFastFlags, false },
+#endif
 
 		// CNativeGraphics VS (1)
 		{ "native_apply.vs",                   "main", "vs_5_0", nullptr,          nullptr, kNativeStrictFlags, false },

@@ -8,6 +8,7 @@
 #include "r5_upscaler.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
+#include "r5_gpu_tree_cull.h"
 #include "r5_dxr.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
@@ -1551,18 +1552,27 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		svp_full.mul(Device.m_rt_view.matrices[1].mProject, Device.m_rt_view.matrices[1].mView);
 	if (svp_cull)
 		CDSGraphManager::svp_cull_begin(svp_full, svp_cull);
+	float svp_ssa_scale = 1.f;
+	float svp_ssa_cull = 0.f;
 	if (svp_pass && TargetSVP && (ps_r__svp_lod > 0.f || ps_r__svp_cull_ssa > 0.f))
 	{
 		extern float g_pip_scope_magnification;
+		extern float r_ssaGLOD_end;
 		const float mh = float(Device.m_rt_view.dwHeight);
 		const float svp_eff = sqrtf(float(TargetSVP->Width) * float(TargetSVP->Height));
 		float cov = (mh > 1.f) ? (g_pip_scope_magnification * svp_eff / mh) : 1.f;
 		cov *= cov;
 		if (cov > 1.f) cov = 1.f;
 		if (ps_r__svp_lod > 0.f)
-			CDSGraphManager::svp_set_lod_scale(1.f + (cov - 1.f) * ps_r__svp_lod);
+		{
+			svp_ssa_scale = 1.f + (cov - 1.f) * ps_r__svp_lod;
+			CDSGraphManager::svp_set_lod_scale(svp_ssa_scale);
+		}
 		if (ps_r__svp_cull_ssa > 0.f)
+		{
+			svp_ssa_cull = (cov > 1e-4f) ? (r_ssaGLOD_end * ps_r__svp_cull_ssa / cov) : 0.f;
 			CDSGraphManager::svp_set_ssa_cull(ps_r__svp_cull_ssa, cov);
+		}
 	}
 
 	phase = PHASE_NORMAL;
@@ -1639,9 +1649,35 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 					jitterY);
 			}
 		}
+		// GPU-Driven Instanced Trees (Main & SVP G-Buffer, optional prev-frame Hi-Z on Main)
+		if (ps_r5_gpu_trees && CGpuTreeCuller::Instance().IsReady())
+		{
+			auto* ng = (!svp_pass) ? Target->m_native_gfx : nullptr;
+			const bool hasPrevHiZ = (ng && ng->HasPrevHiZ() && ps_r5_gpu_trees_hiz != 0);
+			const auto prevHiZBind = hasPrevHiZ ? ng->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
+			CGpuTreeCuller::Instance().PrepareAndDispatchPass(
+				GMBase.RGraph.mapStaticPasses[0],
+				0,
+				false,
+				false,
+				svp_pass,
+				svp_pass ? svp_full : Device.m_rt_view.mFullTransform,
+				Device.m_rt_view.vCameraPosition,
+				svp_ssa_scale,
+				svp_ssa_cull,
+				prevHiZBind,
+				hasPrevHiZ ? ng->GetPrevView() : Fidentity,
+				hasPrevHiZ ? ng->GetPrevProj() : Fidentity,
+				hasPrevHiZ ? ng->GetPrevViewProj() : Fidentity,
+				hasPrevHiZ ? ng->GetWidth() : 0u,
+				hasPrevHiZ ? ng->GetHeight() : 0u,
+				hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
+				hasPrevHiZ);
+		}
 		Target->phase_scene_begin();
 		RCache.set_xform_world(Fidentity);
 		GMBase.r_dsgraph_render_static(0, clearGraph);
+		CGpuTreeCuller::Instance().EndPass();
 		CMeshletManagerDX12::Instance().EndCullPass();
 		const bool busMaskRuns = (Target == TargetMain) && GMBase.bus_mask_runs();
 		if (busMaskRuns)
@@ -2942,6 +2978,7 @@ void CRender::draw_sun_cascade_smap(u32 cascade_ind)
 
 	TargetMain->phase_smap_direct(fuckingsun, smapTarget, subPhase);
 
+	bool needSmapRebind = false;
 	auto* smapRtPtr = (smapTarget && smapTarget->pSurface) ? smapTarget->pSurface->renderTarget : nullptr;
 	if (hasStaticRemaining && ps_r4_meshlets && CMeshletManagerDX12::Instance().IsReady())
 	{
@@ -2955,8 +2992,23 @@ void CRender::draw_sun_cascade_smap(u32 cascade_ind)
 				xrDX12::NativePass::SSrvBind::Null(), Fidentity, Fidentity, Fidentity, 0u, 0u, 0u,
 				false, false);
 		}
-		TargetMain->phase_smap_direct(fuckingsun, smapTarget, subPhase);
+		needSmapRebind = true;
 	}
+	if (hasStaticRemaining && ps_r5_gpu_trees && CGpuTreeCuller::Instance().IsReady())
+	{
+		if (CGpuTreeCuller::Instance().PrepareAndDispatchPass(
+			cascade.GMCascade.RGraph.mapStaticPasses[0],
+			0, true, true, false,
+			cascade.xform, Device.m_rt_view.vCameraPosition,
+			1.f, 0.f,
+			xrDX12::NativePass::SSrvBind::Null(), Fidentity, Fidentity, Fidentity,
+			0u, 0u, 0u, false))
+		{
+			needSmapRebind = true;
+		}
+	}
+	if (needSmapRebind)
+		TargetMain->phase_smap_direct(fuckingsun, smapTarget, subPhase);
 
 	RCache.set_CullMode(CULL_CCW);
 	RCache.set_xform_world(Fidentity);
@@ -2968,6 +3020,7 @@ void CRender::draw_sun_cascade_smap(u32 cascade_ind)
 		RCache.arm_smap_null_ps(ps_r__smap_null_ps != 0);
 		if (hasStaticRemaining)
 			cascade.GMCascade.r_dsgraph_render_static(0, true);
+		CGpuTreeCuller::Instance().EndPass();
 		CMeshletManagerDX12::Instance().EndCullPass();
 		if (hasDynamicRemaining)
 			cascade.GMCascade.r_dsgraph_render_dynamic(0, true);
@@ -3515,6 +3568,23 @@ void CRender::render_light_shadowmap_r5(light* L, bool decorative_light, bool wa
 		}
 	}
 
+	if (ps_r5_gpu_trees && CGpuTreeCuller::Instance().IsReady())
+	{
+		const bool wantSpotTrees = (!use_cached_static) || (use_cached_static && L->smap_cache.has_trees);
+		if (wantSpotTrees)
+		{
+			Fmatrix spotVP;
+			spotVP.mul(L->rt_s_project(), L->rt_s_view());
+			CGpuTreeCuller::Instance().PrepareAndDispatchPass(
+				L->GMLight.RGraph.mapStaticPasses[0],
+				use_cached_static ? 2 : 0, true, false, false,
+				spotVP, L->rt_position(),
+				1.f, 0.f,
+				xrDX12::NativePass::SSrvBind::Null(), Fidentity, Fidentity, Fidentity,
+				0u, 0u, 0u, false);
+		}
+	}
+
 	TargetMain->phase_smap_spot(L);
 	if (use_cached_static)
 	{
@@ -3530,6 +3600,7 @@ void CRender::render_light_shadowmap_r5(light* L, bool decorative_light, bool wa
 			RCache.set_xform_project(L->rt_s_project());
 			if (C.has_trees)
 				L->GMLight.r_dsgraph_render_static(0, false, 2); // swaying trees overlaid every frame
+			CGpuTreeCuller::Instance().EndPass();
 			if (has_dyn)
 				L->GMLight.r_dsgraph_render_dynamic(0, true);
 			if (wantGrassShadow)
@@ -3539,6 +3610,10 @@ void CRender::render_light_shadowmap_r5(light* L, bool decorative_light, bool wa
 				Details->hw_Render(L);
 			}
 		}
+		else
+		{
+			CGpuTreeCuller::Instance().EndPass();
+		}
 	}
 	else
 	{
@@ -3546,6 +3621,7 @@ void CRender::render_light_shadowmap_r5(light* L, bool decorative_light, bool wa
 		RCache.set_xform_view(L->rt_s_view());
 		RCache.set_xform_project(L->rt_s_project());
 		L->GMLight.r_dsgraph_render_static(0, false);
+		CGpuTreeCuller::Instance().EndPass();
 		L->GMLight.r_dsgraph_render_dynamic(0, true);
 		if (wantGrassShadow)
 		{
@@ -4058,11 +4134,22 @@ void CRender::shadowmap_rain_submit()
 	if (bHasGeom)
 	{
 		phase = PHASE_SMAP;
+		if (ps_r5_gpu_trees && CGpuTreeCuller::Instance().IsReady())
+		{
+			CGpuTreeCuller::Instance().PrepareAndDispatchPass(
+				GMRainWet.RGraph.mapStaticPasses[0],
+				0, true, true, false,
+				RainLight.X.D.combine, Device.m_rt_view.vCameraPosition,
+				1.f, 0.f,
+				xrDX12::NativePass::SSrvBind::Null(), Fidentity, Fidentity, Fidentity,
+				0u, 0u, 0u, false);
+		}
 		TargetMain->phase_smap_direct(&RainLight, smap, SE_SUN_RAIN_SMAP);
 		RCache.set_xform_world(Fidentity);
 		RCache.set_xform_view(Fidentity);
 		RCache.set_xform_project(RainLight.X.D.combine);
 		GMRainWet.r_dsgraph_render_graph(0);
+		CGpuTreeCuller::Instance().EndPass();
 		phase = PHASE_NORMAL;
 	}
 	else

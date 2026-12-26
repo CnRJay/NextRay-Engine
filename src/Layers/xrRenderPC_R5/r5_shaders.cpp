@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "r5.h"
+#include "r5_gpu_tree_cull.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRenderDX12/dx12_shader.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -501,7 +502,10 @@ HRESULT CRender::shader_compile(
 		if (SUCCEEDED(hrCache) && !bytecode.empty())
 		{
 			_RELEASE(pErrorBuf);
-			return PopulateShaderResult(name, pTarget, bytecode.data(), bytecode.size(), result);
+			const HRESULT hrPop = PopulateShaderResult(name, pTarget, bytecode.data(), bytecode.size(), result);
+			if (SUCCEEDED(hrPop) && pTarget && pTarget[0] == 'v')
+				CGpuTreeCuller::Instance().RecordTreeVsSource(static_cast<SVS*>(result), name, reinterpret_cast<const char*>(pSrcData), SrcDataLen, pFunctionName, defines);
+			return hrPop;
 		}
 		Msg("! [DX12] FXC compile FAILED for '%s' (%s/%s): hr=0x%08X",
 			name ? name : "?", pTarget ? pTarget : "?", pFunctionName ? pFunctionName : "?", hrCache);
@@ -562,7 +566,10 @@ HRESULT CRender::shader_compile(
 		return hr;
 	}
 
-	return PopulateShaderResult(name, pTarget, codeBlob->GetBufferPointer(), codeBlob->GetBufferSize(), result);
+	const HRESULT hrPop = PopulateShaderResult(name, pTarget, codeBlob->GetBufferPointer(), codeBlob->GetBufferSize(), result);
+	if (SUCCEEDED(hrPop) && pTarget && pTarget[0] == 'v')
+		CGpuTreeCuller::Instance().RecordTreeVsSource(static_cast<SVS*>(result), name, reinterpret_cast<const char*>(pSrcData), SrcDataLen, pFunctionName, defines);
+	return hrPop;
 }
 
 u64 CRender::ComputeShaderSettingsSignature() const
