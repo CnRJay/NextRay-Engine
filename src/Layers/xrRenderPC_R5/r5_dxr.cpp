@@ -2004,6 +2004,35 @@ CDxrManagerDX12::SDxrSceneCB CDxrManagerDX12::BuildSceneCB(
 	sc.vEnvIndices[3] = 0u;
 	sc.vEnvColorWeight.set(m_liveEnvColorLin.x, m_liveEnvColorLin.y, m_liveEnvColorLin.z, m_liveEnvWeight);
 	sc.vAmbColorRot.set(m_liveAmbColorLin.x, m_liveAmbColorLin.y, m_liveAmbColorLin.z, m_liveSkyRot);
+
+	if (vc.bLightningActive && !ps_ssfx_is_underground)
+	{
+		Fvector lDir = vc.vLightningDir;
+		if (lDir.square_magnitude() > 1e-6f)
+			lDir.normalize();
+		else
+			lDir.set(0.0f, 1.0f, 0.0f);
+		const float skyFlashEnv =
+			vc.vLightningEnvelope.y +
+			0.35f * vc.vLightningEnvelope.w +
+			0.15f * vc.vLightningEnvelope.x;
+		const float glintEnv =
+			vc.vLightningEnvelope.y +
+			0.70f * vc.vLightningEnvelope.z +
+			0.25f * vc.vLightningEnvelope.w +
+			0.15f * vc.vLightningEnvelope.x;
+		sc.vLightningDirIntensity.set(lDir.x, lDir.y, lDir.z, _max(skyFlashEnv, 0.0f));
+		sc.vLightningColorEnv.set(
+			_max(vc.vLightningColor.x, 0.0f),
+			_max(vc.vLightningColor.y, 0.0f),
+			_max(vc.vLightningColor.z, 0.0f),
+			_max(glintEnv, 0.0f));
+	}
+	else
+	{
+		sc.vLightningDirIntensity.set(0.0f, 1.0f, 0.0f, 0.0f);
+		sc.vLightningColorEnv.set(0.0f, 0.0f, 0.0f, 0.0f);
+	}
 	return sc;
 }
 
@@ -3150,6 +3179,7 @@ bool CDxrManagerDX12::DispatchRayTracedReflections(
 	dev.FlushBarriers(cmd);
 	dev.WriteGpuTimestamp(TS_DxrRefl + 1);
 
+	rc[10] = m_reflHitDistTex.GetSrv().index; // CSResolve: exact R16F specular hitDist SRV for dual-reprojection
 	rc[12] = m_reflHistTex[curIdx].GetMipUav(0).index;
 	rc[13] = m_reflRawTex.GetSrv().index;
 	rc[14] = m_reflMetaTex.GetSrv().index;

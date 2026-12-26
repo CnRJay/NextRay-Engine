@@ -393,7 +393,11 @@ public:
 		u32      vEnvIndices[4];
 		Fvector4 vEnvColorWeight;
 		Fvector4 vAmbColorRot;
+		Fvector4 vLightningDirIntensity; // xyz = world dir toward bolt (normalized), w = sky-flash envelope (0 when inactive)
+		Fvector4 vLightningColorEnv;     // rgb = flashColor, w = bolt/glint peak envelope (0 when inactive)
 	};
+	static_assert(sizeof(SDxrSceneCB) == 256 && (sizeof(SDxrSceneCB) % 16) == 0,
+		"SDxrSceneCB must match DxrSceneCBData 16-byte aligned layout");
 
 	xrDX12::SDescriptorIndex GetActiveTlasSrv() const { return m_activeTlasSrv; }
 	xrDX12::SDescriptorIndex GetStaticTlasSrv() const { return m_tlasSrv; }

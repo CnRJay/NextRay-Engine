@@ -62,6 +62,8 @@ struct DxrSceneCBData
     uint4  vEnvIndices;       // x = env0SrvIdx, y = env1SrvIdx, z = smpLinearClampIdx, w = pad
     float4 vEnvColorWeight;   // rgb = calibrated linear sky hemi color, w = envWeight (0..1)
     float4 vAmbColorRot;      // rgb = calibrated linear ambient floor, w = skyRotation (radians)
+    float4 vLightningDirIntensity; // xyz = world dir toward bolt (normalized), w = sky-flash envelope (0 when inactive)
+    float4 vLightningColorEnv;     // rgb = flashColor, w = bolt/glint peak envelope (0 when inactive)
 };
 
 // Samples live Atmospherics/weather sky cubemap irradiance in world space (returns 0 underground)
