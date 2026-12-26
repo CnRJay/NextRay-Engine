@@ -61,7 +61,7 @@ CCF_Attachment_Skeleton::CCF_Attachment_Skeleton(script_attachment* O) : CCF_Ske
 	VERIFY3(K, "Can't create skeleton without Kinematics.", O->GetModelScript());
 	bv_box.set(pVisual->getVisData().box);
 	bv_box.getsphere(bv_sphere.P, bv_sphere.R);
-	vis_mask = 0;
+	vis_mask.zero();
 	dwFrame = 0;
 	dwFrameTL = 0;
 }
@@ -75,9 +75,10 @@ void CCF_Attachment_Skeleton::BuildState()
 	xrSRWLockGuard guard(&build_lock, false);
 	dwFrame = Device.dwFrame;
 
-	if (vis_mask != K->LL_GetBonesVisible())
+	const CBoneMask cur_mask = K->LL_GetBonesVisibleMask();
+	if (vis_mask != cur_mask)
 	{
-		vis_mask = K->LL_GetBonesVisible();
+		vis_mask = cur_mask;
 		elements.clear_not_free();
 		bv_box.set(pVisual->getVisData().box);
 		bv_box.getsphere(bv_sphere.P, bv_sphere.R);
@@ -193,7 +194,7 @@ BOOL CCF_Attachment_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_
 	else
 	{
 		IKinematics* K = PKinematics(owner_attachment->Visual());
-		if (K->LL_GetBonesVisible() != vis_mask)
+		if (K->LL_GetBonesVisibleMask() != vis_mask)
 		{
 			// Model changed between ray-picks
 			dwFrame = Device.dwFrame - 1;

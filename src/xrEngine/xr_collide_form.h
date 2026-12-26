@@ -159,7 +159,7 @@ public:
 
 	DEFINE_VECTOR(SElement, ElementVec, ElementVecIt);
 protected:
-	u64 vis_mask;
+	CBoneMask vis_mask;
 	IRenderVisual* cached_visual;
 	IRenderVisual* cached_visual_tl;
 	ElementVec elements;

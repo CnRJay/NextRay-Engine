@@ -710,15 +710,14 @@ LPCSTR CScriptGameObject::bone_name(u16 bone_id, bool bHud)
 	return (k->LL_BoneName_dbg(bone_id));
 }
 
-static void restore_bones_visible(IKinematics& kinematics, u64 visible_bones)
+static void restore_bones_visible(IKinematics& kinematics, const CBoneMask& visible_bones)
 {
-	const u64 changed = kinematics.LL_GetBonesVisible() ^ visible_bones;
-	const u16 bone_count = _min(kinematics.LL_BoneCount(), u16(64));
+	const CBoneMask changed = kinematics.LL_GetBonesVisibleMask() ^ visible_bones;
+	const u16 bone_count = _min(kinematics.LL_BoneCount(), CBoneMask::kMaxBones);
 	for (u16 bone_id = 0; bone_id < bone_count; ++bone_id)
 	{
-		const u64 bone_bit = u64(1) << bone_id;
-		if (changed & bone_bit)
-			kinematics.LL_SetBoneVisible(bone_id, !!(visible_bones & bone_bit), FALSE);
+		if (changed.test(bone_id))
+			kinematics.LL_SetBoneVisible(bone_id, visible_bones.test(bone_id), FALSE);
 	}
 }
 
@@ -773,7 +772,7 @@ void CScriptGameObject::set_bone_visible(u16 bone_id, bool bVisibility, bool bRe
 			cphysics_shell_scripted* lua_handle =
 				smart_cast<cphysics_shell_scripted*>(holder->m_pPhysicsShell->get_scripted().release());
 			IKinematics* world_kinematics = object().Visual() ? object().Visual()->dcast_PKinematics() : nullptr;
-			const u64 visible_bones = world_kinematics ? world_kinematics->LL_GetBonesVisible() : 0;
+			const CBoneMask visible_bones = world_kinematics ? world_kinematics->LL_GetBonesVisibleMask() : CBoneMask{};
 			holder->deactivate_physics_shell();
 			holder->activate_physic_shell();
 			// Shell creation may re-derive bone visibility (CWeapon hides addon bones it has no addon for).

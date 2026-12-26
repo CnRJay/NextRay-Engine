@@ -106,6 +106,8 @@ public:
 
 	virtual BOOL _BCL LL_GetBoneVisible(u16 bone_id) = 0;
 	virtual void LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive) = 0;
+	virtual CBoneMask _BCL LL_GetBonesVisibleMask() = 0;
+	virtual void LL_SetBonesVisibleMask(const CBoneMask& mask) = 0;
 	virtual u64 _BCL LL_GetBonesVisible() = 0;
 	virtual void LL_SetBonesVisible(u64 mask) = 0;
 

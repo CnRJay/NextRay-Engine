@@ -307,6 +307,7 @@ void CSE_ALifeDynamicObject::clear_client_data()
 	{
 		client_data.clear();
 		s_flags.set(M_SPAWN_LEGACY_U16_CLIENT_DATA, FALSE);
+		s_flags.set(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA, FALSE);
 	}
 }
 

@@ -52,6 +52,7 @@ void xrServer::Perform_connect_spawn(CSE_Abstract* E, xrClientData* CL, NET_Pack
 		{
 			object->client_data.clear();
 			save.set(M_SPAWN_LEGACY_U16_CLIENT_DATA, FALSE);
+			save.set(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA, FALSE);
 		}
 	}
 	else

@@ -223,7 +223,7 @@ void SPHNetState::net_Load(IReader& P, const Fvector& min, const Fvector& max)
 
 SPHBonesData::SPHBonesData()
 {
-	bones_mask = u64(-1);
+	bones_mask.one();
 	root_bone = 0;
 
 	Fvector _mn, _mx;
@@ -235,7 +235,7 @@ SPHBonesData::SPHBonesData()
 
 void SPHBonesData::net_Save(NET_Packet& P)
 {
-	P.w_u64(bones_mask);
+	P.w_bone_mask(bones_mask);
 	P.w_u16(root_bone);
 
 	P.w_vec3(get_min());
@@ -256,7 +256,7 @@ void SPHBonesData::net_Load(NET_Packet& P)
 {
 	bones.clear();
 
-	bones_mask = P.r_u64();
+	bones_mask = P.r_bone_mask();
 	root_bone = P.r_u16();
 	Fvector _mn, _mx;
 	P.r_vec3(_mn);

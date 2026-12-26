@@ -140,14 +140,19 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 	IReader source(buffer, buffer_size);
 	header().load(source);
 	const bool legacy_u16_save = (header().version() <= ALIFE_VERSION_LEGACY_U16);
+	const bool legacy_u64_bones_save = (header().version() <= ALIFE_VERSION_LEGACY_U64_BONES);
 	if (legacy_u16_save)
-		Msg("* Loading legacy 16-bit ID save (version 0x%04x); next save will upgrade to 32-bit IDs (0x%04x)",
+		Msg("* Loading legacy 16-bit ID / 64-bit bone mask save (version 0x%04x); next save will upgrade to 0x%04x",
+		    header().version(), ALIFE_VERSION);
+	else if (legacy_u64_bones_save)
+		Msg("* Loading legacy 64-bit bone mask save (version 0x%04x); next save will upgrade to 256-bit bone masks (0x%04x)",
 		    header().version(), ALIFE_VERSION);
 	time_manager().load(source);
 	spawns().load(source, file_name);
 	graph().on_load();
 	{
 		SLegacyObjectIDReadScope legacy_scope(legacy_u16_save);
+		SLegacyBoneMaskReadScope legacy_bones_scope(legacy_u64_bones_save);
 		objects().load(source);
 	}
 	spawns().remap_legacy(objects().objects());
@@ -168,6 +173,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 
 	{
 		SLegacyObjectIDReadScope legacy_scope(legacy_u16_save);
+		SLegacyBoneMaskReadScope legacy_bones_scope(legacy_u64_bones_save);
 		registry().load(source);
 	}
 

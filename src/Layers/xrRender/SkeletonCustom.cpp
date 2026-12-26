@@ -226,9 +226,7 @@ void CKinematics::Load(const char* N, IReader* data, u32 dwFlags)
 	hidden_bones.zero();
 	visimask.zero();
 	int dwCount = data->r_u32();
-	// Msg				("!!! %d bones",dwCount);
-	// if (dwCount >= 64)	Msg			("!!! More than 64 bones is a crazy thing! (%d), %s",dwCount,N);
-	VERIFY3(dwCount <= 64, "More than 64 bones is a crazy thing!", N);
+	VERIFY3(dwCount <= CBoneMask::kMaxBones, "More than 256 bones is not supported!", N);
 	for (; dwCount; dwCount--)
 	{
 		string256 buf;
@@ -250,8 +248,8 @@ void CKinematics::Load(const char* N, IReader* data, u32 dwFlags)
 		L_parents.push_back(buf);
 
 		data->r(&pBone->obb, sizeof(Fobb));
-		visimask.set(u64(1) << ID, TRUE);
-		hidden_bones.set(u64(1) << ID, TRUE);
+		visimask.set(ID, TRUE);
+		hidden_bones.set(ID, TRUE);
 	}
 	std::sort(bone_map_N->begin(), bone_map_N->end(), pred_sort_N);
 	std::sort(bone_map_P->begin(), bone_map_P->end(), pred_sort_P);
@@ -509,10 +507,10 @@ void CKinematics::Depart()
 	{
 		u32 count = bones->size();
 #ifdef DEBUG
-		if (count > 64)
+		if (count > CBoneMask::kMaxBones)
 			Msg("ahtung !!! %d", count);
 #endif // #ifdef DEBUG
-		for (u32 b = 0; b < count; b++) { visimask.set((u64(1) << b), TRUE); hidden_bones.set((u64(1) << b), TRUE); }
+		for (u32 b = 0; b < count; b++) { visimask.set(u16(b), TRUE); hidden_bones.set(u16(b), TRUE); }
 	}
 	// visibility
 	children.insert(children.end(), children_invisible.begin(), children_invisible.end());
@@ -543,9 +541,8 @@ void CKinematics::LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive)
 	VERIFY(bone_id < LL_BoneCount());
 	if (bone_id >= LL_BoneCount())
 		return;
-	u64 mask = u64(1) << bone_id;
-	visimask.set(mask, val);
-	if (!visimask.is(mask))
+	visimask.set(bone_id, val);
+	if (!visimask.test(bone_id))
 	{
 		bone_instances[bone_id].mTransformHidden = bone_instances[bone_id].mTransform;
 		bone_instances[bone_id].mTransform.scale(0.f, 0.f, 0.f);
@@ -572,23 +569,22 @@ void CKinematics::LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive)
 	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 }
 
-void CKinematics::LL_SetBonesVisible(u64 mask)
+void CKinematics::LL_SetBonesVisibleMask(const CBoneMask& mask)
 {
 	xrCriticalSectionGuard guard(&UCalc_Mutex);
-	visimask.assign(0);
+	visimask.zero();
 	for (u32 bone_id = 0; bone_id < bones->size(); bone_id++)
 	{
-		u64 bm = u64(1) << bone_id;
-		if (mask & bm)
+		if (mask.test(u16(bone_id)))
 		{
-			visimask.set(bm, TRUE);
+			visimask.set(u16(bone_id), TRUE);
 		}
 		else
 		{
 			bone_instances[bone_id].mTransformHidden = bone_instances[bone_id].mTransform;
 			bone_instances[bone_id].mTransform.scale(0.f, 0.f, 0.f);
 
-			u16 parent_id = LL_GetData(bone_id).GetParentID();
+			u16 parent_id = LL_GetData(u16(bone_id)).GetParentID();
 			if (parent_id < LL_BoneCount() && parent_id != BI_NONE)
 				bone_instances[bone_id].mTransform.c = LL_GetBoneInstance(parent_id).mTransform.c;
 
@@ -599,6 +595,13 @@ void CKinematics::LL_SetBonesVisible(u64 mask)
 	CalculateBones_Invalidate();
 	Visibility_Invalidate();
 	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
+}
+
+void CKinematics::LL_SetBonesVisible(u64 mask)
+{
+	CBoneMask full_mask;
+	full_mask.assign_u64(mask, mask == u64(-1));
+	LL_SetBonesVisibleMask(full_mask);
 }
 
 bool CKinematics::CopyBonesFrom(IKinematics* _from)

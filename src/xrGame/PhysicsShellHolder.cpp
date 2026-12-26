@@ -465,12 +465,12 @@ void CPhysicsShellHolder::PHSaveState(NET_Packet& P)
 	//	P.w_u8 (lflags.get());
 	if (K)
 	{
-		P.w_u64(K->LL_GetBonesVisible());
+		P.w_bone_mask(K->LL_GetBonesVisibleMask());
 		P.w_u16(K->LL_GetBoneRoot());
 	}
 	else
 	{
-		P.w_u64(u64(-1));
+		P.w_bone_mask(CBoneMask::all());
 		P.w_u16(0);
 	}
 	/////////////////////////////
@@ -518,11 +518,11 @@ CPhysicsShellHolder::PHLoadState(IReader& P)
 	//	Flags8 lflags;
 	IKinematics* K = smart_cast<IKinematics*>(Visual());
 	//	P.r_u8 (lflags.flags);
-	const u64 bones_visible = P.r_u64();
+	const CBoneMask bones_visible = P.r_bone_mask();
 	const u16 bone_root = P.r_u16();
 	if (K)
 	{
-		K->LL_SetBonesVisible(bones_visible);
+		K->LL_SetBonesVisibleMask(bones_visible);
 		K->LL_SetBoneRoot(bone_root);
 	}
 

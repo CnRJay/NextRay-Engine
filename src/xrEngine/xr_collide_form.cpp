@@ -134,7 +134,7 @@ CCF_Skeleton::CCF_Skeleton(CObject* O) : ICollisionForm(O, cftObject)
 	VERIFY3(K, "Can't create skeleton without Kinematics.", *O->cNameVisual());
 	bv_box.set(pVisual->getVisData().box);
 	bv_box.getsphere(bv_sphere.P, bv_sphere.R);
-	vis_mask = 0;
+	vis_mask.zero();
 	cached_visual = nullptr;
 	cached_visual_tl = pVisual;
 	dwFrame = 0;
@@ -144,7 +144,7 @@ CCF_Skeleton::CCF_Skeleton(CObject* O) : ICollisionForm(O, cftObject)
 
 CCF_Skeleton::CCF_Skeleton(script_attachment* O) : ICollisionForm(O, cftObject)
 {
-	vis_mask = 0;
+	vis_mask.zero();
 	cached_visual = nullptr;
 	cached_visual_tl = nullptr;
 	dwFrame = 0;
@@ -162,7 +162,7 @@ void CCF_Skeleton::BuildState()
 	const Fmatrix& L2W = owner->XFORM();
 
 	xrSRWLockGuard guard(&build_lock, false);
-	const u64 cur_mask = K->LL_GetBonesVisible();
+	const CBoneMask cur_mask = K->LL_GetBonesVisibleMask();
 	const bool need_rebuild = (cached_visual != pVisual) || (vis_mask != cur_mask);
 
 	// Non-blocking: BuildState runs inside the IK callback from CalculateBones, which already
@@ -360,7 +360,7 @@ BOOL CCF_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_results& R)
 	bool need_state = false;
 	{
 		xrSRWLockGuard guard(&build_lock, true);
-		need_state = (dwFrame != Device.dwFrame) || (cached_visual != pVisual) || (K->LL_GetBonesVisible() != vis_mask) || (cached_pose_gen != K->GetBonePoseGen());
+		need_state = (dwFrame != Device.dwFrame) || (cached_visual != pVisual) || (K->LL_GetBonesVisibleMask() != vis_mask) || (cached_pose_gen != K->GetBonePoseGen());
 	}
 	if (need_state) BuildState();
 

@@ -518,6 +518,7 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 	{
 		//		Msg				("client data is present for object [%d][%s], load is processed",ID(),*cName());
 		SLegacyObjectIDReadScope legacy_client_data(!!E->s_flags.is(M_SPAWN_LEGACY_U16_CLIENT_DATA));
+		SLegacyBoneMaskReadScope legacy_bones_client_data(!!E->s_flags.is(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA));
 		IReader ireader = IReader(&*E->client_data.begin(), E->client_data.size());
 		net_Load(ireader);
 	}

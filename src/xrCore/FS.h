@@ -257,6 +257,16 @@ public:
 			tmp = 0xFFFFu;
 		return tmp;
 	};
+	IC CBoneMask r_bone_mask()
+	{
+		extern XRCORE_API bool g_alife_legacy_u64_bones;
+		CBoneMask tmp;
+		if (g_alife_legacy_u64_bones)
+			tmp.assign_u64(r_u64(), true);
+		else
+			r(&tmp, sizeof(CBoneMask));
+		return tmp;
+	};
 	IC u8 r_u8()
 	{
 		u8 tmp;

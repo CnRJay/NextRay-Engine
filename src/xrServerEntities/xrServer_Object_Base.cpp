@@ -336,17 +336,21 @@ BOOL CSE_Abstract::Spawn_Read(NET_Packet& tNetPacket)
 			tNetPacket.r(&*client_data.begin(), client_data_size);
 			if (g_alife_legacy_u16_ids)
 				s_flags.set(M_SPAWN_LEGACY_U16_CLIENT_DATA, TRUE);
+			if (g_alife_legacy_u64_bones)
+				s_flags.set(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA, TRUE);
 		}
 		else
 		{
 			client_data.clear();
 			s_flags.set(M_SPAWN_LEGACY_U16_CLIENT_DATA, FALSE);
+			s_flags.set(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA, FALSE);
 		}
 	}
 	else
 	{
 		client_data.clear();
 		s_flags.set(M_SPAWN_LEGACY_U16_CLIENT_DATA, FALSE);
+		s_flags.set(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA, FALSE);
 	}
 
 	if (m_wVersion > 79)
@@ -391,6 +395,7 @@ void CSE_Abstract::load(NET_Packet& tNetPacket)
 {
 	CPureServerObject::load(tNetPacket);
 	s_flags.set(M_SPAWN_LEGACY_U16_CLIENT_DATA, FALSE);
+	s_flags.set(M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA, FALSE);
 	u16 client_data_size = (m_wVersion > 93) ? tNetPacket.r_u16() : tNetPacket.r_u8(); //не может быть больше 256 байт
 	if (client_data_size > 0)
 	{

@@ -197,8 +197,8 @@ protected:
 	u32 Visibox_frame = 0;
 	bool UCalc_ThisFrame;
 
-	Flags64 visimask;
-	Flags64 hidden_bones;
+	CBoneMask visimask;
+	CBoneMask hidden_bones;
 
 	CSkeletonX* LL_GetChild(u32 idx);
 
@@ -287,8 +287,7 @@ public:
 
 	u16 LL_VisibleBoneCount()
 	{
-		u64 F = visimask.flags & ((u64(1) << u64(LL_BoneCount())) - 1);
-		return (u16)btwCount1(F);
+		return visimask.count_first(LL_BoneCount());
 	}
 
 	ICF Fmatrix& _BCL LL_GetTransform(u16 bone_id) { return LL_GetBoneVisible(bone_id) ? LL_GetBoneInstance(bone_id).mTransform : LL_GetBoneInstance(bone_id).mTransformHidden; }
@@ -380,18 +379,20 @@ public:
 
 	BOOL _BCL LL_GetBoneVisible(u16 bone_id)
 	{
-		VERIFY(bone_id<LL_BoneCount());
-		return visimask.is(u64(1) << bone_id);
+		VERIFY(bone_id < LL_BoneCount());
+		return visimask.test(bone_id);
 	}
 
 	const BOOL _BCL LL_GetBoneVisible(u16 bone_id) const
 	{
 		VERIFY(bone_id < LL_BoneCount());
-		return visimask.is(u64(1) << bone_id);
+		return visimask.test(bone_id);
 	}
 
 	void LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive);
-	u64 _BCL LL_GetBonesVisible() { return visimask.get(); }
+	CBoneMask _BCL LL_GetBonesVisibleMask() { return visimask; }
+	void LL_SetBonesVisibleMask(const CBoneMask& mask);
+	u64 _BCL LL_GetBonesVisible() { return visimask.to_u64(); }
 	void LL_SetBonesVisible(u64 mask);
 
 	// Main functionality

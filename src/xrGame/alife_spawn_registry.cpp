@@ -169,6 +169,7 @@ void CALifeSpawnRegistry::load(IReader& file_stream, xrGUID* save_guid)
 	chunk = file_stream.open_chunk(1);
 	{
 		SLegacyObjectIDReadScope legacy_spawn_ids(true);
+		SLegacyBoneMaskReadScope legacy_spawn_bones(true);
 		m_spawns.load(*chunk);
 	}
 	chunk->close();
@@ -220,6 +221,7 @@ void CALifeSpawnRegistry::load(IReader& file_stream, xrGUID* save_guid)
 
 	{
 		SLegacyObjectIDReadScope legacy_spawn_ids(true);
+		SLegacyBoneMaskReadScope legacy_spawn_bones(true);
 		m_first_added_spawn_id = overlays.apply_objects(m_spawns, *m_game_graph);
 	}
 

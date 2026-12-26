@@ -50,7 +50,7 @@ void CPHSkeleton::RespawnInit()
 	if (K)
 	{
 		K->LL_SetBoneRoot(0);
-		K->LL_SetBonesVisible(0xffffffffffffffffL);
+		K->LL_SetBonesVisibleMask(CBoneMask::all());
 		K->CalculateBones_Invalidate();
 		K->CalculateBones(TRUE);
 	}
@@ -99,7 +99,7 @@ bool CPHSkeleton::Spawn(CSE_Abstract* D)
 			if (K)
 			{
 				K->LL_SetBoneRoot(po->saved_bones.root_bone);
-				K->LL_SetBonesVisible(po->saved_bones.bones_mask);
+				K->LL_SetBonesVisibleMask(po->saved_bones.bones_mask);
 			}
 		}
 		SpawnInitPhysics(D);
@@ -178,12 +178,12 @@ void CPHSkeleton::SaveNetState(NET_Packet& P)
 	P.w_u8(m_flags.get());
 	if (K)
 	{
-		P.w_u64(K->LL_GetBonesVisible());
+		P.w_bone_mask(K->LL_GetBonesVisibleMask());
 		P.w_u16(K->LL_GetBoneRoot());
 	}
 	else
 	{
-		P.w_u64(u64(-1));
+		P.w_bone_mask(CBoneMask::all());
 		P.w_u16(0);
 	}
 	/////////////////////////////
@@ -229,11 +229,11 @@ void CPHSkeleton::LoadNetState(NET_Packet& P)
 	CPhysicsShellHolder* obj = PPhysicsShellHolder();
 	IKinematics* K = smart_cast<IKinematics*>(obj->Visual());
 	P.r_u8(m_flags.flags);
-	const u64 bones_visible = P.r_u64();
+	const CBoneMask bones_visible = P.r_bone_mask();
 	const u16 bone_root = P.r_u16();
 	if (K)
 	{
-		K->LL_SetBonesVisible(bones_visible);
+		K->LL_SetBonesVisibleMask(bones_visible);
 		K->LL_SetBoneRoot(bone_root);
 	}
 
@@ -353,23 +353,23 @@ void CPHSkeleton::UnsplitSingle(CPHSkeleton* SO)
 	IKinematics* newKinematics = smart_cast<IKinematics*>(O->Visual());
 	IKinematics* pKinematics = smart_cast<IKinematics*>(obj->Visual());
 
-	Flags64 mask0, mask1;
+	CBoneMask mask0, mask1;
 	u16 split_bone = m_unsplited_shels.front().second;
-	mask1.assign(pKinematics->LL_GetBonesVisible()); //source bones mask
+	mask1 = pKinematics->LL_GetBonesVisibleMask(); //source bones mask
 	pKinematics->LL_SetBoneVisible(split_bone,FALSE,TRUE);
 
 	pKinematics->CalculateBones_Invalidate();
 	pKinematics->CalculateBones(TRUE);
 
-	mask0.assign(pKinematics->LL_GetBonesVisible()); //first part mask
-	VERIFY2(mask0.flags, "mask0 -Zero");
+	mask0 = pKinematics->LL_GetBonesVisibleMask(); //first part mask
+	VERIFY2(mask0.any(), "mask0 -Zero");
 	mask0.invert();
-	mask1.and(mask0.flags); //second part mask
+	mask1 &= mask0; //second part mask
 
 
 	newKinematics->LL_SetBoneRoot(split_bone);
-	VERIFY2(mask1.flags, "mask1 -Zero");
-	newKinematics->LL_SetBonesVisible(mask1.flags);
+	VERIFY2(mask1.any(), "mask1 -Zero");
+	newKinematics->LL_SetBonesVisibleMask(mask1);
 
 	newKinematics->CalculateBones_Invalidate();
 	newKinematics->CalculateBones(TRUE);
@@ -418,11 +418,10 @@ void CPHSkeleton::RecursiveBonesCheck(u16 id)
 	IKinematics* K = smart_cast<IKinematics*>(obj->Visual());
 	CBoneData& BD = K->LL_GetData(u16(id));
 	//////////////////////////////////////////
-	Flags64 mask;
-	mask.assign(K->LL_GetBonesVisible());
+	const CBoneMask mask = K->LL_GetBonesVisibleMask();
 	///////////////////////////////////////////
 	if (
-		mask.is(1ui64 << (u64)id) &&
+		mask.test(id) &&
 		!(BD.shape.flags.is(SBoneShape::sfRemoveAfterBreak))
 	)
 	{

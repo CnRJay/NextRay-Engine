@@ -51,7 +51,7 @@ void CHangingLamp::RespawnInit()
 	if (Visual())
 	{
 		IKinematics* K = smart_cast<IKinematics*>(Visual());
-		K->LL_SetBonesVisible(u64(-1));
+		K->LL_SetBonesVisibleMask(CBoneMask::all());
 		K->CalculateBones_Invalidate();
 		K->CalculateBones(TRUE);
 	}
@@ -451,7 +451,7 @@ void CHangingLamp::TurnOff()
 		IKinematics* K = smart_cast<IKinematics*>(Visual());
 		VERIFY(K);
 		K->LL_SetBoneVisible(light_bone, FALSE, TRUE);
-		VERIFY2(K->LL_GetBonesVisible() != 0,
+		VERIFY2(K->LL_GetBonesVisibleMask().any(),
 		        make_string("can not Turn Off lamp: %s, visual %s - because all bones become invisible", cNameVisual().
 			        c_str(), cName().c_str() ));
 	}

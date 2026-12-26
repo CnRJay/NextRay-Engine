@@ -27,6 +27,7 @@ void xrServer::SLS_Default()
 	if (FS.exist(fn_spawn, "$level$", "level.spawn"))
 	{
 		SLegacyObjectIDReadScope legacy_u16_ids(true);
+		SLegacyBoneMaskReadScope legacy_u64_bones(true);
 		IReader* SP = FS.r_open(fn_spawn);
 		NET_Packet P;
 		u32 S_id;

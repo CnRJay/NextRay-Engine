@@ -285,6 +285,7 @@ enum
 	// + spawn time
 	M_SPAWN_DENIED = (1 << 8),
 	M_SPAWN_LEGACY_U16_CLIENT_DATA = (1 << 9),
+	M_SPAWN_LEGACY_U64_BONES_CLIENT_DATA = (1 << 10),
 	// don't spawn entity with this flag
 
 	M_SPAWN_OBJECT_FORCEDWORD = u32(-1)

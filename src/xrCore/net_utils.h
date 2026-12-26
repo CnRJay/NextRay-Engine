@@ -145,8 +145,10 @@ public:
 
 	IC void w_clientID(ClientID& C) { u32 val = C.value(); w(&val, sizeof(u32)); }
 
-	// Extended object ID serialization (u32 runtime & ALIFE_VERSION 0x0007; legacy u16 when g_alife_legacy_u16_ids is active)
+	// Extended object ID serialization (u32 runtime & ALIFE_VERSION >= 0x0007; legacy u16 when g_alife_legacy_u16_ids is active)
 	void w_object_id(u32 id);
+	// Extended 256-bit bone mask serialization (32B runtime & ALIFE_VERSION >= 0x0008; legacy 8B u64 when g_alife_legacy_u64_bones is active)
+	void w_bone_mask(const CBoneMask& mask);
 
 	IC void w_chunk_open8(u32& position)
 	{
@@ -250,9 +252,13 @@ public:
 
 	void r_object_id(u32& id);
 	u32 r_object_id();
+
+	void r_bone_mask(CBoneMask& mask);
+	CBoneMask r_bone_mask();
 };
 
 extern XRCORE_API bool g_alife_legacy_u16_ids;
+extern XRCORE_API bool g_alife_legacy_u64_bones;
 extern XRCORE_API bool g_alife_in_engine_spawn_packet;
 
 struct SLegacyObjectIDReadScope
@@ -260,6 +266,13 @@ struct SLegacyObjectIDReadScope
 	bool prev;
 	explicit SLegacyObjectIDReadScope(bool enable = true) : prev(g_alife_legacy_u16_ids) { g_alife_legacy_u16_ids = enable; }
 	~SLegacyObjectIDReadScope() { g_alife_legacy_u16_ids = prev; }
+};
+
+struct SLegacyBoneMaskReadScope
+{
+	bool prev;
+	explicit SLegacyBoneMaskReadScope(bool enable = true) : prev(g_alife_legacy_u64_bones) { g_alife_legacy_u64_bones = enable; }
+	~SLegacyBoneMaskReadScope() { g_alife_legacy_u64_bones = prev; }
 };
 
 struct SEngineSpawnPacketScope
@@ -270,16 +283,24 @@ struct SEngineSpawnPacketScope
 };
 
 // When Lua scripts (e.g. utils_stpk.script) invoke se_obj:STATE_Write / STATE_Read directly
-// outside engine Spawn_Write / Spawn_Read, preserve vanilla 16-bit object ID binary layout.
+// outside engine Spawn_Write / Spawn_Read, preserve vanilla 16-bit object ID and 64-bit bone mask layout.
 struct SLuaStatePacketIDScope
 {
-	bool prev;
-	SLuaStatePacketIDScope() : prev(g_alife_legacy_u16_ids)
+	bool prev_ids;
+	bool prev_bones;
+	SLuaStatePacketIDScope() : prev_ids(g_alife_legacy_u16_ids), prev_bones(g_alife_legacy_u64_bones)
 	{
 		if (!g_alife_in_engine_spawn_packet)
+		{
 			g_alife_legacy_u16_ids = true;
+			g_alife_legacy_u64_bones = true;
+		}
 	}
-	~SLuaStatePacketIDScope() { g_alife_legacy_u16_ids = prev; }
+	~SLuaStatePacketIDScope()
+	{
+		g_alife_legacy_u16_ids = prev_ids;
+		g_alife_legacy_u64_bones = prev_bones;
+	}
 };
 
 #pragma pack(pop)

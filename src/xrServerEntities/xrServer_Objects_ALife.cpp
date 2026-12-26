@@ -1065,6 +1065,7 @@ void CSE_ALifeObjectPhysic::STATE_Read(NET_Packet& tNetPacket, u16 size)
 
 		if (m_wVersion > 60 && _flags.test(flSavedData))
 		{
+			SLegacyBoneMaskReadScope legacy_bones(true);
 			data_load(tNetPacket);
 		}
 	}

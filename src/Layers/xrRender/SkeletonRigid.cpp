@@ -190,7 +190,7 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 		check_kinematics				(this, dbg_name.c_str() );
 		RDEVICE.Statistic->Animation.End	();
 #endif
-		VERIFY(LL_GetBonesVisible()!=0);
+		VERIFY(LL_GetBonesVisibleMask().any());
 		// Calculate BOXes/Spheres if needed
 		UCalc_Visibox++;
 		if (UCalc_Visibox >= psSkeletonUpdate)

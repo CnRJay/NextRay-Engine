@@ -2558,7 +2558,7 @@ public:
 		const u32 server_ents = Level().Server->GetEntitiesNum();
 		const u32 client_objs = Level().Objects.o_count();
 
-		Msg("~ [ALife ID Stats] Format: 0x%04X (legacy read supported: 0x%04X)", ALIFE_VERSION, ALIFE_VERSION_LEGACY_U16);
+		Msg("~ [ALife ID Stats] Format: 0x%04X (legacy read supported: 0x%04X..0x%04X)", ALIFE_VERSION, ALIFE_VERSION_LEGACY_U16, ALIFE_VERSION_LEGACY_U64_BONES);
 		Msg("~ [ALife ID Stats] Allocated IDs: %u / %u (%.3f%%), reserved sentinel: %u",
 		    allocated, capacity, pct, u32(ALife::INVALID_OBJECT_ID));
 		Msg("~ [ALife ID Stats] High-water ID: %u, active IDs > 65535: %u",

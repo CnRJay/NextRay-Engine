@@ -834,9 +834,8 @@ void CPHShell::AddElementRecursive(CPhysicsElement* root_e, u16 id, Fmatrix glob
 	Fmatrix fm_position;
 	fm_position.set(bone_data.get_bind_transform());
 	fm_position.mulA_43(global_parent);
-	Flags64 mask;
-	mask.assign(m_pKinematics->LL_GetBonesVisible());
-	bool no_visible = !mask.is(1ui64 << (u64)id);
+	const CBoneMask mask = m_pKinematics->LL_GetBonesVisibleMask();
+	bool no_visible = !mask.test(id);
 	bool lvis_check = false;
 	if (no_visible)
 	{
@@ -891,7 +890,7 @@ void CPHShell::AddElementRecursive(CPhysicsElement* root_e, u16 id, Fmatrix glob
 			{
 				CPHFracture fracture;
 				fracture.m_bone_id = id;
-				R_ASSERT2(id<64, "ower 64 bones in breacable are not supported");
+				R_ASSERT2(id < CBoneMask::kMaxBones, "over 256 bones in breakable are not supported");
 				fracture.m_start_geom_num = E->numberOfGeoms();
 				fracture.m_end_geom_num = u16(-1);
 				fracture.m_start_el_num = u16(elements.size());
@@ -1046,19 +1045,19 @@ void CPHShell::AddElementRecursive(CPhysicsElement* root_e, u16 id, Fmatrix glob
 #endif
 }
 
-void CPHShell::ResetCallbacks(u16 id, Flags64& mask)
+void CPHShell::ResetCallbacks(u16 id, CBoneMask& mask)
 {
 	ResetCallbacksRecursive(id, u16(-1), mask);
 }
 
-void CPHShell::ResetCallbacksRecursive(u16 id, u16 element, Flags64& mask)
+void CPHShell::ResetCallbacksRecursive(u16 id, u16 element, CBoneMask& mask)
 {
 	//if(elements.size()==element)  return;
 	CBoneInstance& B = m_pKinematics->LL_GetBoneInstance(u16(id));
 	const IBoneData& bone_data = m_pKinematics->GetBoneData(u16(id));
 	const SJointIKData& joint_data = bone_data.get_IK_data();
 
-	if (mask.is(1ui64 << (u64)id))
+	if (mask.test(id))
 	{
 		if ((no_physics_shape(bone_data.get_shape()) || joint_data.type == jtRigid) && element != u16(-1))
 		{
@@ -1178,9 +1177,8 @@ void CPHShell::SetCallbacksRecursive(u16 id, u16 element)
 	CBoneInstance& B = m_pKinematics->LL_GetBoneInstance(u16(id));
 	const IBoneData& bone_data = m_pKinematics->GetBoneData(u16(id));
 	const SJointIKData& joint_data = bone_data.get_IK_data();
-	Flags64 mask;
-	mask.assign(m_pKinematics->LL_GetBonesVisible());
-	if (mask.is(1ui64 << (u64)id))
+	const CBoneMask mask = m_pKinematics->LL_GetBonesVisibleMask();
+	if (mask.test(id))
 	{
 		if ((no_physics_shape(bone_data.get_shape()) || joint_data.type == jtRigid) && element != u16(-1))
 		{
@@ -1533,8 +1531,7 @@ void CPHShell::applyGravityAccel(const Fvector& accel)
 
 void CPHShell::PlaceBindToElForms()
 {
-	Flags64 mask;
-	mask.assign(m_pKinematics->LL_GetBonesVisible());
+	CBoneMask mask = m_pKinematics->LL_GetBonesVisibleMask();
 	PlaceBindToElFormsRecursive(Fidentity, m_pKinematics->LL_GetBoneRoot(), 0, mask);
 }
 
@@ -1556,12 +1553,12 @@ void CPHShell::setForce(const Fvector& force)
 		(*i)->setForce(force);
 }
 
-void CPHShell::PlaceBindToElFormsRecursive(Fmatrix parent, u16 id, u16 element, Flags64& mask)
+void CPHShell::PlaceBindToElFormsRecursive(Fmatrix parent, u16 id, u16 element, CBoneMask& mask)
 {
 	CBoneData& bone_data = m_pKinematics->LL_GetData(u16(id));
 	SJointIKData& joint_data = bone_data.IK_data;
 
-	if (mask.is(1ui64 << (u64)id))
+	if (mask.test(id))
 	{
 		if (no_physics_shape(bone_data.shape) || joint_data.type == jtRigid && element != u16(-1))
 		{

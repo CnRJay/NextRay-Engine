@@ -3,6 +3,7 @@
 #include "NET_utils.h"
 
 XRCORE_API bool g_alife_legacy_u16_ids = false;
+XRCORE_API bool g_alife_legacy_u64_bones = false;
 XRCORE_API bool g_alife_in_engine_spawn_packet = false;
 
 void NET_Packet::w_object_id(u32 id)
@@ -41,6 +42,35 @@ u32 NET_Packet::r_object_id()
 	u32 id = 0xFFFFu;
 	r_object_id(id);
 	return id;
+}
+
+void NET_Packet::w_bone_mask(const CBoneMask& mask)
+{
+	if (g_alife_legacy_u64_bones)
+		w_u64(mask.to_u64());
+	else
+		w(&mask, sizeof(CBoneMask));
+}
+
+void NET_Packet::r_bone_mask(CBoneMask& mask)
+{
+	if (g_alife_legacy_u64_bones)
+	{
+		u64 lo = 0;
+		r_u64(lo);
+		mask.assign_u64(lo, true);
+	}
+	else
+	{
+		r(&mask, sizeof(CBoneMask));
+	}
+}
+
+CBoneMask NET_Packet::r_bone_mask()
+{
+	CBoneMask mask;
+	r_bone_mask(mask);
+	return mask;
 }
 
 

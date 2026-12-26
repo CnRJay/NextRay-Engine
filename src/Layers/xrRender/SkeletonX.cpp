@@ -34,7 +34,7 @@ struct SSvpHudBoneSnapshot
 {
 	CKinematics* parent = nullptr;
 	xr_vector<CBoneInstance> bones;
-	u64 visible = 0;
+	CBoneMask visible;
 };
 
 static xr_vector<SSvpHudBoneSnapshot> s_svp_hud_bones;
@@ -75,7 +75,7 @@ bool CSkeletonX::SVP_CaptureBoneSnapshot()
 		snapshot->parent = Parent;
 		snapshot->bones.assign(Parent->bone_instances,
 			Parent->bone_instances + Parent->LL_BoneCount());
-		snapshot->visible = Parent->LL_GetBonesVisible();
+		snapshot->visible = Parent->LL_GetBonesVisibleMask();
 	}
 	return snapshot->bones.size() == Parent->LL_BoneCount();
 #else
@@ -159,7 +159,7 @@ bool CSkeletonX::SVP_BoneSnapshotVisible(BOOL& visible)
 		bone = BonesUsed[0];
 	else
 		return false;
-	visible = (snapshot->visible & (u64(1) << bone)) != 0;
+	visible = snapshot->visible.test(bone);
 	return true;
 #else
 	return false;
@@ -586,7 +586,9 @@ void CSkeletonX::_Load(const char* N, IReader* data, u32& dwVertCount)
 
 	//u16			hw_bones_cnt		= u16((HW.Caps.geometry.dwRegisters-22)/3);
 	//	Igor: some shaders in r1 need more free constant registers
-	u16 hw_bones_cnt = u16((HW.Caps.geometry.dwRegisters - 22 - 3) / 3);
+	// Cap legacy HW skinning at 77 (bone indices 0..77 => 78 matrices = sbones_array[256-22])
+	// to match HLSL skin.h and avoid u8(bone*3) overflow past 85 bones on DX12 where dwRegisters=4096.
+	u16 hw_bones_cnt = _min<u16>(u16((HW.Caps.geometry.dwRegisters - 22 - 3) / 3), u16(77));
 
 #if RENDER == R_R1
 	if (ps_r1_SoftwareSkinning == 1)

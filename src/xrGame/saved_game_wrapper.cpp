@@ -130,6 +130,7 @@ CSavedGameWrapper::CSavedGameWrapper(LPCSTR saved_game_name)
 		CALifeSimulatorHeader header(alife_section);
 		header.load(reader);
 		SLegacyObjectIDReadScope legacy_scope(header.version() <= ALIFE_VERSION_LEGACY_U16);
+		SLegacyBoneMaskReadScope legacy_bones_scope(header.version() <= ALIFE_VERSION_LEGACY_U64_BONES);
 
 		R_ASSERT2(reader.find_chunk(OBJECT_CHUNK_DATA), "Can't find chunk OBJECT_CHUNK_DATA!");
 		u32 count = reader.r_u32();

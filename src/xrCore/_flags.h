@@ -107,6 +107,185 @@ typedef _flags<u32> flags32;
 typedef _flags<u64> Flags64;
 typedef _flags<u64> flags64;
 
+// 256-bit bone visibility / participation mask (supports up to 256 bones per skeleton)
+struct CBoneMask
+{
+	static constexpr u16 kMaxBones = 256;
+	u64 w[4] = {};
+
+	static constexpr u16 popcount64(u64 x) noexcept
+	{
+		x = x - ((x >> 1) & 0x5555555555555555ULL);
+		x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+		x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+		return static_cast<u16>((x * 0x0101010101010101ULL) >> 56);
+	}
+
+	IC CBoneMask& zero() noexcept
+	{
+		w[0] = 0;
+		w[1] = 0;
+		w[2] = 0;
+		w[3] = 0;
+		return *this;
+	}
+
+	IC CBoneMask& one() noexcept
+	{
+		w[0] = u64(-1);
+		w[1] = u64(-1);
+		w[2] = u64(-1);
+		w[3] = u64(-1);
+		return *this;
+	}
+
+	static IC constexpr CBoneMask all() noexcept
+	{
+		return { { u64(-1), u64(-1), u64(-1), u64(-1) } };
+	}
+
+	IC CBoneMask& set(u16 id, BOOL v) noexcept
+	{
+		if (id < kMaxBones)
+		{
+			const u64 bit = u64(1) << (id & 63u);
+			if (v)
+				w[id >> 6] |= bit;
+			else
+				w[id >> 6] &= ~bit;
+		}
+		return *this;
+	}
+
+	IC BOOL test(u16 id) const noexcept
+	{
+		if (id >= kMaxBones)
+			return FALSE;
+		return BOOL((w[id >> 6] & (u64(1) << (id & 63u))) != 0);
+	}
+
+	IC BOOL is(u16 id) const noexcept
+	{
+		return test(id);
+	}
+
+	IC bool any() const noexcept
+	{
+		return (w[0] | w[1] | w[2] | w[3]) != 0;
+	}
+
+	IC bool none() const noexcept
+	{
+		return !any();
+	}
+
+	IC u16 count() const noexcept
+	{
+		return static_cast<u16>(popcount64(w[0]) + popcount64(w[1]) + popcount64(w[2]) + popcount64(w[3]));
+	}
+
+	IC u16 count_first(u16 bone_count) const noexcept
+	{
+		if (bone_count >= kMaxBones)
+			return count();
+		u16 total = 0;
+		const u16 full_words = bone_count >> 6;
+		for (u16 i = 0; i < full_words; ++i)
+			total = static_cast<u16>(total + popcount64(w[i]));
+		const u16 rem_bits = bone_count & 63u;
+		if (rem_bits)
+		{
+			const u64 rem_mask = (u64(1) << rem_bits) - 1u;
+			total = static_cast<u16>(total + popcount64(w[full_words] & rem_mask));
+		}
+		return total;
+	}
+
+	IC CBoneMask& assign_u64(u64 lo, bool upperVisible = false) noexcept
+	{
+		w[0] = lo;
+		const u64 hi = upperVisible ? u64(-1) : u64(0);
+		w[1] = hi;
+		w[2] = hi;
+		w[3] = hi;
+		return *this;
+	}
+
+	IC u64 to_u64() const noexcept
+	{
+		return w[0];
+	}
+
+	IC CBoneMask& invert() noexcept
+	{
+		w[0] = ~w[0];
+		w[1] = ~w[1];
+		w[2] = ~w[2];
+		w[3] = ~w[3];
+		return *this;
+	}
+
+	IC bool operator==(const CBoneMask& o) const noexcept
+	{
+		return w[0] == o.w[0] && w[1] == o.w[1] && w[2] == o.w[2] && w[3] == o.w[3];
+	}
+
+	IC bool operator!=(const CBoneMask& o) const noexcept
+	{
+		return !(*this == o);
+	}
+
+	IC CBoneMask operator&(const CBoneMask& o) const noexcept
+	{
+		return { { w[0] & o.w[0], w[1] & o.w[1], w[2] & o.w[2], w[3] & o.w[3] } };
+	}
+
+	IC CBoneMask operator|(const CBoneMask& o) const noexcept
+	{
+		return { { w[0] | o.w[0], w[1] | o.w[1], w[2] | o.w[2], w[3] | o.w[3] } };
+	}
+
+	IC CBoneMask operator^(const CBoneMask& o) const noexcept
+	{
+		return { { w[0] ^ o.w[0], w[1] ^ o.w[1], w[2] ^ o.w[2], w[3] ^ o.w[3] } };
+	}
+
+	IC CBoneMask operator~() const noexcept
+	{
+		return { { ~w[0], ~w[1], ~w[2], ~w[3] } };
+	}
+
+	IC CBoneMask& operator&=(const CBoneMask& o) noexcept
+	{
+		w[0] &= o.w[0];
+		w[1] &= o.w[1];
+		w[2] &= o.w[2];
+		w[3] &= o.w[3];
+		return *this;
+	}
+
+	IC CBoneMask& operator|=(const CBoneMask& o) noexcept
+	{
+		w[0] |= o.w[0];
+		w[1] |= o.w[1];
+		w[2] |= o.w[2];
+		w[3] |= o.w[3];
+		return *this;
+	}
+
+	IC CBoneMask& operator^=(const CBoneMask& o) noexcept
+	{
+		w[0] ^= o.w[0];
+		w[1] ^= o.w[1];
+		w[2] ^= o.w[2];
+		w[3] ^= o.w[3];
+		return *this;
+	}
+};
+
+static_assert(sizeof(CBoneMask) == 32, "CBoneMask must be 32 bytes");
+static_assert(std::is_trivially_copyable_v<CBoneMask>, "CBoneMask must be trivially copyable");
+
 // demonized: bitset flags for flag enums with more than 64 possible values
 /* https://m-peko.github.io/craft-cpp/posts/different-ways-to-define-binary-flags/ */
 template <typename EnumT>
