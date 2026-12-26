@@ -2961,6 +2961,9 @@
     <ClInclude Include="moving_object_inline.h">
       <Filter>AI\AComponents\moving_objects\moving_object</Filter>
     </ClInclude>
+    <ClInclude Include="orca_steering.h">
+      <Filter>AI\AComponents\moving_objects</Filter>
+    </ClInclude>
     <ClInclude Include="obstacles_query.h">
       <Filter>AI\AComponents\moving_objects\obstacles_query</Filter>
     </ClInclude>
@@ -7593,6 +7596,9 @@
     </ClCompile>
     <ClCompile Include="moving_object.cpp">
       <Filter>AI\AComponents\moving_objects\moving_object</Filter>
+    </ClCompile>
+    <ClCompile Include="orca_steering.cpp">
+      <Filter>AI\AComponents\moving_objects</Filter>
     </ClCompile>
     <ClCompile Include="obstacles_query.cpp">
       <Filter>AI\AComponents\moving_objects\obstacles_query</Filter>

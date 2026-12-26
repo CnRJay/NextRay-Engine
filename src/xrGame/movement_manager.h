@@ -180,6 +180,10 @@ private:
 	bool m_wait_for_distributed_computation;
 	u32 m_restriction_rebuild_smooth_frames;
 	bool m_allow_rebuild_smoothing;
+	Fvector2 m_orca_prev_vel;
+	Fvector2 m_orca_steer_dir;
+	bool m_orca_active;
+	bool m_orca_yaw_active;
 
 public:
 	CGameVertexParams* m_base_game_selector;
@@ -239,6 +243,11 @@ public:
 
 	IC float speed() const;
 	float speed(CPHMovementControl* movement_control) const;
+
+	IC const Fvector2& orca_prev_vel() const;
+	IC const Fvector2& orca_steer_dir() const;
+	IC bool orca_active() const;
+	IC bool orca_yaw_active() const;
 
 	virtual void on_travel_point_change(const u32& previous_travel_point_index);
 

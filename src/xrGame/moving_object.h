@@ -38,6 +38,8 @@ private:
 	Fvector m_action_position;
 	u32 m_action_frame;
 	u32 m_action_time;
+	Fvector2 m_orca_velocity;
+	u32 m_orca_velocity_frame;
 
 public:
 	moving_object(const CEntityAlive* object);
@@ -60,6 +62,10 @@ public:
 	IC const u32& action_time() const;
 	IC obstacles_query& static_query();
 	IC obstacles_query& dynamic_query();
+	IC const Fvector2& orca_velocity() const;
+	IC u32 orca_velocity_frame() const;
+	IC void set_orca_velocity(const Fvector2& velocity, u32 frame);
+	float orca_radius() const;
 };
 
 #include "moving_object_inline.h"

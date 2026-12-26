@@ -91,4 +91,20 @@ IC obstacles_query& moving_object::dynamic_query()
 	return (m_dynamic_query);
 }
 
+IC const Fvector2& moving_object::orca_velocity() const
+{
+	return (m_orca_velocity);
+}
+
+IC u32 moving_object::orca_velocity_frame() const
+{
+	return (m_orca_velocity_frame);
+}
+
+IC void moving_object::set_orca_velocity(const Fvector2& velocity, u32 frame)
+{
+	m_orca_velocity = velocity;
+	m_orca_velocity_frame = frame;
+}
+
 #endif // MOVING_OBJECT_INLINE_H

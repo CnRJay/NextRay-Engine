@@ -40,6 +40,10 @@ CMovementManager::CMovementManager(CCustomMonster* object)
 	m_restriction_rebuild_smooth_frames = 0;
 	m_allow_rebuild_smoothing = false;
 	m_nearest_objects_query_pos.set(flt_max, flt_max, flt_max);
+	m_orca_prev_vel.set(0.f, 0.f);
+	m_orca_steer_dir.set(0.f, 0.f);
+	m_orca_active = false;
+	m_orca_yaw_active = false;
 }
 
 CMovementManager::~CMovementManager()
@@ -96,6 +100,10 @@ void CMovementManager::reinit()
 	m_restriction_rebuild_smooth_frames = 0;
 	m_allow_rebuild_smoothing = false;
 	m_nearest_objects_query_pos.set(flt_max, flt_max, flt_max);
+	m_orca_prev_vel.set(0.f, 0.f);
+	m_orca_steer_dir.set(0.f, 0.f);
+	m_orca_active = false;
+	m_orca_yaw_active = false;
 
 	enable_movement(true);
 	game_selector().reinit(&ai().game_graph());

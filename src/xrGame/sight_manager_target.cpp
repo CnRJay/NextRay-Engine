@@ -14,6 +14,7 @@
 #include "ai_space.h"
 #include "ai/stalker/ai_stalker_space.h"
 #include "detail_path_manager.h"
+#include "orca_steering.h"
 
 void CSightManager::SetPointLookAngles(const Fvector& tPosition, float& yaw, float& pitch, Fvector const& look_position,
                                        const CGameObject* object)
@@ -117,6 +118,26 @@ void CSightManager::SetFirePointLookAngles(const Fvector& tPosition, float& yaw,
 
 void CSightManager::SetDirectionLook()
 {
+	if (g_ai_orca_steering &&
+		object().movement().orca_yaw_active() &&
+		(object().movement().mental_state() == MonsterSpace::eMentalStateFree) &&
+		(!m_actions.empty() && current_action_id() != u32(-1) &&
+			current_action().sight_type() == SightManager::eSightTypePathDirection))
+	{
+		const Fvector2& sd = object().movement().orca_steer_dir();
+		Fvector steer3d;
+		steer3d.set(sd.x, 0.f, sd.y);
+		float yaw = 0.f, pitch = 0.f;
+		steer3d.getHP(yaw, pitch);
+		if (_valid(yaw))
+		{
+			object().movement().m_head.target.yaw = -yaw;
+			object().movement().m_head.target.pitch = 0.f;
+			object().movement().m_body.target = object().movement().m_head.target;
+			return;
+		}
+	}
+
 	//	MonsterSpace::SBoneRotation				orientation = object().movement().m_head, body_orientation = object().movement().body_orientation();
 	//	orientation.target						= orientation.current;
 	//	body_orientation.target					= body_orientation.current;

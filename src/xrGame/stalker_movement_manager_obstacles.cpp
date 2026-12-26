@@ -19,6 +19,7 @@
 #include "doors_actor.h"
 #include "doors_manager.h"
 #include "level_path_builder.h"
+#include "orca_steering.h"
 
 #ifndef MASTER_GOLD
 #	include "ai_debug.h"
@@ -141,21 +142,28 @@ bool stalker_movement_manager_obstacles::can_build_restricted_path(const obstacl
 void stalker_movement_manager_obstacles::move_along_path_impl(CPHMovementControl* movement_control,
                                                               Fvector& dest_position, float time_delta)
 {
-#ifndef MASTER_GOLD
-	if (psAI_Flags.test(aiObstaclesAvoidingStatic))
-#endif // MASTER_GOLD
+	if (!g_ai_orca_steering)
 	{
-		m_dynamic_obstacles.update();
-		if (!m_dynamic_obstacles.movement_enabled())
+#ifndef MASTER_GOLD
+		if (psAI_Flags.test(aiObstaclesAvoidingStatic))
+#endif // MASTER_GOLD
 		{
-			float desirable_speed = old_desirable_speed();
-			set_desirable_speed(0.f);
+			m_dynamic_obstacles.update();
+			if (!m_dynamic_obstacles.movement_enabled())
+			{
+				float desirable_speed = old_desirable_speed();
+				set_desirable_speed(0.f);
 
-			inherited::move_along_path(movement_control, dest_position, time_delta);
+				inherited::move_along_path(movement_control, dest_position, time_delta);
 
-			set_desirable_speed(desirable_speed);
-			return;
+				set_desirable_speed(desirable_speed);
+				return;
+			}
 		}
+	}
+	else if (!m_dynamic_obstacles.active_query().obstacles().empty())
+	{
+		m_dynamic_obstacles.clear();
 	}
 
 	const u32 now = Device.dwTimeGlobal;
@@ -174,7 +182,7 @@ void stalker_movement_manager_obstacles::move_along_path_impl(CPHMovementControl
 
 	if (
 #ifndef MASTER_GOLD
-		(!psAI_Flags.test(aiObstaclesAvoidingStatic) &&
+		(!g_ai_orca_steering && !psAI_Flags.test(aiObstaclesAvoidingStatic) &&
 			m_dynamic_obstacles.need_path_to_rebuild()
 		) ||
 #endif // MASTER_GOLD

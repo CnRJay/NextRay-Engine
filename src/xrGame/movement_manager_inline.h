@@ -150,3 +150,23 @@ IC bool CMovementManager::wait_for_distributed_computation() const
 {
 	return (m_wait_for_distributed_computation);
 }
+
+IC const Fvector2& CMovementManager::orca_prev_vel() const
+{
+	return (m_orca_prev_vel);
+}
+
+IC const Fvector2& CMovementManager::orca_steer_dir() const
+{
+	return (m_orca_steer_dir);
+}
+
+IC bool CMovementManager::orca_active() const
+{
+	return (m_orca_active);
+}
+
+IC bool CMovementManager::orca_yaw_active() const
+{
+	return (m_orca_yaw_active);
+}

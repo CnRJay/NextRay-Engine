@@ -81,3 +81,10 @@ void moving_objects::clear()
 {
 	m_previous_collisions.clear_not_free();
 }
+
+void moving_objects::nearest_moving(const Fvector& pos, float radius, NEAREST_MOVING& out) const
+{
+	out.clear_not_free();
+	if (m_tree)
+		m_tree->nearest(pos, radius, out, false);
+}

@@ -116,6 +116,7 @@ public:
 	void query_action_static(moving_object* object, const Fvector& start_position, const Fvector& dest_position);
 	void query_action_static(moving_object* object);
 	IC const COLLISIONS& collisions() const;
+	void nearest_moving(const Fvector& pos, float radius, NEAREST_MOVING& out) const;
 	void clear();
 };
 
