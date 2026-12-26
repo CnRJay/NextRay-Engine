@@ -17,6 +17,7 @@ cbuffer NativeBindlessIndices : register(b0)
 #endif
 #endif
 
+#ifndef NATIVE_LIGHTING_CUSTOM_CB
 cbuffer NativeLightingCB : NATIVE_CB_FRAME
 {
     row_major float4x4 mView;
@@ -36,6 +37,7 @@ float3 NL_ReconstructViewPos(float2 uv, float viewZ)
     float vy = viewZ * (ndc.y - vProjParams.w) / max(abs(vProjParams.y), 1e-5f);
     return float3(vx, vy, viewZ);
 }
+#endif
 
 // Clustered light structure (shared between native_light_cull.cs, native_forward_lights.ps, World GI & froxels)
 struct SNativeClusterLight

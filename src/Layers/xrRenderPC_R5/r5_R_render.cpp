@@ -119,11 +119,14 @@ namespace
 		TS_Comb2End   = 8,
 	};
 
-	xr_vector<light*> s_frameClusterPts;
-	xr_vector<light*> s_frameClusterSpots;
-	xr_vector<light*> s_frameClusterShadowed;
+	xr_vector<SNativeClusterLightGPU> s_framePackedClusterLights;
+	xr_unordered_flat_set<const light*> s_clusteredDeferredLights;
+	u32 s_frameDeferredEligibleCount = 0;
+	std::vector<CDxrManagerDX12::SDxrWorldLightGPU>  s_frameDxrWorldLights;
 	std::vector<CDxrManagerDX12::SDxrWorldLightGPU>  s_frameDxrRtLights;
 	std::vector<CDxrManagerDX12::SDxrDynamicInstance> s_frameDxrDynInsts;
+
+	bool LightHasDecorObjectR5(const light* L);
 
 	CDxrManagerDX12::SDxrWorldLightGPU PackDxrWorldLight(const light* L, bool isSpot, bool isShadowed)
 	{
@@ -185,25 +188,38 @@ namespace
 	}
 
 	void PackNativeClusterAndDxrLights_R5(
-		const xr_vector<light*>& pts,
-		const xr_vector<light*>& spots,
-		const xr_vector<light*>& shadowed,
-		xr_vector<SNativeClusterLightGPU>& outClusterLights)
+		const light_Package& lpNormal,
+		const light_Package& lpPending,
+		xr_vector<SNativeClusterLightGPU>& outClusterLights,
+		xr_unordered_flat_set<const light*>& outDeferredLights,
+		u32& outDeferredCount,
+		std::vector<CDxrManagerDX12::SDxrWorldLightGPU>& outDxrWorldLights)
 	{
 		outClusterLights.clear();
+		outDeferredLights.clear();
+		outDeferredCount = 0;
+		outDxrWorldLights.clear();
 		if (!ps_r4_native_graphics)
 			return;
 		auto* targetMain = RImplementation.TargetMain;
 		if (!targetMain || !targetMain->m_native_gfx || !targetMain->m_native_gfx->HasHiZThisFrame())
 			return;
 
-		static std::vector<CDxrManagerDX12::SDxrWorldLightGPU> dxrWorldLights;
-		dxrWorldLights.clear();
 		const Fmatrix& mView = Device.m_rt_view.mView;
+		const float camFar = Device.m_rt_env.valid
+			? Device.m_rt_env.far_plane
+			: ((g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+				? g_pGamePersistent->Environment().CurrentEnv->far_plane : 350.0f);
+		const float clusterZFar = CNativeLighting::ComputeClusterFar(camFar);
+
+		static xr_unordered_flat_set<const light*> seenPacked;
+		seenPacked.clear();
 
 		auto pushLight = [&](light* L, bool isSpot, bool isShadowed)
 		{
 			if (!L || !L->vis.visible || L->flags.bHudMode)
+				return;
+			if (!seenPacked.insert(L).second)
 				return;
 			const float lRange = L->rt_range();
 			if (lRange <= 0.25f)
@@ -213,8 +229,8 @@ namespace
 			if (maxC <= 0.005f)
 				return;
 
-			if (dxrWorldLights.size() < CDxrManagerDX12::kMaxWorldLights)
-				dxrWorldLights.push_back(PackDxrWorldLight(L, isSpot, isShadowed));
+			if (outDxrWorldLights.size() < CDxrManagerDX12::kMaxWorldLights)
+				outDxrWorldLights.push_back(PackDxrWorldLight(L, isSpot, isShadowed));
 
 			if (!ps_r4_clustered_lights || outClusterLights.size() >= CNativeLighting::MAX_CLUSTER_LIGHTS)
 				return;
@@ -227,40 +243,56 @@ namespace
 			else
 				vDir.set(0.0f, 0.0f, 1.0f);
 
+			const bool hasCustomCookie = (L->s_spot != nullptr) || (L->s_point != nullptr);
+			const bool withinClusterRange = (vPos.z - lRange) < clusterZFar;
+			const bool deferredEligible = (!isShadowed && !L->flags.bShadow && !L->flags.bVolumetric &&
+				!hasCustomCookie && !LightHasDecorObjectR5(L) && withinClusterRange);
+
+			// spotExtra.w: 0.0 = unshadowed clustered-deferred eligible, 1.0 = shadowed, 2.0 = unshadowed raster-fallback
+			const float flagVal = isShadowed ? 1.0f : (deferredEligible ? 0.0f : 2.0f);
+			const float lodScale = isSpot ? L->get_LOD() : 1.0f;
+
 			SNativeClusterLightGPU g{};
 			g.posRange.set(vPos.x, vPos.y, vPos.z, lRange);
-			g.colorType.set(lCol.r, lCol.g, lCol.b, isSpot ? 1.0f : 0.0f);
+			g.colorType.set(lCol.r * lodScale, lCol.g * lodScale, lCol.b * lodScale, isSpot ? 1.0f : 0.0f);
 			const float lCone = L->rt_cone();
 			const float outerCos = isSpot ? _cos(lCone * 0.5f) : -2.0f;
 			const float innerCos = isSpot ? _cos(lCone * 0.35f) : -1.0f;
 			g.dirCone.set(vDir.x, vDir.y, vDir.z, outerCos);
-			g.spotExtra.set(1.0f / _max(innerCos - outerCos, 0.01f), L->m_volumetric_intensity, 1.0f, isShadowed ? 1.0f : 0.0f);
+			g.spotExtra.set(1.0f / _max(innerCos - outerCos, 0.01f), L->m_volumetric_intensity, 1.0f, flagVal);
 			outClusterLights.push_back(g);
+
+			if (deferredEligible)
+			{
+				outDeferredLights.insert(L);
+				++outDeferredCount;
+			}
 		};
 
-		for (light* L : pts) pushLight(L, false, false);
-		for (light* L : spots) pushLight(L, true, false);
+		for (light* L : lpNormal.v_point)  pushLight(L, false, false);
+		for (light* L : lpPending.v_point) pushLight(L, false, false);
+		for (light* L : lpNormal.v_spot)   pushLight(L, true, false);
+		for (light* L : lpPending.v_spot)  pushLight(L, true, false);
+
 		static xr_vector<const void*> seenOmniParents;
 		seenOmniParents.clear();
-		for (light* L : shadowed)
+		auto pushShadowList = [&](const xr_vector<light*>& list)
 		{
-			if (!L) continue;
-			if (L->flags.type == IRender_Light::OMNIPART)
+			for (light* L : list)
 			{
-				const void* key = L->m_parent ? static_cast<const void*>(L->m_parent) : static_cast<const void*>(L);
-				if (std::find(seenOmniParents.begin(), seenOmniParents.end(), key) != seenOmniParents.end())
-					continue;
-				seenOmniParents.push_back(key);
+				if (!L) continue;
+				if (L->flags.type == IRender_Light::OMNIPART)
+				{
+					const void* key = L->m_parent ? static_cast<const void*>(L->m_parent) : static_cast<const void*>(L);
+					if (std::find(seenOmniParents.begin(), seenOmniParents.end(), key) != seenOmniParents.end())
+						continue;
+					seenOmniParents.push_back(key);
+				}
+				pushLight(L, L->flags.type == IRender_Light::SPOT, true);
 			}
-			pushLight(L, L->flags.type == IRender_Light::SPOT, true);
-		}
-
-		if (ps_r5_dxr && CDxrManagerDX12::Instance().IsReady())
-		{
-			CDxrManagerDX12::Instance().UpdateWorldLights(
-				dxrWorldLights.empty() ? nullptr : dxrWorldLights.data(),
-				static_cast<u32>(dxrWorldLights.size()));
-		}
+		};
+		pushShadowList(lpNormal.v_shadowed);
+		pushShadowList(lpPending.v_shadowed);
 	}
 }
 
@@ -891,6 +923,14 @@ void CRender::RenderSubmit()
 	TargetMain->m_asyncClusterFence = 0;
 	TargetMain->m_asyncSharcFence = 0;
 	TargetMain->m_asyncFroxelFence = 0;
+	if (TargetMain->m_native_lighting)
+		TargetMain->m_native_lighting->BeginFrame();
+	if (svp && TargetSVP && TargetSVP->m_native_lighting)
+		TargetSVP->m_native_lighting->BeginFrame();
+	s_framePackedClusterLights.clear();
+	s_clusteredDeferredLights.clear();
+	s_frameDeferredEligibleCount = 0;
+	s_frameDxrWorldLights.clear();
 	TargetMain->SetActive(true);
 	TargetMain->phase_bus(ShaderBus::stage_frame);
 	svp_stats::section_begin(svp_stats::SEC_MAIN_GBUFFER);
@@ -941,10 +981,6 @@ void CRender::RenderSubmit()
 	{
 		TargetMain->m_froxels->BeginFrame(TargetMain->m_native_gfx->GetViewContext(), bSUN != 0);
 	}
-	if (TargetMain->m_native_lighting)
-		TargetMain->m_native_lighting->BeginFrame();
-	if (svp && TargetSVP && TargetSVP->m_native_lighting)
-		TargetSVP->m_native_lighting->BeginFrame();
 
 	if (bSUN)
 	{
@@ -1034,27 +1070,57 @@ void CRender::RenderSubmit()
 	const u32 dbgLSh = u32(LP_normal.v_shadowed.size() + LP_pending.v_shadowed.size());
 	svp_stats::note_main_lights(dbgLP + dbgLS + dbgLSh, dbgLSh);
 
-	// Dynamic lights + Ray-Traced Dynamic Soft Shadows + AsyncCompute (Clusters -> SHARC -> Froxels)
-	s_frameClusterPts.clear();
-	s_frameClusterSpots.clear();
-	s_frameClusterShadowed.clear();
+	// Dynamic lights + Hybrid Clustered Deferred Direct + Ray-Traced Dynamic Soft Shadows + AsyncCompute (SHARC -> Froxels)
 	s_frameDxrRtLights.clear();
-	static xr_vector<SNativeClusterLightGPU> s_framePackedClusterLights;
-	s_framePackedClusterLights.clear();
-	svp_stats::section_begin(svp_stats::SEC_MAIN_LIGHTS);
-	{
-		PIX_EVENT(DEFER_LIGHT_PREEXTRACTED);
-		render_lights(LP_normal);
-		render_lights(LP_pending);
-		PackNativeClusterAndDxrLights_R5(
-			s_frameClusterPts, s_frameClusterSpots, s_frameClusterShadowed, s_framePackedClusterLights);
-	}
 
 	auto* posRt   = (TargetMain->rt_Position && TargetMain->rt_Position->pSurface) ? TargetMain->rt_Position->pSurface->renderTarget : nullptr;
 	auto* colRt   = (TargetMain->rt_Color && TargetMain->rt_Color->pSurface) ? TargetMain->rt_Color->pSurface->renderTarget : nullptr;
 	auto* accRt   = (TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface) ? TargetMain->rt_Accumulator->pSurface->renderTarget : nullptr;
 	auto* mvRt    = (TargetMain->rt_ssfx_motion_vectors && TargetMain->rt_ssfx_motion_vectors->pSurface) ? TargetMain->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
 	auto* stbnTex = TargetMain->m_native_gfx ? TargetMain->m_native_gfx->GetSTBNTex() : nullptr;
+
+	svp_stats::section_begin(svp_stats::SEC_MAIN_LIGHTS);
+	{
+		PIX_EVENT(DEFER_LIGHT_PREEXTRACTED);
+
+		// Direct-queue fallback if LightClusters did not run in the post-GBuffer AsyncCompute batch
+		if (ps_r4_native_graphics && ps_r4_clustered_lights &&
+			TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
+			TargetMain->m_native_lighting && !TargetMain->m_native_lighting->HasClustersThisFrame() &&
+			!s_framePackedClusterLights.empty())
+		{
+			TargetMain->m_native_lighting->BuildLightClusters(
+				TargetMain->m_native_gfx->GetViewContext(),
+				s_framePackedClusterLights.data(), static_cast<u32>(s_framePackedClusterLights.size()),
+				TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight(),
+				nullptr, s_frameDeferredEligibleCount);
+		}
+
+		render_lights(LP_normal);
+		render_lights(LP_pending);
+
+		// Surgical fence wait on post-GBuffer AsyncCompute LightClusters -> single-pass Clustered Deferred Direct CS
+		if (ps_r4_native_graphics && ps_r4_clustered_lights && ps_r5_clustered_deferred &&
+			TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
+			TargetMain->m_native_lighting && TargetMain->m_native_lighting->HasClustersThisFrame() &&
+			TargetMain->m_native_lighting->GetDeferredLightCount() > 0 &&
+			posRt && colRt && accRt && mvRt)
+		{
+			if (TargetMain->m_asyncClusterFence != 0)
+			{
+				if (!dxDev.HasDirectWaitedFor(TargetMain->m_asyncClusterFence))
+				{
+					dxDev.SyncDirectAfterAsyncFence(TargetMain->m_asyncClusterFence);
+					RCache.MarkRTDirty();
+				}
+				TargetMain->m_asyncClusterFence = 0;
+			}
+			TargetMain->m_native_lighting->DispatchClusteredDeferredDirect(
+				TargetMain->m_native_gfx->GetViewContext(),
+				posRt, colRt, mvRt, accRt,
+				TargetMain->Width, TargetMain->Height);
+		}
+	}
 
 	// Dispatch hardware Ray-Traced Dynamic Light soft shadows on Direct BEFORE SHARC reads rt_Accumulator
 	const bool dxrBaseReady = (ps_r4_native_graphics && ps_r5_dxr && TargetMain->m_native_gfx &&
@@ -1089,14 +1155,12 @@ void CRender::RenderSubmit()
 		}
 	}
 
-	// Post-lighting compute passes: Light Clusters -> SHARC Update -> 3D Froxel Volumetrics.
-	// When AsyncCompute is enabled, prepare all eligible passes on Direct once, split Direct ONCE,
+	// Post-lighting compute passes: SHARC Update -> 3D Froxel Volumetrics.
+	// Light Clusters already ran on Post-GBuffer AsyncCompute overlapping Sun Shadows + Shadowed Dynamic Lights!
+	// When AsyncCompute is enabled, prepare SHARC + Froxels on Direct once, split Direct ONCE,
 	// and chain them on AsyncCompute with surgical per-pass fences so each Direct consumer waits
 	// only for its own producer (RTGI/Refl never wait on Froxels; Froxels stays overlapped through
 	// combine_1, SSR, Water, Rain, and Forward!).
-	const bool wantClusters = (ps_r4_native_graphics && ps_r4_clustered_lights &&
-		TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
-		TargetMain->m_native_lighting && !s_framePackedClusterLights.empty());
 	const bool wantSharc = (dxrBaseReady && (ps_r5_dxr_reflections || ps_r5_dxr_gi));
 	const bool native_froxels_active = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels);
 
@@ -1110,17 +1174,13 @@ void CRender::RenderSubmit()
 	if (wantSharc)
 		TargetMain->SyncLiveEnvmapsForDxr();
 
-	u32  asyncClusterCount = 0;
 	bool asyncSharcReady = false;
 	bool asyncFroxelsReady = false;
 	if (ps_r5_async_compute != 0 && dxDev.IsAsyncComputeAvailable() &&
-		(wantClusters || wantSharc || native_froxels_active))
+		(wantSharc || native_froxels_active))
 	{
 		if (ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList())
 		{
-			if (wantClusters)
-				asyncClusterCount = TargetMain->m_native_lighting->PrepareAsyncLightClusters(
-					directCmd, s_framePackedClusterLights.data(), static_cast<u32>(s_framePackedClusterLights.size()));
 			if (wantSharc)
 				asyncSharcReady = CDxrManagerDX12::Instance().PrepareAsyncSharcUpdate(
 					directCmd, posRt, colRt, accRt, mvRt, stbnTex, TargetMain->m_native_gfx->GetViewContext());
@@ -1129,29 +1189,15 @@ void CRender::RenderSubmit()
 		}
 	}
 
-	bool clustersDone = false;
 	bool sharcDone = false;
 	bool froxelsDone = false;
-	if (asyncClusterCount > 0 || asyncSharcReady || asyncFroxelsReady)
+	if (asyncSharcReady || asyncFroxelsReady)
 	{
 		if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
 		{
 			PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
 
-			// 1. Native Light Clusters -> own surgical fence
-			if (asyncClusterCount > 0)
-			{
-				TargetMain->m_native_lighting->BuildLightClusters(
-					TargetMain->m_native_gfx->GetViewContext(), nullptr, asyncClusterCount,
-					TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight(), asyncCmd);
-				if (asyncSharcReady || asyncFroxelsReady)
-					TargetMain->m_asyncClusterFence = dxDev.SplitAsyncComputeFence(asyncCmd);
-				else
-					TargetMain->m_asyncClusterFence = dxDev.EndAsyncCompute();
-				clustersDone = (TargetMain->m_asyncClusterFence != 0);
-			}
-
-			// 2. SHARC Radiance Cache Update -> own surgical fence (before Froxels)
+			// 1. SHARC Radiance Cache Update -> own surgical fence (before Froxels)
 			if (asyncSharcReady && asyncCmd)
 			{
 				const bool sharcDispatched = CDxrManagerDX12::Instance().DispatchSharcUpdate(
@@ -1167,7 +1213,7 @@ void CRender::RenderSubmit()
 				}
 			}
 
-			// 3. 3D Froxel Volumetric Solve -> own surgical fence (overlaps SVP, combine_1, SSR, Water, Forward)
+			// 2. 3D Froxel Volumetric Solve -> own surgical fence (overlaps SVP, combine_1, SSR, Water, Forward)
 			if (asyncFroxelsReady && asyncCmd)
 			{
 				TargetMain->m_froxels->DispatchVolumePasses(windSrv, windOrigin, false, asyncCmd);
@@ -1184,13 +1230,6 @@ void CRender::RenderSubmit()
 	}
 
 	// Clean Direct-queue fallback for any pass not executed on AsyncCompute
-	if (wantClusters && !clustersDone)
-	{
-		TargetMain->m_native_lighting->BuildLightClusters(
-			TargetMain->m_native_gfx->GetViewContext(),
-			s_framePackedClusterLights.data(), static_cast<u32>(s_framePackedClusterLights.size()),
-			TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight());
-	}
 	if (wantSharc && !sharcDone)
 	{
 		CDxrManagerDX12::Instance().DispatchSharcUpdate(
@@ -1199,16 +1238,17 @@ void CRender::RenderSubmit()
 	}
 
 	svp_stats::section_end(svp_stats::SEC_MAIN_LIGHTS);
-	s_frameClusterPts.clear();
-	s_frameClusterSpots.clear();
-	s_frameClusterShadowed.clear();
+	s_framePackedClusterLights.clear();
+	s_clusteredDeferredLights.clear();
+	s_frameDeferredEligibleCount = 0;
+	s_frameDxrWorldLights.clear();
 	s_frameDxrRtLights.clear();
 	Device.m_SecondViewport.dual_accum = nullptr;
 	dxDev.WriteGpuTimestamp(TS_DynLEnd);
 
 	// If no new AsyncCompute batch opened above, sync any lingering prior async work (e.g. Async Wind)
 	// before proceeding to Direct-queue combine passes.
-	if (dxDev.HasPendingAsyncCompute() && !clustersDone && !sharcDone && !froxelsDone)
+	if (dxDev.HasPendingAsyncCompute() && !sharcDone && !froxelsDone)
 	{
 		dxDev.SyncDirectAfterAsyncCompute();
 		RCache.MarkRTDirty();
@@ -1216,6 +1256,14 @@ void CRender::RenderSubmit()
 
 	if (native_froxels_active && !froxelsDone)
 	{
+		// Ensure Async Wind completed if Direct-fallback Froxels will read windSrv
+		if (windSrv.srv.IsValid() && TargetMain->m_asyncAoGiFence != 0 &&
+			!dxDev.HasDirectWaitedFor(TargetMain->m_asyncAoGiFence))
+		{
+			dxDev.SyncDirectAfterAsyncFence(TargetMain->m_asyncAoGiFence);
+			TargetMain->m_asyncAoGiFence = 0;
+			RCache.MarkRTDirty();
+		}
 		TargetMain->m_asyncFroxelFence = TargetMain->m_froxels->DispatchVolumePasses(
 			windSrv, windOrigin, false, nullptr);
 		RCache.MarkRTDirty();
@@ -1841,48 +1889,103 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 		Target->m_native_gfx->BuildHiZPyramid(posRt, mvRt, Target->Width, Target->Height, svp_pass);
 
-		// Expanded Async Compute: run 256x256 GPU Wind Field on Async Compute Queue overlapping Sun Cascades + Dynamic Lights
-		// XeGTAO only needs the G-buffer, so it joins it there.
+		// Post-GBuffer AsyncCompute batch: LightClusters -> (surgical fence) -> Wind + XeGTAO.
+		// Overlaps SVP G-buffer, Sun Shadow Cascades, Emissive, and Shadowed Dynamic Lights!
 		bool windDone = false;
-		auto* stbnTex = Target->m_native_gfx->GetSTBNTex();
-		if (!svp_pass && ps_r5_async_ao_gi && mvRt && stbnTex && stbnTex->IsValid() &&
-			ps_r4_native_gtao && !(ps_r5_dxr && ps_r5_dxr_ao) &&
-			Target->m_native_gfx->HasHiZThisFrame() && dxDev.IsAsyncComputeAvailable() && !dxDev.HasPendingAsyncCompute())
+		if (!svp_pass && Target->m_native_gfx->HasHiZThisFrame())
 		{
-			ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList();
-			const auto& vc = Target->m_native_gfx->GetViewContext();
-			const bool asyncWind = Target->m_native_wind && Target->m_native_wind->IsReady();
-			const bool enhancedBarriers = dxDev.IsEnhancedBarriersActive();
-			const xrDX12::EResourceState rtSrvState = enhancedBarriers
-				? xrDX12::EResourceState::ShaderResourceAll
-				: xrDX12::EResourceState::ShaderResourceCS;
-			const D3D12_RESOURCE_STATES texSrvState = enhancedBarriers
-				? (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
-				: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-			posRt->TransitionTo(directCmd, rtSrvState);
-			mvRt->TransitionTo(directCmd, rtSrvState);
-			stbnTex->TransitionTo(directCmd, texSrvState);
-			Target->m_native_gfx->PrepareAsyncGTAO(directCmd);
-			if (asyncWind)
-				Target->m_native_wind->TransitionToCommon(directCmd);
+			PackNativeClusterAndDxrLights_R5(
+				LP_normal, LP_pending,
+				s_framePackedClusterLights, s_clusteredDeferredLights, s_frameDeferredEligibleCount,
+				s_frameDxrWorldLights);
 
-			if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
+			auto* stbnTex = Target->m_native_gfx->GetSTBNTex();
+			const bool wantClusters = (ps_r4_clustered_lights != 0 &&
+				Target->m_native_lighting != nullptr && !s_framePackedClusterLights.empty());
+			const bool wantWind = (Target->m_native_wind != nullptr && Target->m_native_wind->IsReady());
+			const bool wantGtao = (ps_r5_async_ao_gi != 0 && mvRt != nullptr && stbnTex != nullptr && stbnTex->IsValid() &&
+				ps_r4_native_gtao != 0 && !(ps_r5_dxr && ps_r5_dxr_ao));
+
+			if (ps_r5_async_compute != 0 && dxDev.IsAsyncComputeAvailable() && !dxDev.HasPendingAsyncCompute() &&
+				(wantClusters || wantGtao))
 			{
-				PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
-				if (asyncWind)
+				ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList();
+				const auto& vc = Target->m_native_gfx->GetViewContext();
+				u32 asyncClusterCount = 0;
+				if (directCmd)
 				{
-					Target->m_native_wind->Update(vc, false, asyncCmd);
-					Target->m_native_wind->TransitionToCommon(asyncCmd);
-					windDone = true;
+					if (wantClusters)
+					{
+						asyncClusterCount = Target->m_native_lighting->PrepareAsyncLightClusters(
+							directCmd, s_framePackedClusterLights.data(),
+							static_cast<u32>(s_framePackedClusterLights.size()), s_frameDeferredEligibleCount);
+					}
+					if (wantWind && (asyncClusterCount > 0 || wantGtao))
+						Target->m_native_wind->TransitionToCommon(directCmd);
+					if (wantGtao)
+					{
+						const bool enhancedBarriers = dxDev.IsEnhancedBarriersActive();
+						const xrDX12::EResourceState rtSrvState = enhancedBarriers
+							? xrDX12::EResourceState::ShaderResourceAll
+							: xrDX12::EResourceState::ShaderResourceCS;
+						const D3D12_RESOURCE_STATES texSrvState = enhancedBarriers
+							? (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+							: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+						posRt->TransitionTo(directCmd, rtSrvState);
+						mvRt->TransitionTo(directCmd, rtSrvState);
+						stbnTex->TransitionTo(directCmd, texSrvState);
+						Target->m_native_gfx->PrepareAsyncGTAO(directCmd);
+					}
 				}
-				Target->m_native_gfx->DispatchGTAO(posRt, mvRt, false, asyncCmd);
-				Target->m_asyncAoGiFence = dxDev.EndAsyncCompute();
-				RCache.MarkRTDirty();
+
+				const bool runWindOrGtao = wantWind || wantGtao;
+				if (asyncClusterCount > 0 || wantGtao)
+				{
+					if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
+					{
+						PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
+
+						// 1. Light Clusters -> own surgical fence so Clustered Deferred Direct waits ONLY on clusters
+						if (asyncClusterCount > 0)
+						{
+							Target->m_native_lighting->BuildLightClusters(
+								vc, nullptr, asyncClusterCount,
+								Target->m_native_gfx->GetWidth(), Target->m_native_gfx->GetHeight(),
+								asyncCmd, s_frameDeferredEligibleCount);
+							if (runWindOrGtao)
+								Target->m_asyncClusterFence = dxDev.SplitAsyncComputeFence(asyncCmd);
+							else
+								Target->m_asyncClusterFence = dxDev.EndAsyncCompute();
+							if (Target->m_asyncClusterFence == 0)
+								Target->m_native_lighting->BeginFrame();
+						}
+
+						// 2. Wind + XeGTAO -> own surgical fence (waited in combine_1)
+						if (runWindOrGtao && asyncCmd)
+						{
+							if (wantWind)
+							{
+								Target->m_native_wind->Update(vc, false, asyncCmd);
+								Target->m_native_wind->TransitionToCommon(asyncCmd);
+								windDone = true;
+							}
+							if (wantGtao)
+								Target->m_native_gfx->DispatchGTAO(posRt, mvRt, false, asyncCmd);
+							Target->m_asyncAoGiFence = dxDev.EndAsyncCompute();
+						}
+						else if (dxDev.IsAsyncComputeOpen())
+						{
+							dxDev.EndAsyncCompute();
+						}
+
+						RCache.MarkRTDirty();
+					}
+				}
 			}
 		}
 
 		if (!windDone && !svp_pass && Target->m_native_wind && Target->m_native_gfx->HasHiZThisFrame())
-			Target->m_native_wind->Update(Target->m_native_gfx->GetViewContext(), ps_r5_async_compute != 0);
+			Target->m_native_wind->Update(Target->m_native_gfx->GetViewContext(), ps_r5_async_compute != 0 && !dxDev.HasPendingAsyncCompute());
 
 		const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
 		const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&
@@ -1895,6 +1998,9 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			{
 				CDxrManagerDX12::Instance().CheckCameraCut(Target->m_native_gfx->GetViewContext().vCameraPos);
 				CDxrManagerDX12::Instance().UpdateDynamicTLAS(s_frameDxrDynInsts, Device.m_rt_view.dwFrame);
+				CDxrManagerDX12::Instance().UpdateWorldLights(
+					s_frameDxrWorldLights.empty() ? nullptr : s_frameDxrWorldLights.data(),
+					static_cast<u32>(s_frameDxrWorldLights.size()));
 			}
 		}
 		const bool wantDxrShadows = (dxrPrepared && allow_contact_vp && sunActive && ps_r5_dxr_shadows);
@@ -3434,7 +3540,7 @@ void CRender::render_lights_shadowmaps(light_Package& /*LP*/) {}
 
 void CRender::render_lights(light_Package& LP)
 {
-	// Feed Native Contact Shadows & Froxels & Clustered light lists before LP vectors are cleared
+	// Feed Native Contact Shadows & Froxels light lists BEFORE skipping any raster draws or clearing LP
 	if (ps_r4_native_graphics && TargetMain)
 	{
 		if (TargetMain->m_native_gfx)
@@ -3445,10 +3551,6 @@ void CRender::render_lights(light_Package& LP)
 		}
 		if (ps_r4_volumetric_froxels && TargetMain->m_froxels)
 			TargetMain->m_froxels->CollectDynamicLights(LP.v_point, LP.v_spot);
-
-		for (light* L : LP.v_point)    if (L && L->vis.visible) s_frameClusterPts.push_back(L);
-		for (light* L : LP.v_spot)     if (L && L->vis.visible) s_frameClusterSpots.push_back(L);
-		for (light* L : LP.v_shadowed) if (L && L->vis.visible) s_frameClusterShadowed.push_back(L);
 	}
 
 	// 0. Lights with ray traced shadows skip their shadow map. They are shaded into dedicated rt_dxr_lights
@@ -3622,17 +3724,40 @@ void CRender::render_lights(light_Package& LP)
 		LP.v_shadowed.clear();
 	}
 
+	const bool clusteredFastPath = (ps_r4_native_graphics && ps_r4_clustered_lights && ps_r5_clustered_deferred &&
+		TargetMain && TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
+		TargetMain->m_native_lighting &&
+		TargetMain->m_native_lighting->HasClustersThisFrame() &&
+		TargetMain->m_native_lighting->GetDeferredLightCount() > 0 &&
+		TargetMain->m_native_lighting->IsClusterDeferredReady() &&
+		TargetMain->rt_Position && TargetMain->rt_Position->pSurface && TargetMain->rt_Position->pSurface->renderTarget &&
+		TargetMain->rt_Color && TargetMain->rt_Color->pSurface && TargetMain->rt_Color->pSurface->renderTarget &&
+		TargetMain->rt_ssfx_motion_vectors && TargetMain->rt_ssfx_motion_vectors->pSurface && TargetMain->rt_ssfx_motion_vectors->pSurface->renderTarget &&
+		TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface && TargetMain->rt_Accumulator->pSurface->renderTarget &&
+		TargetMain->rt_Accumulator->pSurface->renderTarget->GetUavIndex().IsValid() &&
+		!s_clusteredDeferredLights.empty());
+
 	// 2. Unshadowed point lights
 	for (light* L : LP.v_point)
 	{
 		if (!L || !L->vis.visible)
 			continue;
-		PIX_EVENT(POINT_LIGHTS_ACCUM_UNSH);
-		auto doLight = [&]() { Target->accum_point(L); };
-		TargetMain->SetActive();
-		doLight();
+		const bool skipMain = clusteredFastPath && (s_clusteredDeferredLights.find(L) != s_clusteredDeferredLights.end());
+		if (!skipMain)
+		{
+			PIX_EVENT(POINT_LIGHTS_ACCUM_UNSH);
+			TargetMain->SetActive();
+			Target->accum_point(L);
+		}
+		else
+		{
+			RImplementation.stats.l_visible++;
+		}
 		if (Device.m_SecondViewport.dual_accum)
+		{
+			auto doLight = [&]() { Target->accum_point(L); };
 			Device.m_SecondViewport.dual_accum(doLight);
+		}
 	}
 	LP.v_point.clear();
 
@@ -3641,12 +3766,22 @@ void CRender::render_lights(light_Package& LP)
 	{
 		if (!L || !L->vis.visible)
 			continue;
-		PIX_EVENT(SPOT_LIGHTS_ACCUM_UNSH);
-		auto doLight = [&]() { Target->accum_spot(L); };
-		TargetMain->SetActive();
-		doLight();
+		const bool skipMain = clusteredFastPath && (s_clusteredDeferredLights.find(L) != s_clusteredDeferredLights.end());
+		if (!skipMain)
+		{
+			PIX_EVENT(SPOT_LIGHTS_ACCUM_UNSH);
+			TargetMain->SetActive();
+			Target->accum_spot(L);
+		}
+		else
+		{
+			RImplementation.stats.l_visible++;
+		}
 		if (Device.m_SecondViewport.dual_accum)
+		{
+			auto doLight = [&]() { Target->accum_spot(L); };
 			Device.m_SecondViewport.dual_accum(doLight);
+		}
 	}
 	LP.v_spot.clear();
 }

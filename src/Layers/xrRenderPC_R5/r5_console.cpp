@@ -1,5 +1,8 @@
 #include "stdafx.h"
 #include "r5_console.h"
+#include "r5.h"
+#include "r5_rendertarget.h"
+#include "r5_native_lighting.h"
 #include "r5_fsr3.h"
 #include "r5_streamline.h"
 #include "r5_texture_streamer.h"
@@ -49,6 +52,7 @@ int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
 int ps_r5_transient_aliasing = 1;
 int ps_r5_dxc_compute = 1;
+int ps_r5_clustered_deferred = 1;
 
 namespace
 {
@@ -145,6 +149,14 @@ namespace
 				CFsr3Manager::Instance().IsFrameGenActive() ? "ACTIVE" : (CFsr3Manager::Instance().IsFrameGenSupported() ? "READY" : "OFF"),
 				xrShaderCompiler::IsDxcAvailable() ? "READY" : "UNAVAILABLE",
 				xrShaderCompiler::GetLoadedDxcPath() ? xrShaderCompiler::GetLoadedDxcPath() : "none");
+			bool clReady = false;
+			u32 clTotal = 0, clDeferred = 0, clDispatches = 0;
+			float clZFar = 0.0f;
+			if (RImplementation.TargetMain && RImplementation.TargetMain->m_native_lighting)
+				RImplementation.TargetMain->m_native_lighting->GetTelemetry(clReady, clTotal, clDeferred, clDispatches, clZFar);
+			Msg("* [DX12 R5] ClusteredDeferred: %s (shader=%s, lights=%u deferred/%u clustered, zFar=%.0fm, dispatches=%u)",
+				(ps_r4_native_graphics && ps_r4_clustered_lights && ps_r5_clustered_deferred) ? "ON" : "OFF",
+				clReady ? "READY" : "OFF", clDeferred, clTotal, clZFar, clDispatches);
 		}
 	};
 
@@ -214,4 +226,5 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);
 	CMD4(CCC_Integer, "r5_transient_aliasing", &ps_r5_transient_aliasing, 0, 1);
 	CMD4(CCC_Integer, "r5_dxc_compute", &ps_r5_dxc_compute, 0, 1);
+	CMD4(CCC_Integer, "r5_clustered_deferred", &ps_r5_clustered_deferred, 0, 1);
 }

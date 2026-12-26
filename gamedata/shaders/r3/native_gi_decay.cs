@@ -80,10 +80,11 @@ void main(uint3 id : SV_DispatchThreadID)
         for (uint k = 0u; k < numLights; ++k)
         {
             SWgiLight L = tLights[k];
-            // Never inject shadowed lights (campfires, flashlights, bunker spots) without a shadow test:
+            // Never inject shadowed lights (spotExtra.w == 1.0f) without a shadow test:
             // screen-space surfel injection already captures their exact shadowed bounce from rt_Accumulator,
             // whereas unshadowed 3D injection leaks light straight through solid brick walls into dark rooms.
-            if (L.spotExtra.w > 0.5f)
+            // Note: spotExtra.w == 2.0f marks unshadowed raster-fallback lights (cookie/volumetric/decor) which stay valid here.
+            if (abs(L.spotExtra.w - 1.0f) < 0.5f)
                 continue;
             float3 toLight = L.posRange.xyz - viewPos;
             float distSq = dot(toLight, toLight);

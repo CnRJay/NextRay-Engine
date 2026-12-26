@@ -1675,9 +1675,12 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 		{ "native_bloom_export.ps",            "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
 		{ "native_exposure_export.ps",         "main", "ps_5_0", nullptr,          nullptr, kNativeStrictFlags, false },
 
-		// CNativeLighting (3)
+		// CNativeLighting (3 + DX12 Clustered Deferred)
 		{ "native_apply.vs",                   "main", "vs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
 		{ "native_light_cull.cs",              "main", "cs_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
+#if defined(USE_DX12)
+		{ "native_clustered_deferred.cs",      "main", "cs_5_0", nullptr,          nullptr, kNativeStrictFlags, true  },
+#endif
 		{ "native_forward_lights.ps",          "main", "ps_5_0", nullptr,          nullptr, kNativeFastFlags,   false },
 
 		// CNativeWorldGI (4)
