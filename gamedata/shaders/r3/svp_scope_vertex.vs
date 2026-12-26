@@ -15,28 +15,34 @@ struct v_in
 {
 	float4 P  : POSITION;
 	float4 Nh : NORMAL;
-	float3 T  : TANGENT;
-	float3 B  : BINORMAL;
+	float4 T  : TANGENT;
+	float4 B  : BINORMAL;
 	float2 tc : TEXCOORD0;
 };
 
 v_out main(v_in v)
 {
 	v.Nh = unpack_D3DCOLOR(v.Nh);
+	v.T  = unpack_D3DCOLOR(v.T);
+	v.B  = unpack_D3DCOLOR(v.B);
+
+	float3 n_obj = unpack_bx2(v.Nh.xyz);
+	float3 t_obj = unpack_bx2(v.T.xyz);
+	float3 b_obj = unpack_bx2(v.B.xyz);
 
 	v_out o;
 	o.hpos = mul(m_WVP, v.P);
 	o.tc0 = v.tc.xy;
 
 	o.w_P = mul(m_W, v.P).xyz;
-	o.w_T = mul(m_W, v.T).xyz;
-	o.w_B = mul(m_W, v.B).xyz;
-	o.w_N = mul((float3x3)m_W, unpack_bx2(v.Nh));
+	o.w_T = normalize(mul((float3x3)m_W, t_obj));
+	o.w_B = normalize(mul((float3x3)m_W, b_obj));
+	o.w_N = normalize(mul((float3x3)m_W, n_obj));
 
 	o.v_P = float4(mul(m_WV, v.P).xyz, v.Nh.w);
-	o.v_T = mul((float3x3)m_WV, v.T);
-	o.v_B = mul((float3x3)m_WV, v.B);
-	o.v_N = mul((float3x3)m_WV, unpack_bx2(v.Nh));
+	o.v_T = normalize(mul((float3x3)m_WV, t_obj));
+	o.v_B = normalize(mul((float3x3)m_WV, b_obj));
+	o.v_N = normalize(mul((float3x3)m_WV, n_obj));
 
 	o.ssp_jitter = float2(0, 0);
 

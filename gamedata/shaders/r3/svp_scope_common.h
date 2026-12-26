@@ -78,6 +78,13 @@ uniform float4 bus_s3ds_nvg;
 uniform float4 bus_s3ds_mark;
 uniform float4 bus_s3ds_marks;
 
+// Shader Bus tonemap console-variable lanes (auto-populated per frame by engine;
+// read as zero when Shader Bus is unavailable)
+uniform float4 bus_cvar_r2_tonemap;
+uniform float4 bus_cvar_r2_tonemap_middlegray;
+uniform float4 bus_cvar_r2_tonemap_lowlum;
+uniform float4 bus_cvar_r2_tonemap_amount;
+
 // Legacy 3DSS / console uniforms
 uniform float4 s3ds_param_1;
 uniform float4 s3ds_param_2;
