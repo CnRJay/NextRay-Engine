@@ -23,6 +23,9 @@
 #include "../../xrEngine/irenderable.h"
 #include "../../xrEngine/fmesh.h"
 
+#include <atomic>
+#include <mutex>
+
 class CRender : public IRender_interface, public pureFrame
 {
 public:
@@ -513,6 +516,7 @@ public:
 	virtual void ScreenshotAsyncBegin() override;
 	virtual void ScreenshotAsyncEnd(CMemoryWriter& memory_writer) override;
 	virtual void TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding) override;
+	void DrainPendingScreenshots(bool discardOnly = false);
 
 	virtual void rmNear() override;
 	virtual void rmFar() override;
@@ -535,6 +539,24 @@ protected:
 	virtual void ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer) override;
 
 private:
+	struct SPendingScreenshot
+	{
+		ScreenshotMode mode = SM_NORMAL;
+		xr_string resolvedPath;
+		bool wantPng = false;
+		bool wantBmp = false;
+		bool isCustomTake = false;
+		Fvector2 customDimensions{ 0.f, 0.f };
+		DxEncoding customEncoding = eDXE_A8R8G8B8;
+	};
+	void ProcessScreenshotRGBA(ScreenshotMode mode, LPCSTR resolvedPath, bool wantPng, bool wantBmp,
+		CMemoryWriter* memory_writer, const u8* rgba, u32 w, u32 h, bool useWin32Writer);
+	void ProcessCustomScreenshotRGBA(LPCSTR path, Fvector2 dimensions, DxEncoding encoding,
+		const u8* rgba, u32 w, u32 h, bool useWin32Writer);
+	std::mutex m_pendingScreenshotsLock;
+	xr_vector<SPendingScreenshot> m_pendingScreenshots;
+	std::atomic<bool> m_hasPendingScreenshots{ false };
+
 	xr_vector<D3D_SHADER_MACRO> m_ShaderOptions;
 	s32 m_skinning = -1;
 	bool m_ui3d_atlas_pending = false;

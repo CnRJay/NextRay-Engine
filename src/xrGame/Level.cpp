@@ -12,6 +12,7 @@
 #include "entity_alive.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
+#include "alife_storage_manager.h"
 #include "alife_world_engine.h"
 #include "ai_debug.h"
 #include "ShootingObject.h"
@@ -181,6 +182,8 @@ namespace crash_saving {
         xr_string path_ext = ".scop";
         path_mask.append("*").append(path_ext);
 
+        CALifeStorageManager::FlushPendingSave();
+
         FS_FileSet fset_temp;
         FS.file_list(fset_temp, "$game_saves$", FS_ListFiles | FS_RootOnly, path_mask.c_str());
 
@@ -229,6 +232,11 @@ namespace crash_saving {
         CLevel& level = Level();
         if (&level != nullptr)
         {
+            struct SCrashSaveGuard
+            {
+                SCrashSaveGuard() { CALifeStorageManager::SetInCrashSave(true); }
+                ~SCrashSaveGuard() { CALifeStorageManager::SetInCrashSave(false); }
+            } crash_guard;
             level.Send(net_packet, net_flags(1));
         }
 
@@ -300,6 +308,7 @@ extern CAI_Space* g_ai_space;
 CLevel::~CLevel()
 {
     PROF_EVENT("CLevel::~CLevel", PROF_CAT(Scene));
+    CALifeStorageManager::ShutdownAsyncSaver();
     //crash_saving::save_impl = nullptr; // CLevel not available, disable crash save
     xr_delete(g_player_hud);
     delete_data(m_script_attachments);
@@ -1193,6 +1202,7 @@ void CLevel::OnSoundEventRegistered(CObject* who, int type, const Fvector& posit
 void CLevel::OnFrame()
 {
 	PROF_EVENT("CLevel::OnFrame()", PROF_CAT(GameLogic));
+	CALifeStorageManager::PollCompletedSaves();
 
 	if (const CALifeSimulator* sim = ai().get_alife())
 	{

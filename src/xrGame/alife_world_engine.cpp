@@ -2256,27 +2256,27 @@ u32 CALifeWorldEngine::get_recent_event_count() const
 	return static_cast<u32>(m_events.size());
 }
 
-void CALifeWorldEngine::save_sidecar(LPCSTR save_name_with_ext) const
+void CALifeWorldEngine::snapshot_sidecar(LPCSTR save_name_with_ext, ALifeWorld::SSidecarSnapshot& out) const
 {
+	out.full_path[0] = 0;
+	out.bytes.clear();
+	out.delete_existing = false;
+	out.valid = false;
+
 	if (!save_name_with_ext || !save_name_with_ext[0])
 		return;
 
-	string_path sidecar_path;
-	make_sidecar_path(save_name_with_ext, sidecar_path);
+	make_sidecar_path(save_name_with_ext, out.full_path);
 
 	if (!g_alife_overhaul || !g_alife_sidecar_save)
 	{
-		if (FS.exist(sidecar_path))
-			FS.file_delete(sidecar_path);
+		out.delete_existing = true;
+		out.valid = true;
 		return;
 	}
 
 	const CGameGraph* gg = ai().get_game_graph();
 	if (!gg)
-		return;
-
-	IWriter* w = FS.w_open(sidecar_path);
-	if (!w)
 		return;
 
 	const ALife::_TIME_ID now = current_game_time();
@@ -2313,44 +2313,71 @@ void CALifeWorldEngine::save_sidecar(LPCSTR save_name_with_ext) const
 		}
 	}
 
-	w->w_u32(kSidecarMagic);
-	w->w_u32(kSidecarVersion);
-	w->w_u32(vertex_count);
-	w->w_u64(now);
+	CMemoryWriter w;
+	w.w_u32(kSidecarMagic);
+	w.w_u32(kSidecarVersion);
+	w.w_u32(vertex_count);
+	w.w_u64(now);
 
-	w->w_u32(static_cast<u32>(active_vertices.size()));
+	w.w_u32(static_cast<u32>(active_vertices.size()));
 	for (const auto& kv : active_vertices)
 	{
-		w->w_u32(kv.first);
-		w->w_float(kv.second.combat_heat);
-		w->w_float(kv.second.stalker_death_heat);
-		w->w_float(kv.second.mutant_death_heat);
-		w->w_float(kv.second.corpse_scent);
-		w->w_u8(kv.second.last_killer_kind);
-		w->w_s16(kv.second.last_victim_community);
-		w->w_u64(kv.second.last_update_time);
+		w.w_u32(kv.first);
+		w.w_float(kv.second.combat_heat);
+		w.w_float(kv.second.stalker_death_heat);
+		w.w_float(kv.second.mutant_death_heat);
+		w.w_float(kv.second.corpse_scent);
+		w.w_u8(kv.second.last_killer_kind);
+		w.w_s16(kv.second.last_victim_community);
+		w.w_u64(kv.second.last_update_time);
 	}
 
-	w->w_u32(static_cast<u32>(active_mems.size()));
+	w.w_u32(static_cast<u32>(active_mems.size()));
 	for (const auto& kv : active_mems)
 	{
-		w->w_u32(kv.first);
-		w->w_fvector3(kv.second.last_threat_pos);
-		w->w_u32(kv.second.last_enemy_id);
-		w->w_float(kv.second.threat_level);
-		w->w_u8(kv.second.level_id);
-		w->w_u8(kv.second.in_combat ? 1 : 0);
-		w->w_u8(kv.second.wounded ? 1 : 0);
-		w->w_u64(kv.second.recorded_game_time);
+		w.w_u32(kv.first);
+		w.w_fvector3(kv.second.last_threat_pos);
+		w.w_u32(kv.second.last_enemy_id);
+		w.w_float(kv.second.threat_level);
+		w.w_u8(kv.second.level_id);
+		w.w_u8(kv.second.in_combat ? 1 : 0);
+		w.w_u8(kv.second.wounded ? 1 : 0);
+		w.w_u64(kv.second.recorded_game_time);
 	}
 
-	w->w_u32(static_cast<u32>(autonomy_list.size()));
+	w.w_u32(static_cast<u32>(autonomy_list.size()));
 	for (const auto& kv : autonomy_list)
 	{
-		w->w_u32(kv.first);
-		w->w_u8(kv.second ? 1 : 0);
+		w.w_u32(kv.first);
+		w.w_u8(kv.second ? 1 : 0);
 	}
 
+	const u32 total_bytes = w.tell();
+	out.bytes.resize(total_bytes);
+	if (total_bytes > 0)
+		std::memcpy(out.bytes.data(), w.pointer(), total_bytes);
+	out.valid = true;
+}
+
+void CALifeWorldEngine::save_sidecar(LPCSTR save_name_with_ext) const
+{
+	ALifeWorld::SSidecarSnapshot snap;
+	snapshot_sidecar(save_name_with_ext, snap);
+	if (!snap.valid)
+		return;
+
+	if (snap.delete_existing)
+	{
+		if (FS.exist(snap.full_path))
+			FS.file_delete(snap.full_path);
+		return;
+	}
+
+	IWriter* w = FS.w_open(snap.full_path);
+	if (!w)
+		return;
+	if (!snap.bytes.empty())
+		w->w(snap.bytes.data(), static_cast<u32>(snap.bytes.size()));
 	FS.w_close(w);
 }
 

@@ -12,6 +12,8 @@
 
 class NET_Packet;
 
+extern BOOL g_async_quicksave;
+
 class CALifeStorageManager : public virtual CALifeSimulatorBase
 {
 	friend class CALifeUpdatePredicate;
@@ -32,6 +34,14 @@ public:
 	bool load(LPCSTR save_name = 0);
 	void save(LPCSTR save_name = 0, bool update_name = true);
 	void save(NET_Packet& net_packet);
+
+	static void FlushPendingSave();
+	static void ShutdownAsyncSaver();
+	static void PollCompletedSaves();
+	static bool HasPendingSave();
+	static u64  GetCompletedSaveEpoch();
+	static void SetInCrashSave(bool in_crash_save);
+	static bool IsInCrashSave();
 };
 
 #include "alife_storage_manager_inline.h"

@@ -10,6 +10,7 @@
 #include "script_debugger.h"
 #include "ai_debug.h"
 #include "alife_simulator.h"
+#include "alife_storage_manager.h"
 #include "alife_object_registry.h"
 #include "alife_spawn_registry.h"
 #include "game_cl_base.h"
@@ -1094,22 +1095,30 @@ void get_files_list(xr_vector<shared_str>& files, LPCSTR dir, LPCSTR file_ext, b
 		shared_str ext;
 		xr_vector<shared_str> files;
 		u32 updated_at = 0;
+		u64 save_epoch = 0;
 	};
 
 	static SFilesListCache cache;
+
+	const bool is_saves_dir = (0 == _stricmp(dir, "$game_saves$"));
+	const bool async_save_pending = is_saves_dir && CALifeStorageManager::HasPendingSave();
+	const u64 cur_save_epoch = is_saves_dir ? CALifeStorageManager::GetCompletedSaveEpoch() : 0;
 
 	// Tooltips call this every frame while typing. Avoid forcing a full file-system
 	// rescan each frame by caching results for a short period.
 	constexpr u32 kCacheLifetimeMs = 10000;
 
-	const bool same_request = (cache.dir == dir) && (cache.ext == file_ext);
-	const bool cache_valid = !force_rescan && same_request && (Device.dwTimeGlobal >= cache.updated_at) &&
+	const bool same_request = (cache.dir == dir) && (cache.ext == file_ext) && (!is_saves_dir || cache.save_epoch == cur_save_epoch);
+	const bool cache_valid = !force_rescan && !async_save_pending && same_request && (Device.dwTimeGlobal >= cache.updated_at) &&
 		(Device.dwTimeGlobal - cache.updated_at < kCacheLifetimeMs);
 	if (cache_valid)
 	{
 		files = cache.files;
 		return;
 	}
+
+	if (is_saves_dir)
+		CALifeStorageManager::PollCompletedSaves();
 
 	files.clear_not_free();
 
@@ -1138,10 +1147,14 @@ void get_files_list(xr_vector<shared_str>& files, LPCSTR dir, LPCSTR file_ext, b
 	}
 	FS.m_Flags.set(CLocatorAPI::flNeedCheck, FALSE);
 
-	cache.dir = dir;
-	cache.ext = file_ext;
-	cache.files = files;
-	cache.updated_at = Device.dwTimeGlobal;
+	if (!async_save_pending)
+	{
+		cache.dir = dir;
+		cache.ext = file_ext;
+		cache.files = files;
+		cache.updated_at = Device.dwTimeGlobal;
+		cache.save_epoch = cur_save_epoch;
+	}
 }
 
 #include "UIGameCustom.h"
@@ -1257,9 +1270,12 @@ public:
 #ifdef DEBUG
 		Msg("Screenshot overhead : %f milliseconds", timer.GetElapsed_sec()*1000.f);
 #endif
-		// Keep "save"/"load" autocomplete current right after saving.
-		xr_vector<shared_str> refreshed_saves;
-		get_files_list(refreshed_saves, "$game_saves$", SAVE_EXTENSION, true);
+		// Keep "save"/"load" autocomplete current right after saving without stalling async quick-saves.
+		if (!CALifeStorageManager::HasPendingSave())
+		{
+			xr_vector<shared_str> refreshed_saves;
+			get_files_list(refreshed_saves, "$game_saves$", SAVE_EXTENSION, true);
+		}
 	} //virtual void Execute
 
 	virtual void fill_tips(vecTips& tips, u32 mode)
@@ -1289,6 +1305,8 @@ public:
 			Log("! Specify file name!");
 			return;
 		}
+
+		CALifeStorageManager::FlushPendingSave();
 
 		if (!CSavedGameWrapper::saved_game_exist(saved_game))
 		{
@@ -1354,6 +1372,8 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
+		CALifeStorageManager::FlushPendingSave();
+
 		string_path saved_game = "";
 		if (args)
 		{
@@ -1404,6 +1424,8 @@ public:
 
 	virtual void Save(IWriter* F)
 	{
+		CALifeStorageManager::FlushPendingSave();
+
 		if (!*g_last_saved_game)
 			return;
 
@@ -3506,6 +3528,9 @@ void CCC_RegisterCommands()
 
 	extern BOOL g_alife_sidecar_save;
 	CMD4(CCC_Integer, "alife_sidecar_save", &g_alife_sidecar_save, 0, 1);
+
+	extern BOOL g_async_quicksave;
+	CMD4(CCC_Integer, "g_async_quicksave", &g_async_quicksave, 0, 1);
 
 	extern BOOL g_cam_stair_smooth;
 	CMD4(CCC_Integer, "cam_stair_smooth", &g_cam_stair_smooth, 0, 1);

@@ -15,6 +15,7 @@
 #include "game_graph.h"
 #include "alife_simulator_header.h"
 #include "alife_simulator.h"
+#include "alife_storage_manager.h"
 #include "alife_spawn_registry.h"
 
 extern LPCSTR alife_section;
@@ -29,6 +30,7 @@ LPCSTR CSavedGameWrapper::saved_game_full_name(LPCSTR saved_game_name, string_pa
 
 bool CSavedGameWrapper::saved_game_exist(LPCSTR saved_game_name)
 {
+	CALifeStorageManager::FlushPendingSave();
 	string_path file_name;
 	return (!!FS.exist(saved_game_full_name(saved_game_name, file_name)));
 }
@@ -50,6 +52,7 @@ bool CSavedGameWrapper::valid_saved_game(IReader& stream)
 
 bool CSavedGameWrapper::valid_saved_game(LPCSTR saved_game_name)
 {
+	CALifeStorageManager::FlushPendingSave();
 	string_path file_name;
 	if (!FS.exist(saved_game_full_name(saved_game_name, file_name)))
 		return (false);
@@ -92,6 +95,7 @@ static IReader* open_pack_with_guid(const xrGUID& guid)
 
 CSavedGameWrapper::CSavedGameWrapper(LPCSTR saved_game_name)
 {
+	CALifeStorageManager::FlushPendingSave();
 	string_path file_name;
 	saved_game_full_name(saved_game_name, file_name);
 	R_ASSERT3(FS.exist(file_name), "There is no saved game ", file_name);

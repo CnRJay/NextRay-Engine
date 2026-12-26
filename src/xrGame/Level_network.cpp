@@ -9,6 +9,7 @@
 #include "MainMenu.h"
 #include "space_restriction_manager.h"
 #include "ai_space.h"
+#include "alife_storage_manager.h"
 #include "script_engine.h"
 #include "stalker_animation_data_storage.h"
 #include "client_spawn_manager.h"
@@ -124,6 +125,7 @@ extern CUISequencer* g_tutorial2;
 void CLevel::net_Stop()
 {
 	Msg("- Disconnect");
+	CALifeStorageManager::FlushPendingSave();
 
 	// Reset weather pause state (e.g. if user exited Debug Weather Editor without clicking Resume)
 	if (g_pGamePersistent)

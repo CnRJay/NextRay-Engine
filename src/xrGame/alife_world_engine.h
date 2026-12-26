@@ -158,6 +158,14 @@ namespace ALifeWorld
 		float power = 10.f;
 		ALife::_TIME_ID cached_game_time = 0;
 	};
+
+	struct SSidecarSnapshot
+	{
+		string_path full_path{};
+		xr_vector<u8> bytes;
+		bool delete_existing = false;
+		bool valid = false;
+	};
 }
 
 class CALifeWorldEngine
@@ -272,6 +280,7 @@ public:
 	bool get_squad_autonomy(ALife::_OBJECT_ID squad_id) const;
 	u32 get_recent_event_count() const;
 
+	void snapshot_sidecar(LPCSTR save_name_with_ext, ALifeWorld::SSidecarSnapshot& out) const;
 	void save_sidecar(LPCSTR save_name_with_ext) const;
 	void load_sidecar(LPCSTR save_name_with_ext);
 };

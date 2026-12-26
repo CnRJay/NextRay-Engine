@@ -12,6 +12,7 @@
 #include "game_cl_base_weapon_usage_statistic.h"
 #include "ai_space.h"
 #include "saved_game_wrapper.h"
+#include "alife_storage_manager.h"
 #include "level_graph.h"
 #include "file_transfer.h"
 #include "message_filter.h"
@@ -331,6 +332,7 @@ void CLevel::ClientReceive()
 					P->r_stringZ_s(saved_name);
 					if (xr_strlen(saved_name) && ai().get_alife())
 					{
+						CALifeStorageManager::FlushPendingSave();
 						CSavedGameWrapper wrapper(saved_name);
 						const LPCSTR saved_level = wrapper.level_name();
 						const bool level_name_matches = (!saved_level || !saved_level[0] || (0 == _stricmp(saved_level, name().c_str())));

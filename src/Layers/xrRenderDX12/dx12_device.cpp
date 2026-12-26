@@ -534,6 +534,7 @@ namespace xrDX12
 
 	void CDx12Device::ReleaseSwapChainResources()
 	{
+		m_hasPresented.store(false, std::memory_order_release);
 		for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
 			m_backBuffers[i].Reset();
 		m_depthBuffer.Reset();
@@ -551,6 +552,7 @@ namespace xrDX12
 		m_debugLayerEnabled = enableDebugLayer;
 		m_deviceRemoved = false;
 		m_frameActive = false;
+		m_hasPresented.store(false, std::memory_order_release);
 
 		UINT factoryFlags = 0;
 		if (enableDebugLayer)
@@ -1186,6 +1188,8 @@ namespace xrDX12
 
 		m_lastPresentedBackBufferIndex = m_backBufferIndex;
 		hr = m_swapChain->Present(syncInterval, presentFlags);
+		if (SUCCEEDED(hr))
+			m_hasPresented.store(true, std::memory_order_release);
 #if XRCORE_PROFILER == PROFILER_OPTICK
 		OPTICK_GPU_FLIP(m_swapChain.Get());
 #endif
@@ -1632,6 +1636,8 @@ namespace xrDX12
 
 	ID3D12Resource* CDx12Device::GetLastPresentedBackBuffer() const
 	{
+		if (!m_hasPresented.load(std::memory_order_acquire))
+			return nullptr;
 		const uint32_t idx = (m_lastPresentedBackBufferIndex < kMaxFramesInFlight) ? m_lastPresentedBackBufferIndex : m_backBufferIndex;
 		return m_backBuffers[idx].Get();
 	}

@@ -302,6 +302,7 @@ extern xr_task_group level_load;
 void CALifeUpdateManager::load(LPCSTR game_name, bool no_assert, bool new_only)
 {
 	PROF_EVENT("Load Alife Simulator", PROF_CAT(Scene));
+	CALifeStorageManager::FlushPendingSave();
 	//	g_pGamePersistent->LoadTitle		("st_loading_alife_simulator");
 	g_pGamePersistent->LoadTitle();
 
@@ -340,6 +341,7 @@ void CALifeUpdateManager::reload(LPCSTR section)
 
 bool CALifeUpdateManager::load_game(LPCSTR game_name, bool no_assert)
 {
+	CALifeStorageManager::FlushPendingSave();
 	{
 		string_path temp, file_name;
 		strconcat(sizeof(temp), temp, game_name,SAVE_EXTENSION);

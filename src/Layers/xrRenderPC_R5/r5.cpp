@@ -388,6 +388,7 @@ void CRender::FlushDeferredDeletes()
 
 void CRender::destroy()
 {
+	DrainPendingScreenshots(true);
 	Device.seqFrame.Remove(this);
 	Device.ModelDefferClear = nullptr;
 	svp_stats::release();
@@ -442,7 +443,9 @@ void CRender::deleteTargets()
 
 void CRender::reset_begin()
 {
-	xrDX12::CDx12Device::Instance().FlushAllQueues();
+	auto& dev = xrDX12::CDx12Device::Instance();
+	dev.FlushAllQueues();
+	DrainPendingScreenshots(!Device.b_is_Ready || !dev.IsCreated() || dev.IsFrameActive() || dev.IsDeviceRemoved());
 	CDxrManagerDX12::Instance().OnDeviceResetBegin();
 	smap_cache_invalidate();
 	svp_stats::release();

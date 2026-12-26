@@ -433,6 +433,7 @@ void dxRenderDeviceRender::End()
 	const uint32_t syncInterval = psDeviceFlags.test(rsVSync) ? 1u : 0u;
 	dev.EndFrameAndPresent(syncInterval, 0);
 	CNvReflex::Instance().OnPostPresent(dev.GetDevice());
+	RImplementation.DrainPendingScreenshots();
 	bus_readback_poll();
 }
 

@@ -1,8 +1,36 @@
 #include "pch_script.h"
 #include "fs_registrator.h"
+#include "alife_storage_manager.h"
 #include "../xrcore/LocatorApi.h"
 
 using namespace luabind;
+
+namespace
+{
+	bool PathTouchesGameSaves(LPCSTR pathOrAlias)
+	{
+		if (!pathOrAlias || !pathOrAlias[0])
+			return false;
+		if (0 == _strnicmp(pathOrAlias, "$game_saves$", 12))
+			return true;
+		if (xr_FS)
+		{
+			if (FS_Path* P = FS.get_path("$game_saves$"))
+			{
+				const size_t savesLen = xr_strlen(P->m_Path);
+				if (savesLen > 0 && 0 == _strnicmp(pathOrAlias, P->m_Path, savesLen))
+					return true;
+			}
+		}
+		return false;
+	}
+
+	void MaybeFlushSavesForPath(LPCSTR pathOrAlias)
+	{
+		if (PathTouchesGameSaves(pathOrAlias))
+			CALifeStorageManager::FlushPendingSave();
+	}
+}
 
 LPCSTR get_file_age_str(CLocatorAPI* fs, LPCSTR nm);
 
@@ -135,6 +163,8 @@ public:
 
 FS_file_list_ex::FS_file_list_ex(LPCSTR path, u32 flags, LPCSTR mask)
 {
+	MaybeFlushSavesForPath(path);
+
 	FS_Path* P = FS.get_path(path);
 	if (!P)
 		return;
@@ -175,26 +205,94 @@ FS_file_list_ex file_list_open_ex(CLocatorAPI* fs, LPCSTR path, u32 flags, LPCST
 
 FS_file_list file_list_open_script(CLocatorAPI* fs, LPCSTR initial, u32 flags)
 {
+	MaybeFlushSavesForPath(initial);
 	return FS_file_list(fs->file_list_open(initial, flags));
 }
 
 FS_file_list file_list_open_script_2(CLocatorAPI* fs, LPCSTR initial, LPCSTR folder, u32 flags)
 {
+	MaybeFlushSavesForPath(initial);
+	MaybeFlushSavesForPath(folder);
 	return FS_file_list(fs->file_list_open(initial, folder, flags));
+}
+
+const CLocatorAPI::file* exist_script_1(CLocatorAPI* fs, LPCSTR fn)
+{
+	MaybeFlushSavesForPath(fn);
+	return fs->exist(fn);
+}
+
+const CLocatorAPI::file* exist_script_2(CLocatorAPI* fs, LPCSTR path, LPCSTR name)
+{
+	MaybeFlushSavesForPath(path);
+	return fs->exist(path, name);
+}
+
+IReader* r_open_script_1(CLocatorAPI* fs, LPCSTR fn)
+{
+	MaybeFlushSavesForPath(fn);
+	return fs->r_open(fn);
+}
+
+IReader* r_open_script_2(CLocatorAPI* fs, LPCSTR initial, LPCSTR name)
+{
+	MaybeFlushSavesForPath(initial);
+	return fs->r_open(initial, name);
+}
+
+void file_delete_script_1(CLocatorAPI* fs, LPCSTR full_path)
+{
+	MaybeFlushSavesForPath(full_path);
+	fs->file_delete(full_path);
+}
+
+void file_delete_script_2(CLocatorAPI* fs, LPCSTR path, LPCSTR nm)
+{
+	MaybeFlushSavesForPath(path);
+	fs->file_delete(path, nm);
+}
+
+void file_rename_script(CLocatorAPI* fs, LPCSTR src, LPCSTR dest, bool bOverwrite)
+{
+	MaybeFlushSavesForPath(src);
+	MaybeFlushSavesForPath(dest);
+	fs->file_rename(src, dest, bOverwrite);
+}
+
+void file_copy_script(CLocatorAPI* fs, LPCSTR src, LPCSTR dest)
+{
+	MaybeFlushSavesForPath(src);
+	MaybeFlushSavesForPath(dest);
+	fs->file_copy(src, dest);
+}
+
+int file_length_script(CLocatorAPI* fs, LPCSTR src)
+{
+	MaybeFlushSavesForPath(src);
+	return fs->file_length(src);
+}
+
+u32 get_file_age_script(CLocatorAPI* fs, LPCSTR nm)
+{
+	MaybeFlushSavesForPath(nm);
+	return fs->get_file_age(nm);
 }
 
 void dir_delete_script_2(CLocatorAPI* fs, LPCSTR path, LPCSTR nm, int remove_files)
 {
+	MaybeFlushSavesForPath(path);
 	fs->dir_delete(path, nm, remove_files);
 }
 
 void dir_delete_script(CLocatorAPI* fs, LPCSTR full_path, int remove_files)
 {
+	MaybeFlushSavesForPath(full_path);
 	fs->dir_delete(full_path, remove_files);
 }
 
 LPCSTR get_file_age_str(CLocatorAPI* fs, LPCSTR nm)
 {
+	MaybeFlushSavesForPath(nm);
 	time_t t = fs->get_file_age(nm);
 	struct tm* newtime;
 	newtime = localtime(&t);
@@ -266,23 +364,23 @@ void fs_registrator::script_register(lua_State* L)
 
 		.def("rescan_pathes", &rescan_pathes_script)
 
-		.def("file_delete", (void (CLocatorAPI::*)(LPCSTR, LPCSTR))(&CLocatorAPI::file_delete))
-		.def("file_delete", (void (CLocatorAPI::*)(LPCSTR))(&CLocatorAPI::file_delete))
+		.def("file_delete", &file_delete_script_2)
+		.def("file_delete", &file_delete_script_1)
 
 		.def("dir_delete", &dir_delete_script)
 		.def("dir_delete", &dir_delete_script_2)
 
-		.def("file_rename", &CLocatorAPI::file_rename)
-		.def("file_length", &CLocatorAPI::file_length)
-		.def("file_copy", &CLocatorAPI::file_copy)
+		.def("file_rename", &file_rename_script)
+		.def("file_length", &file_length_script)
+		.def("file_copy", &file_copy_script)
 
-		.def("exist", (const CLocatorAPI::file* (CLocatorAPI::*)(LPCSTR))(&CLocatorAPI::exist))
-		.def("exist", (const CLocatorAPI::file* (CLocatorAPI::*)(LPCSTR, LPCSTR))(&CLocatorAPI::exist))
+		.def("exist", &exist_script_1)
+		.def("exist", &exist_script_2)
 
-		.def("get_file_age", &CLocatorAPI::get_file_age)
+		.def("get_file_age", &get_file_age_script)
 		.def("get_file_age_str", &get_file_age_str)
-		.def("r_open", (IReader* (CLocatorAPI::*)(LPCSTR, LPCSTR))(&CLocatorAPI::r_open))
-		.def("r_open", (IReader* (CLocatorAPI::*)(LPCSTR))(&CLocatorAPI::r_open))
+		.def("r_open", &r_open_script_2)
+		.def("r_open", &r_open_script_1)
 		.def("r_close", (void (CLocatorAPI::*)(IReader*&))(&CLocatorAPI::r_close))
 
 		.def("w_open", (IWriter* (CLocatorAPI::*)(LPCSTR, LPCSTR))(&CLocatorAPI::w_open))

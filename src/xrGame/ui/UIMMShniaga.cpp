@@ -13,6 +13,7 @@
 #include <math.h>
 #include "../Actor.h"
 #include "../saved_game_wrapper.h"
+#include "../alife_storage_manager.h"
 #include "../login_manager.h"
 #include "MainMenu.h"
 
@@ -75,6 +76,7 @@ void CUIMMShniaga::InitShniaga(CUIXml& xml_doc, LPCSTR path)
 
 	if (!g_pGameLevel || !g_pGameLevel->bReady)
 	{
+		CALifeStorageManager::FlushPendingSave();
 		if (!*g_last_saved_game || !CSavedGameWrapper::valid_saved_game(g_last_saved_game))
 			CreateList(m_buttons, xml_doc, "menu_main");
 		else
