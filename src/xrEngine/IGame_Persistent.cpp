@@ -5,6 +5,7 @@
 
 #ifndef _EDITOR
 #include "environment.h"
+# include "thunderbolt.h"
 # include "x_ray.h"
 # include "IGame_Level.h"
 # include "XR_IOConsole.h"
@@ -164,6 +165,9 @@ void IGame_Persistent::Disconnect()
 {
 	ClearGrassTrailStamps();
 #ifndef _EDITOR
+	if (pEnvironment && pEnvironment->eff_Thunderbolt)
+		pEnvironment->eff_Thunderbolt->ResetFlash();
+
 	// clear "need to play" particles
 	destroy_particles(true);
 

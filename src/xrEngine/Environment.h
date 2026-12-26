@@ -363,7 +363,8 @@ public:
 	void RenderSky(bool only_MV = false);
 	void RenderClouds();
 	void RenderFlares();
-	void RenderLast();
+	void RenderLast(bool skip_rain = false);
+	void RenderThunderboltOnly();
 
 	bool SetWeatherFX(shared_str name);
 	bool StartWeatherFXFromTime(shared_str name, float time);

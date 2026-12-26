@@ -14,6 +14,7 @@ public:
 	virtual void Render(CEffect_Rain& owner);
 
 	virtual const Fsphere& GetDropBounds() const;
+	virtual bool GetSSFXRainParams(float& drop_speed, int& max_particles, float& rain_radius) const;
 
 private:
 	// Visualization	(rain)

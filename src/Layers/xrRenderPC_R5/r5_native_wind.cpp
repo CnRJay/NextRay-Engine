@@ -4,6 +4,7 @@
 #include "../xrRender/xrRender_console.h"
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
+#include "../../xrEngine/thunderbolt.h"
 
 extern int   ps_r4_native_graphics;
 extern int   ps_r4_native_wind;
@@ -49,19 +50,91 @@ void SR5ViewContext::Capture(u32 w, u32 h, bool svp, bool sunEnabled)
 	}
 
 	isUnderground = false;
-	if (g_pGamePersistent)
+	fWindDirection = 0.0f;
+	fWindStrength = 0.0f;
+	fWindStrengthFactor = 0.0f;
+	fRainDensity = 0.0f;
+	fWetness = 0.0f;
+	fSkyOpen = 1.0f;
+	fWaterIntensity = 0.0f;
+	vHemiColor.set(0.f, 0.f, 0.f);
+	vAmbientColor.set(0.f, 0.f, 0.f);
+	vFogColor.set(0.f, 0.f, 0.f);
+	fFogNear = 0.0f;
+	fFogFar = 20.0f;
+	bLightningActive = false;
+	vLightningDir.set(0.f, 1.f, 0.f);
+	vLightningColor.set(0.f, 0.f, 0.f);
+	vLightningCenter.set(0.f, 0.f, 0.f);
+	vLightningTop.set(0.f, 0.f, 0.f);
+	vLightningEnvelope.set(0.f, 0.f, 0.f, 0.f);
+
+	if (onRT && Device.m_rt_env.valid)
 	{
-		const CEnvDescriptorMixer& env = *g_pGamePersistent->Environment().CurrentEnv;
-		fWindDirection = env.wind_direction;
-		fWindStrength  = env.wind_velocity * 0.001f;
-		fRainDensity   = env.rain_density;
-		fWetness       = clampr(g_pGamePersistent->Environment().wetness_factor, 0.0f, 1.0f);
-		vHemiColor.set(env.hemi_color.x, env.hemi_color.y, env.hemi_color.z);
-		vAmbientColor.set(env.ambient.x, env.ambient.y, env.ambient.z);
-		vFogColor.set(env.fog_color.x, env.fog_color.y, env.fog_color.z);
-		fFogNear = env.fog_near;
-		fFogFar  = _max(env.fog_far, 20.0f);
+		const auto& snap = Device.m_rt_env;
+		fWindDirection      = snap.wind_direction;
+		fWindStrength       = snap.wind_velocity * 0.001f;
+		fWindStrengthFactor = snap.wind_strength_factor;
+		fRainDensity        = snap.rain_density;
+		fWetness            = clampr(snap.wetness_factor, 0.0f, 1.0f);
+		fSkyOpen            = clampr(snap.sky_open, 0.0f, 1.0f);
+		fWaterIntensity     = snap.water_intensity;
+		vHemiColor.set(snap.hemi_color.x, snap.hemi_color.y, snap.hemi_color.z);
+		vAmbientColor.set(snap.ambient.x, snap.ambient.y, snap.ambient.z);
+		vFogColor.set(snap.fog_color.x, snap.fog_color.y, snap.fog_color.z);
+		fFogNear = snap.fog_near;
+		fFogFar  = _max(snap.fog_far, 20.0f);
 		isUnderground = (vHemiColor.x + vHemiColor.y + vHemiColor.z < 0.02f) && (fRainDensity < 0.001f);
+
+		bLightningActive = snap.lightning.active;
+		if (bLightningActive)
+		{
+			vLightningDir    = snap.lightning.dirToBolt;
+			vLightningColor  = snap.lightning.flashColor;
+			vLightningCenter = snap.lightning.boltCenter;
+			vLightningTop    = snap.lightning.boltTop;
+			vLightningEnvelope.set(
+				snap.lightning.leader,
+				snap.lightning.returnStroke,
+				snap.lightning.bolt,
+				snap.lightning.afterglow);
+		}
+	}
+	else if (g_pGamePersistent)
+	{
+		CEnvironment& envObj = g_pGamePersistent->Environment();
+		if (envObj.CurrentEnv)
+		{
+			const CEnvDescriptorMixer& env = *envObj.CurrentEnv;
+			fWindDirection  = env.wind_direction;
+			fWindStrength   = env.wind_velocity * 0.001f;
+			fRainDensity    = env.rain_density;
+			fWaterIntensity = env.m_fWaterIntensity;
+			vHemiColor.set(env.hemi_color.x, env.hemi_color.y, env.hemi_color.z);
+			vAmbientColor.set(env.ambient.x, env.ambient.y, env.ambient.z);
+			vFogColor.set(env.fog_color.x, env.fog_color.y, env.fog_color.z);
+			fFogNear = env.fog_near;
+			fFogFar  = _max(env.fog_far, 20.0f);
+		}
+		fWindStrengthFactor = envObj.wind_strength_factor;
+		fWetness            = clampr(envObj.wetness_factor, 0.0f, 1.0f);
+		fSkyOpen            = clampr(envObj.sky_open, 0.0f, 1.0f);
+		isUnderground = (vHemiColor.x + vHemiColor.y + vHemiColor.z < 0.02f) && (fRainDensity < 0.001f);
+
+		if (envObj.eff_Thunderbolt)
+		{
+			SLightningFlashState ls{};
+			envObj.eff_Thunderbolt->GetFlashState(ls);
+			bLightningActive = ls.active;
+			if (bLightningActive)
+			{
+				vLightningDir    = ls.dirToBolt;
+				vLightningColor  = ls.flashColor;
+				vLightningCenter = ls.boltCenter;
+				vLightningTop    = ls.boltTop;
+				vLightningEnvelope.set(ls.leader, ls.returnStroke, ls.bolt, ls.afterglow);
+			}
+		}
 	}
 }
 

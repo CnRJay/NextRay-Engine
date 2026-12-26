@@ -45,6 +45,7 @@
 #include "IGame_Level.h"
 
 #include "Rain.h"
+#include "thunderbolt.h"
 #include "../Layers/xrRender/svp_console.h"
 #include "../Include/xrRender/UIRender.h"
 
@@ -646,6 +647,10 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.wind_strength_factor = env.wind_strength_factor;
 		m_rt_env.game_time = env.GetGameTime();
 		m_rt_env.wind_anim = env.wind_anim;
+		if (env.eff_Thunderbolt)
+			env.eff_Thunderbolt->GetFlashState(m_rt_env.lightning);
+		else
+			m_rt_env.lightning = SLightningFlashState{};
 
 		if (g_pGamePersistent->m_pGShaderConstants)
 		{
@@ -695,6 +700,7 @@ void CRenderDevice::SnapshotRenderFrame()
 	{
 		m_rt_env.grass_trail_stamp_count = 0;
 		m_rt_env.grass_trail_frame = u32(-1);
+		m_rt_env.lightning = SLightningFlashState{};
 		m_rt_env.valid = false;
 	}
 }

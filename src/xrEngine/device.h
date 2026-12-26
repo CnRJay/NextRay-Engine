@@ -200,6 +200,22 @@ struct SGrassTrailStamp
 static_assert(sizeof(SGrassTrailStamp) == 32, "SGrassTrailStamp must be 32 bytes");
 #endif
 
+#ifndef SLIGHTNINGFLASHSTATE_DEFINED
+#define SLIGHTNINGFLASHSTATE_DEFINED
+struct SLightningFlashState
+{
+	bool    active = false;
+	Fvector boltTop = { 0.f, 0.f, 0.f };
+	Fvector boltCenter = { 0.f, 0.f, 0.f };
+	Fvector dirToBolt = { 0.f, 1.f, 0.f }; // World-space unit vector from camera toward bolt (y > 0)
+	Fvector flashColor = { 0.f, 0.f, 0.f };
+	float   leader = 0.f;
+	float   returnStroke = 0.f;
+	float   bolt = 0.f;
+	float   afterglow = 0.f;
+};
+#endif
+
 class ENGINE_API CRenderDevice : public CRenderDeviceBase
 {
 public:
@@ -645,6 +661,8 @@ public:
 		SGrassTrailStamp grass_trail_stamps[kMaxGrassTrailStamps]{};
 		u32 grass_trail_stamp_count = 0;
 		u32 grass_trail_frame = u32(-1);
+
+		SLightningFlashState lightning{};
 	};
 	SRenderEnvSnapshot m_rt_env;
 

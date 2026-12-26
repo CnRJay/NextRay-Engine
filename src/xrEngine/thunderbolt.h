@@ -23,6 +23,22 @@ class ENGINE_API CLAItem;
 
 class CEnvironment;
 
+#ifndef SLIGHTNINGFLASHSTATE_DEFINED
+#define SLIGHTNINGFLASHSTATE_DEFINED
+struct SLightningFlashState
+{
+	bool    active = false;
+	Fvector boltTop = { 0.f, 0.f, 0.f };
+	Fvector boltCenter = { 0.f, 0.f, 0.f };
+	Fvector dirToBolt = { 0.f, 1.f, 0.f }; // World-space unit vector from camera toward bolt (y > 0)
+	Fvector flashColor = { 0.f, 0.f, 0.f };
+	float   leader = 0.f;
+	float   returnStroke = 0.f;
+	float   bolt = 0.f;
+	float   afterglow = 0.f;
+};
+#endif
+
 struct SThunderboltDesc
 {
 	// geom
@@ -92,7 +108,7 @@ protected:
 private:
 	Fmatrix current_xform;
 	Fvector3 current_direction;
-	xrCriticalSection m_render_cs;
+	mutable xrCriticalSection m_render_cs;
 
 	FactoryPtr<IThunderboltRender> m_pRender;
 
@@ -136,6 +152,9 @@ public:
 	void OnFrame(shared_str id, float period, float duration);
 	void Render();
 
+	void GetFlashState(SLightningFlashState& out) const;
+	void ResetFlash();
+
 	shared_str AppendDef(CEnvironment& environment, CInifile* pIni, CInifile* thunderbolts, LPCSTR sect);
 
 private:
@@ -149,6 +168,13 @@ private:
 	Fvector3 flash_fog_color;
 	Fvector3 flash_sun_dir;
 	bool flash_applied;
+
+	// AllWeatherJS multi-restrike lightning envelope state (guarded by m_render_cs)
+	SLightningFlashState m_flash_state;
+	Fvector3 m_flash_base_color;
+	float m_flash_age;
+	float m_stroke_strength;
+	bool m_restrike_late;
 };
 
 #endif //ThunderboltH

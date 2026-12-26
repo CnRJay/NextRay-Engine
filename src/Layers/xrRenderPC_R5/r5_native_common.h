@@ -29,10 +29,21 @@ struct SR5ViewContext
 	float fTimeSec = 0.0f;
 	float fWindDirection = 0.0f;
 	float fWindStrength = 0.25f;
+	float fWindStrengthFactor = 0.0f;
 	float fRainDensity = 0.0f;
 	float fWetness = 0.0f;
+	float fSkyOpen = 1.0f;
+	float fWaterIntensity = 0.0f;
 	float fFogNear = 10.0f;
 	float fFogFar = 250.0f;
+
+	// AllWeatherJS multi-restrike lightning flash snapshot (RT-safe)
+	bool     bLightningActive = false;
+	Fvector  vLightningDir{ 0.f, 1.f, 0.f };       // World-space unit vector from camera toward bolt (y > 0)
+	Fvector  vLightningColor{ 0.f, 0.f, 0.f };
+	Fvector  vLightningCenter{ 0.f, 0.f, 0.f };
+	Fvector  vLightningTop{ 0.f, 0.f, 0.f };
+	Fvector4 vLightningEnvelope{ 0.f, 0.f, 0.f, 0.f }; // (leader, returnStroke, bolt, afterglow)
 
 	u32  width = 0;
 	u32  height = 0;

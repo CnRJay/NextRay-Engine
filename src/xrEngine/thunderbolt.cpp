@@ -131,6 +131,12 @@ CEffect_Thunderbolt::CEffect_Thunderbolt()
 	flash_sun_dir.set(0.f, -1.f, 0.f);
 	flash_applied = false;
 
+	m_flash_state = SLightningFlashState{};
+	m_flash_base_color.set(0.85f, 0.92f, 1.0f);
+	m_flash_age = 2.4f;
+	m_stroke_strength = 1.0f;
+	m_restrike_late = false;
+
 	// geom
 	//hGeom_model.create (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, RCache.Vertex.Buffer(), RCache.Index.Buffer());
 	//hGeom_gradient.create(FVF::F_LIT,RCache.Vertex.Buffer(),RCache.QuadIB);
@@ -150,11 +156,81 @@ CEffect_Thunderbolt::CEffect_Thunderbolt()
 
 CEffect_Thunderbolt::~CEffect_Thunderbolt()
 {
+	ResetFlash();
 	for (CollectionVecIt d_it = collection.begin(); d_it != collection.end(); d_it++)
 		xr_delete(*d_it);
 	collection.clear();
 	//hGeom_model.destroy ();
 	//hGeom_gradient.destroy ();
+}
+
+namespace
+{
+	static constexpr float kLightningLeaderStart = -0.116f;
+	static constexpr float kLightningDurationEnd = 2.4f;
+
+	IC float LightningDecay(float t, float tau)
+	{
+		return (t < 0.f) ? 0.f : expf(-t / tau);
+	}
+
+	void EvaluateAllWeatherLightning(
+		float age,
+		float strength,
+		bool restrikeLate,
+		float& outLeader,
+		float& outReturnStroke,
+		float& outBolt,
+		float& outAfterglow)
+	{
+		if (age < kLightningLeaderStart || age >= kLightningDurationEnd)
+		{
+			outLeader = 0.f;
+			outReturnStroke = 0.f;
+			outBolt = 0.f;
+			outAfterglow = 0.f;
+			return;
+		}
+
+		if (age < 0.f)
+		{
+			const float l = clampr((age + 0.116f) / 0.116f, 0.f, 1.f);
+			outLeader = 0.066f * strength * l * l;
+			outBolt = strength * (0.008f + 0.041f * l) * l;
+			outReturnStroke = 0.f;
+			outAfterglow = 0.f;
+		}
+		else
+		{
+			const float b = age - (restrikeLate ? 0.143f : 0.154f);
+			const float c = age - (restrikeLate ? 0.379f : 0.307f);
+			const float F =
+				1.41f * LightningDecay(age, 0.052f) +
+				(restrikeLate ? 1.06f : 0.86f) * LightningDecay(b, 0.042f) +
+				(restrikeLate ? 0.73f : 0.32f) * LightningDecay(c, 0.064f);
+			outReturnStroke = strength * clampr(F, 0.f, 1.f);
+			outBolt = outReturnStroke;
+			const float rawAfterglow =
+				0.82f * (1.f - expf(-39.f * age)) * LightningDecay(age, 0.47f) +
+				0.19f * LightningDecay(b, 0.31f) +
+				0.17f * LightningDecay(c, 0.41f);
+			outAfterglow = strength * clampr(rawAfterglow, 0.f, 1.f) * clampr(1.8f * (2.4f - age), 0.f, 1.f);
+			outLeader = 0.f;
+		}
+	}
+}
+
+void CEffect_Thunderbolt::GetFlashState(SLightningFlashState& out) const
+{
+	xrCriticalSectionGuard guard(&m_render_cs);
+	out = m_flash_state;
+}
+
+void CEffect_Thunderbolt::ResetFlash()
+{
+	xrCriticalSectionGuard guard(&m_render_cs);
+	m_flash_age = kLightningDurationEnd;
+	m_flash_state = SLightningFlashState{};
 }
 
 shared_str CEffect_Thunderbolt::AppendDef(CEnvironment& environment, CInifile* pIni, CInifile* thunderbolts,
@@ -248,6 +324,46 @@ void CEffect_Thunderbolt::Bolt(shared_str id, float period, float lt)
 
 	next_dir.invert(); // for env-sun
 
+	// Sample peak color/intensity from color_anim for the AllWeatherJS multi-restrike envelope
+	Fvector next_flash_color = { 0.85f, 0.92f, 1.0f };
+	float next_stroke_strength = 1.0f;
+	if (next_desc->color_anim)
+	{
+		float bestPeak = 0.f;
+		Fvector bestColor = next_flash_color;
+		for (int s = 0; s <= 8; ++s)
+		{
+			int frame = 0;
+			const u32 uClr = next_desc->color_anim->CalculateRGB(float(s) / 8.f, frame);
+			Fvector c;
+			c.set(
+				clampr(float(color_get_R(uClr)) / 255.f, 0.f, 1.f),
+				clampr(float(color_get_G(uClr)) / 255.f, 0.f, 1.f),
+				clampr(float(color_get_B(uClr)) / 255.f, 0.f, 1.f));
+			const float peak = _max(c.x, _max(c.y, c.z));
+			if (peak > bestPeak)
+			{
+				bestPeak = peak;
+				bestColor = c;
+			}
+		}
+		if (bestPeak > EPS_S)
+		{
+			next_flash_color = bestColor;
+			next_stroke_strength = clampr(bestPeak, 0.7f, 1.0f);
+		}
+	}
+
+	// -next_dir points from camera toward the bolt (y > 0), matching SLightningFlashState::dirToBolt default {0,1,0}
+	Fvector next_dir_to_bolt;
+	next_dir_to_bolt.invert(next_dir);
+	if (next_dir_to_bolt.square_magnitude() > EPS_S)
+		next_dir_to_bolt.normalize();
+	else
+		next_dir_to_bolt.set(0.f, 1.f, 0.f);
+
+	const bool next_restrike_late = (::Random.randF() >= 0.5f);
+
 	{
 		xrCriticalSectionGuard guard(&m_render_cs);
 		current = next_desc;
@@ -259,6 +375,31 @@ void CEffect_Thunderbolt::Bolt(shared_str id, float period, float lt)
 		current_xform = next_xform;
 		current_direction = next_dir;
 		state = stWorking;
+
+		m_flash_age = kLightningLeaderStart;
+		m_restrike_late = next_restrike_late;
+		m_stroke_strength = next_stroke_strength;
+		m_flash_base_color = next_flash_color;
+		if (_valid(next_center) && _valid(pos) && _valid(next_size))
+		{
+			m_flash_state.active = true;
+			m_flash_state.boltCenter = next_center;
+			m_flash_state.boltTop = pos;
+			m_flash_state.dirToBolt = next_dir_to_bolt;
+			m_flash_state.flashColor = next_flash_color;
+			EvaluateAllWeatherLightning(
+				m_flash_age,
+				m_stroke_strength,
+				m_restrike_late,
+				m_flash_state.leader,
+				m_flash_state.returnStroke,
+				m_flash_state.bolt,
+				m_flash_state.afterglow);
+		}
+		else
+		{
+			m_flash_state = SLightningFlashState{};
+		}
 	}
 
 	float next_v = Random.randF();
@@ -360,6 +501,34 @@ void CEffect_Thunderbolt::OnFrame(shared_str id, float period, float duration)
 			flash_fog_color = environment.CurrentEnv->fog_color;
 			flash_sun_dir = environment.CurrentEnv->sun_dir;
 			flash_applied = true;
+		}
+	}
+
+	// Advance AllWeatherJS multi-restrike lightning envelope independently across [-0.116, 2.4)
+	{
+		xrCriticalSectionGuard guard(&m_render_cs);
+		if (m_flash_state.active)
+		{
+			if (!environment.m_paused && !Device.Paused() && Device.fTimeDelta > 0.f)
+				m_flash_age += Device.fTimeDelta;
+
+			if (m_flash_age >= kLightningDurationEnd)
+			{
+				m_flash_age = kLightningDurationEnd;
+				m_flash_state = SLightningFlashState{};
+			}
+			else
+			{
+				m_flash_state.flashColor = m_flash_base_color;
+				EvaluateAllWeatherLightning(
+					m_flash_age,
+					m_stroke_strength,
+					m_restrike_late,
+					m_flash_state.leader,
+					m_flash_state.returnStroke,
+					m_flash_state.bolt,
+					m_flash_state.afterglow);
+			}
 		}
 	}
 }

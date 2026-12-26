@@ -280,17 +280,13 @@ void CEffect_Rain::UpdateItems()
 	float _drop_speed = 1.0f;
 	int rain_max_particles = max_desired_items;
 	float rain_radius = source_radius;
-	float b_radius_wrap_sqr = _sqr((rain_radius * 1.5f));
 
-	// SSS Rain shader is available
-#if defined(USE_DX11)
-	if (RImplementation.o.ssfx_rain)
+	// SSS Rain shader is available (queried via IRainRender for both DX11 and DX12)
+	if (m_pRender)
 	{
-		_drop_speed = _max(ps_ssfx_rain_1.z, 0.05f);
-		rain_max_particles = ps_ssfx_rain_drops_setup.x;
-		rain_radius = ps_ssfx_rain_drops_setup.y;
+		m_pRender->GetSSFXRainParams(_drop_speed, rain_max_particles, rain_radius);
 	}
-#endif
+	float b_radius_wrap_sqr = _sqr((rain_radius * 1.5f));
 
 	u32 desired_items = iFloor(0.01f * (1.f + factor * r_rain_k) * float(rain_max_particles));
 

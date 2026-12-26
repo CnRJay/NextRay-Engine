@@ -206,14 +206,21 @@ void CEnvironment::RenderFlares()
 	eff_LensFlare->Render(FALSE, TRUE, TRUE);
 }
 
-void CEnvironment::RenderLast()
+void CEnvironment::RenderLast(bool skip_rain)
 {
 #ifndef _EDITOR
 	if (0 == g_pGameLevel) return;
 #endif
 	// 2
-	eff_Rain->Render();
-	eff_Thunderbolt->Render();
+	if (!skip_rain && eff_Rain)
+		eff_Rain->Render();
+	if (eff_Thunderbolt)
+		eff_Thunderbolt->Render();
+}
+
+void CEnvironment::RenderThunderboltOnly()
+{
+	RenderLast(true);
 }
 
 void CEnvironment::OnDeviceCreate()
@@ -253,6 +260,8 @@ void CEnvironment::OnDeviceCreate()
 
 void CEnvironment::OnDeviceDestroy()
 {
+	if (eff_Thunderbolt)
+		eff_Thunderbolt->ResetFlash();
 	m_pRender->OnDeviceDestroy();
 	/*
 	tsky0->surface_set (NULL);

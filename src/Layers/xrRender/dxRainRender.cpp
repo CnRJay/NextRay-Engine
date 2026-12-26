@@ -267,3 +267,17 @@ const Fsphere& dxRainRender::GetDropBounds() const
 {
 	return DM_Drop->bv_sphere;
 }
+
+bool dxRainRender::GetSSFXRainParams(float& drop_speed, int& max_particles, float& rain_radius) const
+{
+#if defined(USE_DX11) || defined(USE_DX12)
+	if (RImplementation.o.ssfx_rain)
+	{
+		drop_speed = _max(ps_ssfx_rain_1.z, 0.05f);
+		max_particles = _max(iFloor(ps_ssfx_rain_drops_setup.x), 0);
+		rain_radius = _max(ps_ssfx_rain_drops_setup.y, 1.0f);
+		return true;
+	}
+#endif
+	return false;
+}
