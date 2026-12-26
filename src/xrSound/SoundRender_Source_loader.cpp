@@ -127,7 +127,7 @@ namespace
 		const u8 channels = idPkt[11];
 		u32 rate = 0;
 		CopyMemory(&rate, idPkt + 12, sizeof(rate));
-		if (channels == 0 || rate != 44100)
+		if ((channels != 1 && channels != 2) || rate < 8000 || rate > 96000)
 			return false;
 
 		// ---- Page 1: Vorbis Comment Header (must start uncontinued and complete within Page 1) ----
@@ -276,9 +276,10 @@ bool CSoundRender_Source::LoadWave(LPCSTR pName, bool prefetch)
 		}
 		R_ASSERT3(ovi, "Invalid source info:", pname.c_str());
 
-		if (ovi->rate != 44100 || ovi->channels <= 0)
+		if ((ovi->channels != 1 && ovi->channels != 2) || ovi->rate < 8000 || ovi->rate > 96000)
 		{
-			Msg("! Warning: Invalid source rate/channels: %s", pname.c_str());
+			Msg("! Warning: Unsupported OGG channels/sample rate (%d ch, %ld Hz; supported: 1-2 ch, 8000-96000 Hz): %s",
+				ovi->channels, ovi->rate, pname.c_str());
 			ov_clear(&ovf);
 			FS.r_close(wave);
 			return false;

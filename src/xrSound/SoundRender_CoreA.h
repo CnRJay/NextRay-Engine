@@ -79,6 +79,9 @@ public:
 	int m_applied_hrtf = -1;
 	int m_failed_hrtf = -1;
 	float m_hrtf_retry_timer = 0.f;
+	bool m_has_direct_channels_remix = false;
+
+	bool has_direct_channels_remix() const { return m_has_direct_channels_remix; }
 
 	virtual void update_listener(const Fvector& P, const Fvector& D, const Fvector& N, float dt);
 

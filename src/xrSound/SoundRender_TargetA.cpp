@@ -5,6 +5,7 @@
 #include "soundrender_emitter.h"
 #include "soundrender_source.h"
 #include "../xrServerEntities/ai_sounds.h"
+#include <AL/alext.h>
 
 xr_vector<u8> g_target_temp_data;
 xr_vector<u8> g_target_temp_data_16;
@@ -323,6 +324,10 @@ void CSoundRender_TargetA::fill_parameters()
 	{
 		cache_relative = relative;
 		A_CHK(alSourcei(pSource, AL_SOURCE_RELATIVE, relative));
+		if (SoundRenderA && SoundRenderA->has_direct_channels_remix())
+		{
+			A_CHK(alSourcei(pSource, AL_DIRECT_CHANNELS_SOFT, relative ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE));
+		}
 	}
 
 	if (!cache_parameters_valid || cache_rolloff != psSoundRolloff)

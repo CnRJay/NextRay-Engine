@@ -3,6 +3,9 @@
 
 #include "SoundRender_SteamAudio.h"
 #include "SoundRender_Environment.h"
+#ifndef _INC_CPUID
+#include "../xrCore/cpuid.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -628,7 +631,34 @@ CSteamAudioSim::CSteamAudioSim()
 	, m_logged_missing(false)
 	, m_direct_source_count(0)
 	, m_last_active_direct_count(0)
+	, m_simd_level(steamaudio_abi::IPL_SIMDLEVEL_SSE2)
 {
+}
+
+int32_t CSteamAudioSim::select_simd_level(u32 cpu_features)
+{
+	using namespace steamaudio_abi;
+	// Cap at AVX2 for maximum Steam Audio v4.6.0 stability across CPUs.
+	if ((cpu_features & (_CPU_FEATURE_AVX2 | _CPU_FEATURE_FMA)) == (_CPU_FEATURE_AVX2 | _CPU_FEATURE_FMA))
+		return static_cast<int32_t>(IPL_SIMDLEVEL_AVX2);
+	if (cpu_features & _CPU_FEATURE_AVX)
+		return static_cast<int32_t>(IPL_SIMDLEVEL_AVX);
+	if (cpu_features & _CPU_FEATURE_SSE4_2)
+		return static_cast<int32_t>(IPL_SIMDLEVEL_SSE4);
+	return static_cast<int32_t>(IPL_SIMDLEVEL_SSE2);
+}
+
+const char* CSteamAudioSim::simd_level_name(int32_t simd_level)
+{
+	using namespace steamaudio_abi;
+	switch (static_cast<IPLSIMDLevel>(simd_level))
+	{
+	case IPL_SIMDLEVEL_AVX2: return "AVX2";
+	case IPL_SIMDLEVEL_AVX:  return "AVX";
+	case IPL_SIMDLEVEL_SSE4: return "SSE4";
+	case IPL_SIMDLEVEL_SSE2: return "SSE2";
+	default:                 return "SSE2";
+	}
 }
 
 CSteamAudioSim::~CSteamAudioSim()
@@ -836,7 +866,8 @@ bool CSteamAudioSim::initialize()
 	}
 
 	m_impl->dll = dll;
-	Msg("SOUND: SteamAudio: phonon.dll loaded (simulation-only: direct occlusion + parametric EFX reverb)");
+	Msg("SOUND: SteamAudio: phonon.dll loaded (SIMD=%s, simulation-only: direct occlusion + parametric EFX reverb)",
+		simd_level_name(m_simd_level));
 	return true;
 }
 
@@ -860,12 +891,14 @@ bool CSteamAudioSim::initialize_with_resolver(ProcResolverFn resolver, void* use
 
 	using namespace steamaudio_abi;
 
+	const int32_t selected_simd = select_simd_level(CPU::ID.feature);
+
 	IPLContextSettings ctx_settings{};
 	ctx_settings.version = IPL_VERSION;
 	ctx_settings.logCallback = nullptr;
 	ctx_settings.allocateCallback = nullptr;
 	ctx_settings.freeCallback = nullptr;
-	ctx_settings.simdLevel = IPL_SIMDLEVEL_AVX2;
+	ctx_settings.simdLevel = static_cast<IPLSIMDLevel>(selected_simd);
 	ctx_settings.flags = IPL_CONTEXTFLAGS_NONE;
 
 	if (impl->api.iplContextCreate(&ctx_settings, &impl->context) != IPL_STATUS_SUCCESS || !impl->context)
@@ -927,6 +960,7 @@ bool CSteamAudioSim::initialize_with_resolver(ProcResolverFn resolver, void* use
 	m_has_geometry = false;
 	m_direct_source_count = 0;
 	m_last_active_direct_count = 0;
+	m_simd_level = selected_simd;
 	return true;
 }
 
@@ -1236,25 +1270,42 @@ bool CSteamAudioSim::update_direct(const SDirectQuery* queries, u32 count, SDire
 	const u32 active_count = _min(batch_count, m_direct_source_count);
 	if (active_count == 0)
 		return false;
+	for (u32 i = active_count; i < count; ++i)
+	{
+		out_results[i].occlusion = 1.f;
+		out_results[i].hf_factor = 1.f;
+	}
 
 	using namespace steamaudio_abi;
 
 	IPLSimulationInputs inputs{};
 	inputs.flags = IPL_SIMULATIONFLAGS_DIRECT;
-	inputs.directFlags = static_cast<IPLDirectSimulationFlags>(
-		IPL_DIRECTSIMULATIONFLAGS_OCCLUSION | IPL_DIRECTSIMULATIONFLAGS_TRANSMISSION);
 	inputs.distanceAttenuationModel.type = IPL_DISTANCEATTENUATIONTYPE_DEFAULT;
 	inputs.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
-	inputs.occlusionType = IPL_OCCLUSIONTYPE_VOLUMETRIC;
-	inputs.numOcclusionSamples = kMaxOcclusionSamples;
-	inputs.numTransmissionRays = kNumTransmissionRays;
+
+	bool has_transmission[kMaxSteamSources]{};
 
 	for (u32 i = 0; i < active_count; ++i)
 	{
 		float origin_rh[3];
 		convert_point(queries[i].position, origin_rh);
 		inputs.source = make_identity_space_at(origin_rh);
+
+		const bool use_volumetric = (queries[i].occlusion_type == kOccVolumetric);
+		const IPLint32 occ_samples = use_volumetric
+			? clampr<IPLint32>(static_cast<IPLint32>(queries[i].num_samples), 1, kMaxOcclusionSamples)
+			: 1;
+		const IPLint32 trans_rays = clampr<IPLint32>(
+			static_cast<IPLint32>(queries[i].transmission_rays), 0, kNumTransmissionRays);
+		has_transmission[i] = (trans_rays > 0);
+
+		inputs.directFlags = has_transmission[i]
+			? static_cast<IPLDirectSimulationFlags>(IPL_DIRECTSIMULATIONFLAGS_OCCLUSION | IPL_DIRECTSIMULATIONFLAGS_TRANSMISSION)
+			: IPL_DIRECTSIMULATIONFLAGS_OCCLUSION;
+		inputs.occlusionType = use_volumetric ? IPL_OCCLUSIONTYPE_VOLUMETRIC : IPL_OCCLUSIONTYPE_RAYCAST;
 		inputs.occlusionRadius = (queries[i].radius > 0.01f) ? queries[i].radius : kDefaultOcclusionRadius;
+		inputs.numOcclusionSamples = occ_samples;
+		inputs.numTransmissionRays = trans_rays;
 		m_impl->api.iplSourceSetInputs(m_impl->direct_sources[i], IPL_SIMULATIONFLAGS_DIRECT, &inputs);
 	}
 
@@ -1281,21 +1332,26 @@ bool CSteamAudioSim::update_direct(const SDirectQuery* queries, u32 count, SDire
 	{
 		IPLSimulationOutputs outputs{};
 		outputs.direct.occlusion = 1.0f;
-		outputs.direct.transmission[0] = 1.0f;
-		outputs.direct.transmission[1] = 1.0f;
-		outputs.direct.transmission[2] = 1.0f;
+		outputs.direct.transmission[0] = 0.0f;
+		outputs.direct.transmission[1] = 0.0f;
+		outputs.direct.transmission[2] = 0.0f;
 
 		m_impl->api.iplSourceGetOutputs(m_impl->direct_sources[i], IPL_SIMULATIONFLAGS_DIRECT, &outputs);
 
 		const float raw_occ = is_finite_f32(outputs.direct.occlusion)
 			? clampr(outputs.direct.occlusion, 0.0f, 1.0f)
 			: 1.0f;
-		const float trans_mid = is_finite_f32(outputs.direct.transmission[1])
-			? clampr(outputs.direct.transmission[1], 0.0f, 1.0f)
-			: 0.0f;
-		const float trans_hf = is_finite_f32(outputs.direct.transmission[2])
-			? clampr(outputs.direct.transmission[2], 0.0f, 1.0f)
-			: 0.0f;
+		float trans_mid = 0.0f;
+		float trans_hf = 0.0f;
+		if (has_transmission[i])
+		{
+			trans_mid = is_finite_f32(outputs.direct.transmission[1])
+				? clampr(outputs.direct.transmission[1], 0.0f, 1.0f)
+				: 0.0f;
+			trans_hf = is_finite_f32(outputs.direct.transmission[2])
+				? clampr(outputs.direct.transmission[2], 0.0f, 1.0f)
+				: 0.0f;
+		}
 
 		// Physical direct + transmitted path energy (Steam Audio DirectEffect formulation)
 		const float combined_mid = clampr(raw_occ + (1.0f - raw_occ) * trans_mid, 0.0f, 1.0f);
@@ -1313,6 +1369,9 @@ bool CSteamAudioSim::query_direct_occlusion(const Fvector& pos, float occ_radius
 	SDirectQuery query{};
 	query.position = pos;
 	query.radius = (occ_radius > 0.01f) ? occ_radius : steamaudio_abi::kDefaultOcclusionRadius;
+	query.occlusion_type = kOccVolumetric;
+	query.num_samples = static_cast<u8>(steamaudio_abi::kMaxOcclusionSamples);
+	query.transmission_rays = static_cast<u8>(steamaudio_abi::kNumTransmissionRays);
 
 	SDirectResult result{ 1.0f, 1.0f };
 	if (!update_direct(&query, 1u, &result))

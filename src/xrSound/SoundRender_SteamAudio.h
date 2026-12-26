@@ -17,10 +17,19 @@ public:
 
 	using ProcResolverFn = void* (*)(const char* symbol_name, void* user_ctx);
 
+	enum EOcclusionTier : u8
+	{
+		kOccRaycast = 0,
+		kOccVolumetric = 1
+	};
+
 	struct SDirectQuery
 	{
 		Fvector position;
-		float radius; // volumetric occlusion sphere radius in meters (<= 0 uses default 0.35m)
+		float   radius = 0.35f; // volumetric occlusion sphere radius in meters (<= 0 uses default 0.35m)
+		u8      occlusion_type = kOccVolumetric;
+		u8      num_samples = 8;
+		u8      transmission_rays = 2;
 	};
 
 	struct SDirectResult
@@ -69,6 +78,10 @@ public:
 	// If out_simulated != nullptr, sets *out_simulated = true whenever Steam Audio ran (even if dry).
 	bool update_reflections(CSoundRender_Environment& out_env, bool* out_simulated = nullptr);
 
+	// Runtime CPUID SIMD level selection (exposed for deterministic unit testing).
+	static int32_t select_simd_level(u32 cpu_features);
+	static const char* simd_level_name(int32_t simd_level);
+
 	// Pure coordinate-conversion helpers (exposed for deterministic unit testing).
 	static void convert_point(const Fvector& xray_pt, float out_rh[3]);
 	static void convert_triangle_winding(u32 v0, u32 v1, u32 v2, int32_t out_indices[3]);
@@ -102,4 +115,5 @@ private:
 	bool m_logged_missing;
 	u32 m_direct_source_count;
 	u32 m_last_active_direct_count;
+	int32_t m_simd_level;
 };

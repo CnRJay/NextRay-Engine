@@ -515,6 +515,7 @@ void CSoundRender_CoreA::switch_device(LPCSTR device_name)
 
 		if (alcMakeContextCurrent(oldContext) == ALC_TRUE)
 		{
+			m_has_direct_channels_remix = (alIsExtensionPresent("AL_SOFT_direct_channels_remix") == AL_TRUE);
 			LoadEffect();
 			for (size_t it = 0; it < s_targets.size(); )
 			{
@@ -544,6 +545,7 @@ void CSoundRender_CoreA::switch_device(LPCSTR device_name)
 	m_applied_hrtf = psSoundHrtf;
 	m_failed_hrtf = -1;
 	m_hrtf_retry_timer = 0.f;
+	m_has_direct_channels_remix = (alIsExtensionPresent("AL_SOFT_direct_channels_remix") == AL_TRUE);
 	snd_device_name = deviceDesc.name;
 
 	alcDestroyContext(oldContext);
@@ -650,6 +652,7 @@ void CSoundRender_CoreA::_initialize(int stage)
 
 	// Set active context
 	AC_CHK(alcMakeContextCurrent(pContext));
+	m_has_direct_channels_remix = (alIsExtensionPresent("AL_SOFT_direct_channels_remix") == AL_TRUE);
 
 	// initialize listener
 	A_CHK(alListener3f (AL_POSITION,0.f,0.f,0.f));
@@ -778,6 +781,7 @@ void CSoundRender_CoreA::_clear()
 	s_targets_defer.clear();
 
 	DestroyEffect();
+	m_has_direct_channels_remix = false;
 
 	// Reset the current context to NULL and release context/device if initialized.
 	if (pContext)

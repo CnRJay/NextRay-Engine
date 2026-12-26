@@ -471,7 +471,9 @@ void CSoundRender_Core::update_steam_audio_direct_batch(const Fvector& P, float 
 	CSoundRender_Emitter* batch_emitters[CSteamAudioSim::kMaxSteamSources];
 	CSteamAudioSim::SDirectQuery queries[CSteamAudioSim::kMaxSteamSources];
 	CSteamAudioSim::SDirectResult results[CSteamAudioSim::kMaxSteamSources];
+	float batch_next_timers[CSteamAudioSim::kMaxSteamSources];
 	u32 batch_count = 0;
+	const float dt_clamped = _max(dt_sec, 0.f);
 
 	auto try_enqueue = [&](CSoundRender_Emitter* E)
 	{
@@ -492,13 +494,40 @@ void CSoundRender_Core::update_steam_audio_direct_batch(const Fvector& P, float 
 			return;
 		if (!_valid(E->p_source.position))
 			return;
+		const float dist_sqr = P.distance_to_sqr(E->p_source.position);
 		const float max_d = E->p_source.max_distance;
-		if (max_d > EPS_S && P.distance_to_sqr(E->p_source.position) > max_d * max_d)
+		if (max_d > EPS_S && dist_sqr > max_d * max_d)
 			return;
 
 		batch_emitters[batch_count] = E;
-		queries[batch_count].position = E->p_source.position;
-		queries[batch_count].radius = 0.35f;
+		CSteamAudioSim::SDirectQuery& q = queries[batch_count];
+		q.position = E->p_source.position;
+		q.radius = 0.35f;
+
+		constexpr float kNearDistSqr = 25.f * 25.f;
+		constexpr float kMidDistSqr  = 70.f * 70.f;
+		if (dist_sqr < kNearDistSqr)
+		{
+			q.occlusion_type = CSteamAudioSim::kOccVolumetric;
+			q.num_samples = 8;
+			q.transmission_rays = 2;
+			batch_next_timers[batch_count] = 0.033f + dt_clamped;
+		}
+		else if (dist_sqr <= kMidDistSqr)
+		{
+			q.occlusion_type = CSteamAudioSim::kOccRaycast;
+			q.num_samples = 1;
+			q.transmission_rays = 1;
+			batch_next_timers[batch_count] = 0.067f + dt_clamped;
+		}
+		else
+		{
+			q.occlusion_type = CSteamAudioSim::kOccRaycast;
+			q.num_samples = 1;
+			q.transmission_rays = 0;
+			batch_next_timers[batch_count] = 0.200f + dt_clamped;
+		}
+
 		++batch_count;
 	};
 
@@ -527,7 +556,6 @@ void CSoundRender_Core::update_steam_audio_direct_batch(const Fvector& P, float 
 	const bool ok = m_steam_audio.update_direct(queries, batch_count, results);
 	if (ok)
 	{
-		const float next_timer = 0.05f + _max(dt_sec, 0.f);
 		for (u32 i = 0; i < batch_count; ++i)
 		{
 			float occ = results[i].occlusion;
@@ -535,7 +563,7 @@ void CSoundRender_Core::update_steam_audio_direct_batch(const Fvector& P, float 
 				occ *= get_som_occlusion(P, queries[i].position);
 			batch_emitters[i]->m_cached_occ = occ;
 			batch_emitters[i]->m_cached_occ_hf = results[i].hf_factor;
-			batch_emitters[i]->m_occ_timer = next_timer;
+			batch_emitters[i]->m_occ_timer = batch_next_timers[i];
 		}
 		m_occlusion_queries += batch_count;
 		if (batch_start)
