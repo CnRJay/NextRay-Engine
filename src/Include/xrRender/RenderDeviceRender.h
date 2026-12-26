@@ -68,6 +68,15 @@ public:
 	virtual bool IsLowLatencyFrameLimitActive() const { return false; }
 
 	virtual bool SwitchOutputMonitor(HMONITOR hTargetMon, HWND hWnd, u32 g_screenmode, u32& vidModeW, u32& vidModeH) { return false; }
+
+	struct SRenderTelemetrySnapshot
+	{
+		u64 vramUsedBytes = 0;
+		u64 vramBudgetBytes = 0;
+		u32 drawCalls = 0;
+		u32 primitives = 0;
+	};
+	virtual bool GetFrameTelemetry(SRenderTelemetrySnapshot& /*out*/) const { return false; }
 };
 
 #endif	//	RenderDeviceRender_included

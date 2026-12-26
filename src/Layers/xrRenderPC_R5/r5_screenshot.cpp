@@ -294,23 +294,51 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 		return;
 	}
 
+	// Sanitize caller-supplied filename (strip path separators, ':', '..', and leading dots)
+	auto sanitizeScreenshotName = [](LPCSTR rawName, char* outBuf, size_t outSize) -> bool
+	{
+		if (!rawName || !rawName[0] || !outBuf || outSize < 6)
+			return false;
+		const char* base = rawName;
+		for (const char* p = rawName; *p; ++p)
+		{
+			if (*p == '/' || *p == '\\' || *p == ':')
+				base = p + 1;
+		}
+		size_t out = 0;
+		for (const char* p = base; *p && out + 1 < outSize; ++p)
+		{
+			const unsigned char c = static_cast<unsigned char>(*p);
+			const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+				(c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+			if (!safe)
+				continue;
+			if (c == '.' && (out == 0 || outBuf[out - 1] == '.'))
+				continue;
+			outBuf[out++] = static_cast<char>(c);
+		}
+		while (out > 0 && outBuf[out - 1] == '.')
+			--out;
+		outBuf[out] = 0;
+		return out > 0;
+	};
+
 	// Normal F12 screenshot -> $screenshots$/*.jpg / .png / .bmp (matching DX11 ps_r_screenshot_token)
 	string_path buf;
-	const char* ext = (ps_r_screenshot_token == 0) ? "jpg" : ((ps_r_screenshot_token == 1) ? "png" : "bmp");
-	if (name && name[0])
-	{
-		xr_strcpy(buf, name);
-	}
-	else
+	const char* defaultExt = (ps_r_screenshot_token == 0) ? "jpg" : ((ps_r_screenshot_token == 1) ? "png" : "bmp");
+	if (!sanitizeScreenshotName(name, buf, sizeof(buf)))
 	{
 		string64 t_stemp;
 		xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).%s",
 			Core.UserName, timestamp(t_stemp),
-			(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu", ext);
+			(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu", defaultExt);
 	}
 
-	const bool wantPng = (strstr(buf, ".png") != nullptr) || (mode == SM_FOR_LEVELMAP) || (mode == SM_FOR_CUBEMAP);
-	const bool wantBmp = (strstr(buf, ".bmp") != nullptr);
+	const char* ext = strrchr(buf, '.');
+	const bool wantPng = (mode == SM_FOR_LEVELMAP) || (mode == SM_FOR_CUBEMAP) ||
+		(ext && _stricmp(ext, ".png") == 0) || (!ext && ps_r_screenshot_token == 1);
+	const bool wantBmp = !wantPng && ((ext && (_stricmp(ext, ".bmp") == 0 || _stricmp(ext, ".tga") == 0)) ||
+		(!ext && ps_r_screenshot_token == 2));
 	const GUID containerFmt = wantPng ? GUID_ContainerFormatPng
 		: (wantBmp ? GUID_ContainerFormatBmp : GUID_ContainerFormatJpeg);
 
@@ -326,11 +354,17 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			string_path fullPath;
 			FS.update_path(fullPath, "$screenshots$", buf);
 			IWriter* fs = FS.w_open(fullPath);
-			if (fs)
+			if (fs && fs->valid())
 			{
 				fs->w(encoded.data(), static_cast<u32>(encoded.size()));
 				FS.w_close(fs);
 				Msg("* [DX12 R5] Saved screenshot: %s (%ux%u)", fullPath, w, h);
+			}
+			else
+			{
+				if (fs)
+					FS.w_close(fs);
+				Msg("! [DX12 R5] Failed to save screenshot: %s", fullPath);
 			}
 		}
 	}

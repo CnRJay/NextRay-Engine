@@ -1,0 +1,95 @@
+-- NextRay Automated Regression Capture Helper
+-- Locks deterministic weather & time of day, optionally plays a timedemo,
+-- and triggers the engine-side `reg_bench` command (DX11 & DX12 compatible).
+--
+-- Example console/Lua usage:
+--   nextray_regression.run_capture("dx12_dxr_dlss", 300, 60, "w_clear1", 12, nil, 1)
+
+local function sanitize_tag(tag)
+    if not tag or tag == "" then
+        return "default"
+    end
+    local s = tostring(tag):gsub("[^%w_%-]", "_"):gsub("_+$", "")
+    return (s ~= "" and s) or "default"
+end
+
+local function lock_time_to_hour(target_hour)
+    if not (level and level.present and level.present()) then
+        printf("! [nextray_regression] no active level")
+        return false
+    end
+    local h = tonumber(target_hour)
+    if not h then
+        return true
+    end
+    h = math.floor(h) % 24
+    if level.get_time_hours and level.get_time_minutes and level.change_game_time then
+        local cur_h = level.get_time_hours()
+        local cur_m = level.get_time_minutes()
+        local delta_h = (h - cur_h) % 24
+        local delta_m = -cur_m
+        if delta_m < 0 then
+            delta_m = delta_m + 60
+            delta_h = (delta_h - 1) % 24
+        end
+        if delta_h ~= 0 or delta_m ~= 0 then
+            level.change_game_time(0, delta_h, delta_m)
+        end
+    end
+    if level.set_time_factor then
+        level.set_time_factor(0)
+    else
+        local con = get_console()
+        if con then
+            con:execute("time_factor 0")
+        end
+    end
+    return true
+end
+
+function build_cmd(tag, frames, warmup, quit_on_done)
+    local safe_tag = sanitize_tag(tag)
+    local f = math.max(1, math.min(10000, math.floor(tonumber(frames) or 300)))
+    local w = math.max(0, math.min(3600, math.floor(tonumber(warmup) or 60)))
+    local q = (quit_on_done == true or tonumber(quit_on_done) == 1) and 1 or 0
+    return string.format("reg_bench %d %d %s %d", f, w, safe_tag, q)
+end
+
+function run_capture(tag, frames, warmup, weather, hour, demo_name, quit_on_done)
+    if not (level and level.present and level.present()) then
+        printf("! [nextray_regression] no active level")
+        return false
+    end
+
+    local con = get_console()
+    if not con then
+        printf("! [nextray_regression] console unavailable")
+        return false
+    end
+
+    if weather and weather ~= "" and level.set_weather then
+        level.set_weather(tostring(weather), true)
+    end
+
+    if hour ~= nil then
+        lock_time_to_hour(hour)
+    elseif level.set_time_factor then
+        level.set_time_factor(0)
+    end
+
+    if demo_name and demo_name ~= "" then
+        con:execute("demo_play " .. tostring(demo_name))
+    end
+
+    local cmd = build_cmd(tag, frames, warmup, quit_on_done)
+    printf("* [nextray_regression] executing: %s", cmd)
+    con:execute(cmd)
+    return true
+end
+
+function stop()
+    local con = get_console()
+    if con then
+        con:execute("reg_bench stop")
+    end
+end

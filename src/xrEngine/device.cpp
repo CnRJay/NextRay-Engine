@@ -22,7 +22,9 @@
 #include "discord\discord.h"
 #include "render.h"
 #include "renderdoc_integration.h"
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <process.h>
 
 // must be defined before include of FS_impl.h
@@ -803,6 +805,25 @@ void CRenderDevice::on_idle()
 		g_SASH.StartBenchmark();
 	}
 
+	if (m_reg_bench.active)
+	{
+		if (m_reg_bench.startedInLevel && !g_pGameLevel)
+		{
+			StopRegressionBench();
+		}
+		else if (b_is_Active && !dwPrecacheFrame && !Paused())
+		{
+			TickRegressionBench();
+			if (!m_reg_bench.active && m_reg_bench.quitOnDone)
+				return;
+		}
+		else
+		{
+			// Reset QPC anchor while paused/inactive/precaching so resuming never records a giant spike.
+			m_reg_bench.lastTickQpc = 0;
+		}
+	}
+
 	// Pre-input frame pacing & low-latency synchronization (runs BEFORE FrameMove() / mouse poll
 	// so sleep/cap waits never add latency between mouse motion and frame presentation).
 	if (frame_record_on)
@@ -1397,6 +1418,452 @@ void CRenderDevice::Screenshot()
 	PROF_EVENT(PROF_CAT(IO));
 	FlushRenderThread();
 	Render->Screenshot();
+}
+
+namespace
+{
+	static void SanitizeBenchTag(LPCSTR src, char* dst, size_t dstSize, LPCSTR fallback)
+	{
+		size_t out = 0;
+		if (src && src[0])
+		{
+			for (const char* p = src; *p && out + 1 < dstSize; ++p)
+			{
+				const unsigned char c = static_cast<unsigned char>(*p);
+				if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+					dst[out++] = static_cast<char>(c);
+				else
+					dst[out++] = '_';
+			}
+		}
+		while (out > 0 && dst[out - 1] == '_')
+			--out;
+		if (out == 0)
+			xr_strcpy(dst, dstSize, fallback);
+		else
+			dst[out] = 0;
+	}
+
+	static xr_string JsonEscape(LPCSTR s)
+	{
+		xr_string out;
+		if (!s)
+			return out;
+		out.reserve(xr_strlen(s) + 8);
+		for (const char* p = s; *p; ++p)
+		{
+			const unsigned char c = static_cast<unsigned char>(*p);
+			switch (c)
+			{
+			case '"':  out += "\\\""; break;
+			case '\\': out += "\\\\"; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (c < 0x20)
+				{
+					char buf[8];
+					xr_sprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+					out += buf;
+				}
+				else
+				{
+					out.push_back(static_cast<char>(c));
+				}
+				break;
+			}
+		}
+		return out;
+	}
+
+	static double FiniteOrZero(double v)
+	{
+		return std::isfinite(v) ? v : 0.0;
+	}
+
+	static double ComputePercentileSorted(const xr_vector<float>& sorted, double p)
+	{
+		if (sorted.empty())
+			return 0.0;
+		if (sorted.size() == 1)
+			return static_cast<double>(sorted[0]);
+		const size_t n = static_cast<size_t>(sorted.size());
+		const double pos = clampr(p, 0.0, 1.0) * static_cast<double>(n - 1);
+		const size_t lo = static_cast<size_t>(std::floor(pos));
+		const size_t hi = (lo + 1 < n) ? (lo + 1) : (n - 1);
+		const double frac = pos - static_cast<double>(lo);
+		return static_cast<double>(sorted[lo]) * (1.0 - frac) + static_cast<double>(sorted[hi]) * frac;
+	}
+
+	static int QueryConsoleIntOrDefault(LPCSTR name, int defVal)
+	{
+		if (!Console || !name || !Console->GetCommand(name))
+			return defVal;
+		int mn = 0, mx = 0;
+		return Console->GetInteger(name, mn, mx);
+	}
+
+	static LPCSTR UpscalerModeName(int mode)
+	{
+		switch (mode)
+		{
+		case 1: return "taa";
+		case 2: return "dlss";
+		case 3: return "fsr";
+		default: return "off";
+		}
+	}
+}
+
+void CRenderDevice::StartRegressionBench(u32 frames, u32 warmup, LPCSTR tag, bool quitOnDone, bool captureScreenshot)
+{
+	m_reg_bench.active = true;
+	m_reg_bench.quitOnDone = quitOnDone;
+	m_reg_bench.captureScreenshot = captureScreenshot;
+	m_reg_bench.startedInLevel = (g_pGameLevel != nullptr);
+	m_reg_bench.targetFrames = clampr<u32>(frames, 1u, 10000u);
+	m_reg_bench.warmupFrames = clampr<u32>(warmup, 0u, 3600u);
+	m_reg_bench.warmupElapsedFrames = 0;
+	m_reg_bench.warmupElapsedSec = 0.0;
+	m_reg_bench.lastTickQpc = 0;
+	m_reg_bench.sumDtSec = 0.0;
+	m_reg_bench.sumDrawCalls = 0;
+	m_reg_bench.sumPrimitives = 0;
+	m_reg_bench.lastVramUsedBytes = 0;
+	m_reg_bench.peakVramUsedBytes = 0;
+	m_reg_bench.vramBudgetBytes = 0;
+	m_reg_bench.spikeTotalCount = 0;
+	SanitizeBenchTag(tag, m_reg_bench.tag, sizeof(m_reg_bench.tag), "default");
+
+	m_reg_bench.frameTimesMs.clear();
+	m_reg_bench.frameTimesMs.reserve(m_reg_bench.targetFrames);
+	m_reg_bench.spikes.clear();
+	m_reg_bench.spikes.reserve(SRegBenchState::MAX_SPIKES);
+
+	Msg("* [reg_bench] Started tag='%s' (frames=%u, warmup=%u, quit_on_done=%d)",
+		m_reg_bench.tag, m_reg_bench.targetFrames, m_reg_bench.warmupFrames, m_reg_bench.quitOnDone ? 1 : 0);
+}
+
+void CRenderDevice::StopRegressionBench()
+{
+	if (!m_reg_bench.active)
+		return;
+	Msg("* [reg_bench] Cancelled tag='%s' (%u/%u frames recorded)",
+		m_reg_bench.tag, static_cast<u32>(m_reg_bench.frameTimesMs.size()), m_reg_bench.targetFrames);
+	m_reg_bench.active = false;
+	m_reg_bench.quitOnDone = false;
+	m_reg_bench.frameTimesMs.clear();
+	m_reg_bench.spikes.clear();
+}
+
+void CRenderDevice::TickRegressionBench()
+{
+	if (!m_reg_bench.active)
+		return;
+
+	const u64 nowQpc = CPU::QPC();
+	if (m_reg_bench.lastTickQpc == 0)
+	{
+		m_reg_bench.lastTickQpc = nowQpc;
+		return;
+	}
+
+	double dtSec = 0.0;
+	if (nowQpc > m_reg_bench.lastTickQpc && CPU::qpc_freq > 0)
+		dtSec = static_cast<double>(nowQpc - m_reg_bench.lastTickQpc) / static_cast<double>(CPU::qpc_freq);
+	else if (fTimeDelta > 0.f)
+		dtSec = static_cast<double>(fTimeDelta);
+	m_reg_bench.lastTickQpc = nowQpc;
+
+	// Warmup phase: wait for both warmup frame count AND >= 0.5s settling time when warmup > 0
+	// so shaders/PSOs & temporal histories (TAA/froxels/exposure/SVGF) stabilize before recording.
+	if (m_reg_bench.warmupFrames > 0 &&
+		(m_reg_bench.warmupElapsedFrames < m_reg_bench.warmupFrames || m_reg_bench.warmupElapsedSec < 0.5))
+	{
+		++m_reg_bench.warmupElapsedFrames;
+		m_reg_bench.warmupElapsedSec += dtSec;
+		return;
+	}
+
+	// Recording phase
+	const float dtMs = static_cast<float>(dtSec * 1000.0);
+	m_reg_bench.frameTimesMs.push_back(dtMs);
+	m_reg_bench.sumDtSec += dtSec;
+
+	if (dtMs > 16.7f)
+	{
+		++m_reg_bench.spikeTotalCount;
+		if (m_reg_bench.spikes.size() < SRegBenchState::MAX_SPIKES)
+		{
+			SRegBenchSpike sp;
+			sp.frame = static_cast<u32>(m_reg_bench.frameTimesMs.size());
+			sp.dtMs = dtMs;
+			sp.camPos = vCameraPosition;
+			m_reg_bench.spikes.push_back(sp);
+		}
+	}
+
+	if (m_pRender)
+	{
+		IRenderDeviceRender::SRenderTelemetrySnapshot tel{};
+		if (m_pRender->GetFrameTelemetry(tel))
+		{
+			m_reg_bench.sumDrawCalls += tel.drawCalls;
+			m_reg_bench.sumPrimitives += tel.primitives;
+			m_reg_bench.lastVramUsedBytes = tel.vramUsedBytes;
+			if (tel.vramUsedBytes > m_reg_bench.peakVramUsedBytes)
+				m_reg_bench.peakVramUsedBytes = tel.vramUsedBytes;
+			if (tel.vramBudgetBytes > 0)
+				m_reg_bench.vramBudgetBytes = tel.vramBudgetBytes;
+		}
+	}
+
+	if (m_reg_bench.frameTimesMs.size() < m_reg_bench.targetFrames)
+		return;
+
+	// Finalize benchmark: drain decoupled Render Thread before screenshot & final telemetry query.
+	FlushRenderThread();
+
+	if (m_pRender)
+	{
+		IRenderDeviceRender::SRenderTelemetrySnapshot tel{};
+		if (m_pRender->GetFrameTelemetry(tel))
+		{
+			m_reg_bench.lastVramUsedBytes = tel.vramUsedBytes;
+			if (tel.vramUsedBytes > m_reg_bench.peakVramUsedBytes)
+				m_reg_bench.peakVramUsedBytes = tel.vramUsedBytes;
+			if (tel.vramBudgetBytes > 0)
+				m_reg_bench.vramBudgetBytes = tel.vramBudgetBytes;
+		}
+	}
+
+	string_path shotFile{};
+	string_path shotFullPath{};
+	if (m_reg_bench.captureScreenshot && ::Render)
+	{
+		xr_sprintf(shotFile, sizeof(shotFile), "regression_%s.png", m_reg_bench.tag);
+		::Render->Screenshot(IRender_interface::SM_NORMAL, shotFile);
+		FS.update_path(shotFullPath, "$screenshots$", shotFile);
+	}
+
+	const size_t n = m_reg_bench.frameTimesMs.size();
+	xr_vector<float> sorted = m_reg_bench.frameTimesMs;
+	std::sort(sorted.begin(), sorted.end());
+
+	const double avgFps = (m_reg_bench.sumDtSec > 0.0) ? (static_cast<double>(n) / m_reg_bench.sumDtSec) : 0.0;
+	const double avgMs = (n > 0) ? ((m_reg_bench.sumDtSec * 1000.0) / static_cast<double>(n)) : 0.0;
+	const double minMs = sorted.empty() ? 0.0 : static_cast<double>(sorted.front());
+	const double p50Ms = ComputePercentileSorted(sorted, 0.50);
+	const double p95Ms = ComputePercentileSorted(sorted, 0.95);
+	const double p99Ms = ComputePercentileSorted(sorted, 0.99);
+	const double maxMs = sorted.empty() ? 0.0 : static_cast<double>(sorted.back());
+
+	const double avgDrawCalls = (n > 0) ? (static_cast<double>(m_reg_bench.sumDrawCalls) / static_cast<double>(n)) : 0.0;
+	const double avgPrimitives = (n > 0) ? (static_cast<double>(m_reg_bench.sumPrimitives) / static_cast<double>(n)) : 0.0;
+	constexpr double kInvMB = 1.0 / (1024.0 * 1024.0);
+	const double vramUsedMB = static_cast<double>(m_reg_bench.lastVramUsedBytes) * kInvMB;
+	const double vramPeakMB = static_cast<double>(m_reg_bench.peakVramUsedBytes) * kInvMB;
+	const double vramBudgetMB = static_cast<double>(m_reg_bench.vramBudgetBytes) * kInvMB;
+
+	LPCSTR rendererTok = (Console && Console->GetCommand("renderer")) ? Console->GetToken("renderer") : nullptr;
+	if (!rendererTok || !rendererTok[0])
+	{
+		const DWORD dxLvl = ::Render ? ::Render->get_dx_level() : 0;
+		rendererTok = (dxLvl >= 0x000c0000) ? "renderer_r5" : "renderer_r4";
+	}
+	const bool isDx12 = (strstr(rendererTok, "r5") != nullptr) || (::Render && ::Render->get_dx_level() >= 0x000c0000);
+
+	LPCSTR levelName = (g_pGameLevel && g_pGameLevel->name().size()) ? g_pGameLevel->name().c_str() : "mainmenu";
+	LPCSTR weatherName = "unknown";
+	float gameHour = -1.f;
+	if (g_pGamePersistent)
+	{
+		CEnvironment& env = g_pGamePersistent->Environment();
+		if (env.CurrentWeatherName.size())
+			weatherName = env.CurrentWeatherName.c_str();
+		else if (env.CurrentCycleName.size())
+			weatherName = env.CurrentCycleName.c_str();
+		if (env.CurrentEnv)
+		{
+			gameHour = fmodf(env.GetGameTime() / 3600.0f, 24.0f);
+			if (gameHour < 0.f)
+				gameHour += 24.0f;
+		}
+	}
+
+	const int upscalerInt = QueryConsoleIntOrDefault("r4_upscaler", 0);
+	const int upscalerQual = QueryConsoleIntOrDefault("r4_upscaler_quality", 0);
+	const int nativeGfx = QueryConsoleIntOrDefault("r4_native_graphics", 0);
+	const int nativeTaa = QueryConsoleIntOrDefault("r4_native_taa", 0);
+	const int froxels = QueryConsoleIntOrDefault("r4_volumetric_froxels", 0);
+	const int pipMode = QueryConsoleIntOrDefault("r__svpscope", 0);
+	const int mtDecouple = QueryConsoleIntOrDefault("r__mt_decouple", 0);
+	const int dxrOn = isDx12 ? QueryConsoleIntOrDefault("r5_dxr", 0) : 0;
+	const int dxrShadows = isDx12 ? QueryConsoleIntOrDefault("r5_dxr_shadows", 0) : 0;
+	const int dxrAo = isDx12 ? QueryConsoleIntOrDefault("r5_dxr_ao", 0) : 0;
+	const int dxrRefl = isDx12 ? QueryConsoleIntOrDefault("r5_dxr_reflections", 0) : 0;
+	const int dxrGi = isDx12 ? QueryConsoleIntOrDefault("r5_dxr_gi", 0) : 0;
+
+	SYSTEMTIME st{};
+	GetSystemTime(&st);
+	char utcBuf[32];
+	xr_sprintf(utcBuf, sizeof(utcBuf), "%04u-%02u-%02uT%02u:%02u:%02uZ",
+		st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+	xr_string json;
+	json.reserve(8192);
+	auto appendFmt = [&json](LPCSTR fmt, ...)
+	{
+		char buf[1024];
+		va_list args;
+		va_start(args, fmt);
+		vsnprintf(buf, sizeof(buf), fmt, args);
+		va_end(args);
+		json += buf;
+	};
+
+	auto appendJsonStrField = [&json](LPCSTR indent, LPCSTR key, LPCSTR rawVal, bool trailingComma)
+	{
+		json += indent;
+		json += "\"";
+		json += key;
+		json += "\": \"";
+		json += JsonEscape(rawVal);
+		json += trailingComma ? "\",\n" : "\"\n";
+	};
+
+	appendFmt("{\n");
+	appendFmt("  \"schema_version\": 1,\n");
+	appendJsonStrField("  ", "tag", m_reg_bench.tag, true);
+	appendJsonStrField("  ", "timestamp_utc", utcBuf, true);
+	appendJsonStrField("  ", "renderer", rendererTok, true);
+	appendJsonStrField("  ", "api", isDx12 ? "DX12" : "DX11", true);
+	appendFmt("  \"resolution\": { \"width\": %u, \"height\": %u },\n", dwWidth, dwHeight);
+	appendFmt("  \"scene\": {\n");
+	appendJsonStrField("    ", "level", levelName, true);
+	appendJsonStrField("    ", "weather", weatherName, true);
+	appendFmt("    \"game_hour\": %.2f\n", FiniteOrZero(static_cast<double>(gameHour)));
+	appendFmt("  },\n");
+	appendFmt("  \"features\": {\n");
+	appendFmt("    \"native_graphics\": %d,\n", nativeGfx);
+	appendFmt("    \"dxr\": %d,\n", dxrOn);
+	appendFmt("    \"dxr_shadows\": %d,\n", dxrShadows);
+	appendFmt("    \"dxr_ao\": %d,\n", dxrAo);
+	appendFmt("    \"dxr_reflections\": %d,\n", dxrRefl);
+	appendFmt("    \"dxr_gi\": %d,\n", dxrGi);
+	appendJsonStrField("    ", "upscaler", UpscalerModeName(upscalerInt), true);
+	appendFmt("    \"upscaler_mode\": %d,\n", upscalerInt);
+	appendFmt("    \"upscaler_quality\": %d,\n", upscalerQual);
+	appendFmt("    \"native_taa\": %d,\n", nativeTaa);
+	appendFmt("    \"froxels\": %d,\n", froxels);
+	appendFmt("    \"pip_mode\": %d,\n", pipMode);
+	appendFmt("    \"pip_active\": %d,\n", m_SecondViewport.IsSVPActive() ? 1 : 0);
+	appendFmt("    \"mt_decouple\": %d\n", mtDecouple);
+	appendFmt("  },\n");
+	appendFmt("  \"frames\": %u,\n", static_cast<u32>(n));
+	appendFmt("  \"warmup_frames\": %u,\n", m_reg_bench.warmupElapsedFrames);
+	appendFmt("  \"warmup_sec\": %.4f,\n", FiniteOrZero(m_reg_bench.warmupElapsedSec));
+	appendFmt("  \"total_sec\": %.6f,\n", FiniteOrZero(m_reg_bench.sumDtSec));
+	appendFmt("  \"metrics\": {\n");
+	appendFmt("    \"avg_fps\": %.3f,\n", FiniteOrZero(avgFps));
+	appendFmt("    \"avg_ms\": %.4f,\n", FiniteOrZero(avgMs));
+	appendFmt("    \"min_ms\": %.4f,\n", FiniteOrZero(minMs));
+	appendFmt("    \"p50_ms\": %.4f,\n", FiniteOrZero(p50Ms));
+	appendFmt("    \"p95_ms\": %.4f,\n", FiniteOrZero(p95Ms));
+	appendFmt("    \"p99_ms\": %.4f,\n", FiniteOrZero(p99Ms));
+	appendFmt("    \"max_ms\": %.4f,\n", FiniteOrZero(maxMs));
+	appendFmt("    \"vram_used_mb\": %.2f,\n", FiniteOrZero(vramUsedMB));
+	appendFmt("    \"vram_peak_mb\": %.2f,\n", FiniteOrZero(vramPeakMB));
+	appendFmt("    \"vram_budget_mb\": %.2f,\n", FiniteOrZero(vramBudgetMB));
+	appendFmt("    \"avg_draw_calls\": %.2f,\n", FiniteOrZero(avgDrawCalls));
+	appendFmt("    \"avg_primitives\": %.2f,\n", FiniteOrZero(avgPrimitives));
+	appendFmt("    \"spike_threshold_ms\": 16.7,\n");
+	appendFmt("    \"spike_count\": %u\n", m_reg_bench.spikeTotalCount);
+	appendFmt("  },\n");
+	appendJsonStrField("  ", "screenshot_file", shotFile, true);
+	appendJsonStrField("  ", "screenshot_path", shotFullPath, true);
+	appendFmt("  \"spikes\": [\n");
+	for (size_t i = 0; i < m_reg_bench.spikes.size(); ++i)
+	{
+		const SRegBenchSpike& sp = m_reg_bench.spikes[i];
+		appendFmt("    { \"frame\": %u, \"dt_ms\": %.3f, \"cam_pos\": [%.3f, %.3f, %.3f] }%s\n",
+			sp.frame, FiniteOrZero(static_cast<double>(sp.dtMs)),
+			FiniteOrZero(static_cast<double>(sp.camPos.x)),
+			FiniteOrZero(static_cast<double>(sp.camPos.y)),
+			FiniteOrZero(static_cast<double>(sp.camPos.z)),
+			(i + 1 < m_reg_bench.spikes.size()) ? "," : "");
+	}
+	appendFmt("  ]\n");
+	appendFmt("}\n");
+
+	string256 jsonName, tmpName;
+	xr_sprintf(jsonName, sizeof(jsonName), "regression_%s.json", m_reg_bench.tag);
+	xr_sprintf(tmpName, sizeof(tmpName), "regression_%s.json.tmp", m_reg_bench.tag);
+	xr_strlwr(jsonName);
+	xr_strlwr(tmpName);
+
+	string_path finalPath{}, tmpPath{};
+	FS.update_path(finalPath, "$logs$", jsonName);
+	FS.update_path(tmpPath, "$logs$", tmpName);
+
+	bool saved = false;
+	IWriter* fs = FS.w_open(tmpPath);
+	if (fs && fs->valid())
+	{
+		fs->w(json.data(), static_cast<u32>(json.size()));
+		const bool writeOk = fs->valid();
+		FS.w_close(fs);
+		if (writeOk)
+		{
+			saved = (MoveFileExA(tmpPath, finalPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0);
+			if (!saved)
+			{
+				// Fallback direct write if atomic rename failed
+				IWriter* fsDirect = FS.w_open(finalPath);
+				if (fsDirect && fsDirect->valid())
+				{
+					fsDirect->w(json.data(), static_cast<u32>(json.size()));
+					saved = fsDirect->valid();
+					FS.w_close(fsDirect);
+				}
+				else if (fsDirect)
+				{
+					FS.w_close(fsDirect);
+				}
+				DeleteFileA(tmpPath);
+			}
+		}
+		else
+		{
+			DeleteFileA(tmpPath);
+		}
+	}
+	else
+	{
+		if (fs)
+			FS.w_close(fs);
+		DeleteFileA(tmpPath);
+	}
+	if (!saved)
+		Msg("! [reg_bench] failed to write telemetry JSON to '%s'", finalPath);
+
+	Msg("* [reg_bench] '%s' complete: %.2f FPS | avg %.2f ms | p50 %.2f | p95 %.2f | p99 %.2f | max %.2f | VRAM %.0f/%.0f MB | draws %.0f | spikes %u | saved=%d (%s)",
+		m_reg_bench.tag, avgFps, avgMs, p50Ms, p95Ms, p99Ms, maxMs,
+		vramPeakMB, vramBudgetMB, avgDrawCalls, m_reg_bench.spikeTotalCount, saved ? 1 : 0, finalPath);
+
+	const bool wantQuit = m_reg_bench.quitOnDone;
+	m_reg_bench.active = false;
+	m_reg_bench.frameTimesMs.clear();
+	m_reg_bench.spikes.clear();
+
+	if (wantQuit && Console)
+	{
+		Msg("* [reg_bench] quit_on_done requested — shutting down cleanly.");
+		Console->Execute("quit");
+	}
 }
 
 void CRenderDevice::message_loop()

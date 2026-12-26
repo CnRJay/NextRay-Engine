@@ -74,6 +74,7 @@ public:
 	virtual void LowLatencySimulationEnd();
 	virtual bool IsLowLatencyFrameLimitActive() const;
 	virtual bool SwitchOutputMonitor(HMONITOR hTargetMon, HWND hWnd, u32 g_screenmode, u32& vidModeW, u32& vidModeH);
+	virtual bool GetFrameTelemetry(SRenderTelemetrySnapshot& out) const;
 
 public:
 	CResourceManager* Resources;

@@ -1,5 +1,9 @@
 #include "stdafx.h"
 #include "dxRenderDeviceRender.h"
+#include <atomic>
+
+static std::atomic<u32> s_last_frame_calls{ 0 };
+static std::atomic<u32> s_last_frame_polys{ 0 };
 
 #include "ResourceManager.h"
 #include "../../xrEngine/shader_bus.h"
@@ -581,6 +585,8 @@ void dxRenderDeviceRender::End()
 	if (HW.Caps.SceneMode) overdrawEnd();
 
 	// Draw calls and polys this frame
+	s_last_frame_calls.store(RCache.stat.calls, std::memory_order_relaxed);
+	s_last_frame_polys.store(RCache.stat.polys, std::memory_order_relaxed);
 	PROF_TAG("draws", RCache.stat.calls);
 	PROF_TAG("polys", RCache.stat.polys);
 	RCache.OnFrameEnd();
@@ -831,4 +837,29 @@ bool dxRenderDeviceRender::SwitchOutputMonitor(HMONITOR hTargetMon, HWND hWnd,
 #else
     return false;
 #endif
+}
+
+bool dxRenderDeviceRender::GetFrameTelemetry(SRenderTelemetrySnapshot& out) const
+{
+	out.drawCalls = s_last_frame_calls.load(std::memory_order_relaxed);
+	out.primitives = s_last_frame_polys.load(std::memory_order_relaxed);
+	out.vramUsedBytes = 0;
+	out.vramBudgetBytes = 0;
+#if defined(USE_DX11)
+	if (HW.m_pAdapter)
+	{
+		IDXGIAdapter3* adapter3 = nullptr;
+		if (SUCCEEDED(HW.m_pAdapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3))) && adapter3)
+		{
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+			{
+				out.vramUsedBytes = info.CurrentUsage;
+				out.vramBudgetBytes = info.Budget;
+			}
+			_RELEASE(adapter3);
+		}
+	}
+#endif
+	return true;
 }

@@ -151,6 +151,73 @@ public:
 };
 #endif
 
+class CCC_RegBench : public IConsole_Command
+{
+public:
+	CCC_RegBench(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = FALSE; }
+
+	virtual void Execute(LPCSTR args) override
+	{
+		if (!args || !args[0])
+		{
+			InvalidSyntax();
+			return;
+		}
+
+		// Trim leading and trailing ASCII whitespace before command dispatch
+		const char* start = args;
+		while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+			++start;
+		size_t len = xr_strlen(start);
+		while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' || start[len - 1] == '\r' || start[len - 1] == '\n'))
+			--len;
+		if (len == 0)
+		{
+			InvalidSyntax();
+			return;
+		}
+		string256 trimmed{};
+		const size_t copyLen = (len < sizeof(trimmed) - 1) ? len : (sizeof(trimmed) - 1);
+		CopyMemory(trimmed, start, copyLen);
+		trimmed[copyLen] = 0;
+
+		// Allow cancelling an active run via "reg_bench stop" or "reg_bench cancel"
+		if (_stricmp(trimmed, "stop") == 0 || _stricmp(trimmed, "cancel") == 0)
+		{
+			Device.StopRegressionBench();
+			return;
+		}
+
+		if (Device.IsRegressionBenchActive())
+		{
+			Msg("! reg_bench: benchmark already running (use 'reg_bench stop' to cancel)");
+			return;
+		}
+
+		u32 frames = 0;
+		u32 warmup = 60;
+		string64 tag = "default";
+		int quitOnDone = 0;
+
+		const int parsed = sscanf_s(trimmed, "%u %u %63s %d", &frames, &warmup, tag, static_cast<unsigned>(sizeof(tag)), &quitOnDone);
+		if (parsed < 1 || frames == 0)
+		{
+			InvalidSyntax();
+			return;
+		}
+
+		if (Console && Console->bVisible)
+			Console->Hide();
+
+		Device.StartRegressionBench(frames, warmup, tag, quitOnDone != 0, true);
+	}
+
+	virtual void Info(TInfo& I) override
+	{
+		xr_strcpy(I, sizeof(I), "<frames> [warmup=60] [tag=default] [quit_on_done=0] | stop — records regression perf telemetry + screenshot to logs\\regression_<tag>.json");
+	}
+};
+
 //-----------------------------------------------------------------------
 #ifdef DEBUG_MEMORY_MANAGER
 class CCC_MemStat : public IConsole_Command
@@ -1241,6 +1308,7 @@ void CCC_Register()
 #if XRCORE_PROFILER == PROFILER_OPTICK
 	CMD1(CCC_ProfCapture, "prof_capture");
 #endif
+	CMD1(CCC_RegBench, "reg_bench");
 	CMD1(CCC_Start, "start");
 	CMD1(CCC_Disconnect, "disconnect");
 	CMD1(CCC_SaveCFG, "cfg_save");

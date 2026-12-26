@@ -1,0 +1,439 @@
+{
+  "schema_version": 1,
+  "description": "NextRay DX11/DX12 Automated Perf & Visual Regression Matrix",
+  "default_frames": 300,
+  "default_warmup": 60,
+  "default_timeout_sec": 300,
+  "thresholds": {
+    "p50MaxPct": 10.0,
+    "p95MaxPct": 15.0,
+    "p99MaxPct": 20.0,
+    "fpsMinRatio": 0.90,
+    "vramMaxDeltaMB": 256.0,
+    "drawCallsMaxPct": 15.0,
+    "spikesMaxDelta": 5,
+    "psnrMinDb": 34.0,
+    "ssimMin": 0.96,
+    "warnFraction": 0.50
+  },
+  "common_cvars": {
+    "rs_v_sync": "off",
+    "r_screenshot_mode": "png",
+    "r4_native_graphics": "1",
+    "r__mt_decouple": "1"
+  },
+  "cases": [
+    {
+      "id": "dx11_off_pip0",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "off",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "0",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx11_off_pip1",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "off",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "0",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx11_taa_pip0",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "taa",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "1",
+        "r4_native_taa": "1",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx11_taa_pip1",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "taa",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "1",
+        "r4_native_taa": "1",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx11_dlss_pip0",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "dlss",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "2",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx11_dlss_pip1",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "dlss",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "2",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx11_fsr_pip0",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "fsr",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "3",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx11_fsr_pip1",
+      "renderer": "renderer_r4",
+      "exe": "bin\\AnomalyDX11.exe",
+      "dxr": 0,
+      "upscaler": "fsr",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r4",
+        "r4_upscaler": "3",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr0_off_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "off",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "0",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr0_off_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "off",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "0",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr0_taa_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "taa",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "1",
+        "r4_native_taa": "1",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr0_taa_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "taa",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "1",
+        "r4_native_taa": "1",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr0_dlss_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "dlss",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "2",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr0_dlss_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "dlss",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "2",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr0_fsr_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "fsr",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "3",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr0_fsr_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 0,
+      "upscaler": "fsr",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "0",
+        "r4_upscaler": "3",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr1_off_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "off",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "0",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr1_off_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "off",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "0",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr1_taa_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "taa",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "1",
+        "r4_native_taa": "1",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr1_taa_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "taa",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "1",
+        "r4_native_taa": "1",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr1_dlss_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "dlss",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "2",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr1_dlss_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "dlss",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "2",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    },
+    {
+      "id": "dx12_dxr1_fsr_pip0",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "fsr",
+      "pip": 0,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "3",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "0"
+      }
+    },
+    {
+      "id": "dx12_dxr1_fsr_pip1",
+      "renderer": "renderer_r5",
+      "exe": "bin\\AnomalyDX12.exe",
+      "dxr": 1,
+      "upscaler": "fsr",
+      "pip": 1,
+      "frames": 300,
+      "warmup": 60,
+      "cvars": {
+        "renderer": "renderer_r5",
+        "r5_dxr": "1",
+        "r4_upscaler": "3",
+        "r4_upscaler_quality": "1",
+        "r4_native_taa": "0",
+        "r__svpscope": "2"
+      }
+    }
+  ]
+}

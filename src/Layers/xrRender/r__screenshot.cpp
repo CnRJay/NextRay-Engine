@@ -147,8 +147,60 @@ static ID3DTexture2D* HDR10ToSDR(ID3DResource* pSrcTexture, u32 size)
 	return pResult;
 }
 
+static bool SanitizeScreenshotName(LPCSTR rawName, char* outBuf, size_t outSize, bool forcePngExt)
+{
+	if (!rawName || !rawName[0] || !outBuf || outSize < 6)
+		return false;
+
+	// Reject path separators / drive specifiers by taking basename after last separator
+	const char* base = rawName;
+	for (const char* p = rawName; *p; ++p)
+	{
+		if (*p == '/' || *p == '\\' || *p == ':')
+			base = p + 1;
+	}
+
+	// Keep only safe basename chars [A-Za-z0-9_.-], collapsing leading dots and ".." sequences
+	size_t out = 0;
+	for (const char* p = base; *p && out + 1 < outSize; ++p)
+	{
+		const unsigned char c = static_cast<unsigned char>(*p);
+		const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+		if (!safe)
+			continue;
+		if (c == '.')
+		{
+			if (out == 0 || outBuf[out - 1] == '.')
+				continue;
+		}
+		outBuf[out++] = static_cast<char>(c);
+	}
+	while (out > 0 && outBuf[out - 1] == '.')
+		--out;
+	outBuf[out] = 0;
+	if (out == 0)
+		return false;
+
+	if (forcePngExt)
+	{
+		char* dot = strrchr(outBuf, '.');
+		if (!dot || _stricmp(dot, ".png") != 0)
+		{
+			if (dot)
+				*dot = 0;
+			if (xr_strlen(outBuf) == 0)
+				return false;
+			if (xr_strlen(outBuf) + 4 >= outSize)
+				outBuf[outSize - 5] = 0;
+			xr_strcat(outBuf, outSize, ".png");
+		}
+	}
+	return true;
+}
+
 // Saves raw PQ codes as 16-bit RGB, D3DX can't save 16-bit PNG
-static void HDR10SavePNG(ID3DResource* pSrcTexture)
+static void HDR10SavePNG(ID3DResource* pSrcTexture, LPCSTR name = nullptr)
 {
 	ID3DBlob* pPixels = NULL;
 	IStream* pStream = NULL;
@@ -194,25 +246,35 @@ static void HDR10SavePNG(ID3DResource* pSrcTexture)
 
 	if (png)
 	{
-		string64 t_stemp;
 		string_path buf;
-		xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).png", Core.UserName, timestamp(t_stemp),
-			(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu");
-		IWriter* fs = FS.w_open("$screenshots$", buf);
-		R_ASSERT(fs);
-
-		// Length, type, BT.2020 primaries, PQ, RGB, full range, CRC (constant, crc32() is CRC-32C on SSE4.2)
-		static const u8 cICP[] = {0, 0, 0, 4, 'c', 'I', 'C', 'P', 9, 16, 0, 1, 0x4d, 0x23, 0x23, 0xfe};
-
-		// Insert cICP after IHDR and keep only the critical chunks (WIC adds sRGB and gAMA)
-		fs->w(png, 8);
-		for (u32 pos = 8, size; pos < stat.cbSize.LowPart; pos += size)
+		if (!SanitizeScreenshotName(name, buf, sizeof(buf), true))
 		{
-			size = _byteswap_ulong(*(const u32*)(png + pos)) + 12;
-			if (!(png[pos + 4] & 0x20)) fs->w(png + pos, size);
-			if (pos == 8) fs->w(cICP, sizeof(cICP));
+			string64 t_stemp;
+			xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).png", Core.UserName, timestamp(t_stemp),
+				(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu");
 		}
-		FS.w_close(fs);
+		IWriter* fs = FS.w_open("$screenshots$", buf);
+		if (fs && fs->valid())
+		{
+			// Length, type, BT.2020 primaries, PQ, RGB, full range, CRC (constant, crc32() is CRC-32C on SSE4.2)
+			static const u8 cICP[] = {0, 0, 0, 4, 'c', 'I', 'C', 'P', 9, 16, 0, 1, 0x4d, 0x23, 0x23, 0xfe};
+
+			// Insert cICP after IHDR and keep only the critical chunks (WIC adds sRGB and gAMA)
+			fs->w(png, 8);
+			for (u32 pos = 8, size; pos < stat.cbSize.LowPart; pos += size)
+			{
+				size = _byteswap_ulong(*(const u32*)(png + pos)) + 12;
+				if (!(png[pos + 4] & 0x20)) fs->w(png + pos, size);
+				if (pos == 8) fs->w(cICP, sizeof(cICP));
+			}
+			FS.w_close(fs);
+		}
+		else
+		{
+			if (fs)
+				FS.w_close(fs);
+			Msg("! HDR10 screenshot: failed to open '$screenshots$\\%s' for writing", buf);
+		}
 		GlobalUnlock(mem);
 	}
 	else
@@ -259,7 +321,7 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 	{
 		if (mode == SM_NORMAL)
 		{
-			HDR10SavePNG(pSrcTexture);
+			HDR10SavePNG(pSrcTexture, name);
 			_RELEASE(pSrcTexture);
 			return;
 		}
@@ -405,35 +467,66 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 		break;
 	case IRender_interface::SM_NORMAL:
 		{
-			string64 t_stemp;
 			string_path buf;
-			xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).%s", Core.UserName, timestamp(t_stemp),
-				(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu", ps_r_screenshot_token == 0 ? "jpg" : (ps_r_screenshot_token == 1 ? "png" : "bmp"));
+			const bool hasCustomName = SanitizeScreenshotName(name, buf, sizeof(buf), false);
+			if (!hasCustomName)
+			{
+				string64 t_stemp;
+				xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).%s", Core.UserName, timestamp(t_stemp),
+					(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu", ps_r_screenshot_token == 0 ? "jpg" : (ps_r_screenshot_token == 1 ? "png" : "bmp"));
+			}
 #ifdef USE_DX11
 			u32 srcW = 0, srcH = 0;
 			std::vector<u8> fullRGBA;
 			if (xrImageIO::ReadbackTextureToRGBA8(HW.pDevice, HW.pContext, pSrcTexture, srcW, srcH, fullRGBA))
 			{
-				const xrImageIO::EImageFormat imgFmt =
+				xrImageIO::EImageFormat imgFmt =
 					(ps_r_screenshot_token == 0) ? xrImageIO::EImageFormat::JPG :
 					(ps_r_screenshot_token == 1) ? xrImageIO::EImageFormat::PNG :
 					xrImageIO::EImageFormat::BMP;
+				if (hasCustomName)
+				{
+					const char* ext = strrchr(buf, '.');
+					if (ext)
+					{
+						if (_stricmp(ext, ".png") == 0)
+							imgFmt = xrImageIO::EImageFormat::PNG;
+						else if (_stricmp(ext, ".bmp") == 0 || _stricmp(ext, ".tga") == 0)
+							imgFmt = xrImageIO::EImageFormat::BMP;
+						else if (_stricmp(ext, ".jpg") == 0 || _stricmp(ext, ".jpeg") == 0)
+							imgFmt = xrImageIO::EImageFormat::JPG;
+					}
+				}
 				std::vector<u8> encoded;
 				if (xrImageIO::EncodeRGBA8ToMemory(fullRGBA.data(), srcW, srcH, imgFmt, encoded))
 				{
 					IWriter* fs = FS.w_open("$screenshots$", buf);
-					R_ASSERT(fs);
-					fs->w(encoded.data(), (u32)encoded.size());
-					FS.w_close(fs);
+					if (fs && fs->valid())
+					{
+						fs->w(encoded.data(), (u32)encoded.size());
+						FS.w_close(fs);
+					}
+					else
+					{
+						if (fs)
+							FS.w_close(fs);
+						Msg("! [DX11] Screenshot: failed to open '$screenshots$\\%s' for writing", buf);
+					}
 				}
 			}
 #else
 			ID3DBlob* saved = 0;
 			CHK_DX(D3DX10SaveTextureToMemory( pSrcTexture, ps_r_screenshot_token == 0 ? D3DX10_IFF_JPG : (ps_r_screenshot_token == 1 ? D3DX10_IFF_PNG : D3DX10_IFF_BMP), &saved, 0));
 			IWriter* fs = FS.w_open("$screenshots$", buf);
-			R_ASSERT(fs);
-			fs->w(saved->GetBufferPointer(), (u32)saved->GetBufferSize());
-			FS.w_close(fs);
+			if (fs && fs->valid())
+			{
+				fs->w(saved->GetBufferPointer(), (u32)saved->GetBufferSize());
+				FS.w_close(fs);
+			}
+			else if (fs)
+			{
+				FS.w_close(fs);
+			}
 			_RELEASE(saved);
 #endif
 		}

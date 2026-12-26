@@ -1,5 +1,9 @@
 #include "stdafx.h"
+#include <atomic>
 #include "../xrRender/dxRenderDeviceRender.h"
+
+static std::atomic<u32> s_r5_last_frame_calls{ 0 };
+static std::atomic<u32> s_r5_last_frame_polys{ 0 };
 #include "../xrRender/ResourceManager.h"
 #include "r5.h"
 #include "r5_rendertarget.h"
@@ -410,6 +414,8 @@ void dxRenderDeviceRender::ClearTarget()
 void dxRenderDeviceRender::End()
 {
 	auto& dev = xrDX12::CDx12Device::Instance();
+	s_r5_last_frame_calls.store(RCache.stat.calls, std::memory_order_relaxed);
+	s_r5_last_frame_polys.store(RCache.stat.polys, std::memory_order_relaxed);
 	RCache.OnFrameEnd();
 	CNvReflex::Instance().OnPrePresent(dev.GetDevice());
 	const uint32_t syncInterval = psDeviceFlags.test(rsVSync) ? 1u : 0u;
@@ -494,4 +500,15 @@ bool dxRenderDeviceRender::SwitchOutputMonitor(HMONITOR hTargetMon, HWND hWnd, u
 		vidModeH = outH;
 	}
 	return ok;
+}
+
+bool dxRenderDeviceRender::GetFrameTelemetry(SRenderTelemetrySnapshot& out) const
+{
+	out.drawCalls = s_r5_last_frame_calls.load(std::memory_order_relaxed);
+	out.primitives = s_r5_last_frame_polys.load(std::memory_order_relaxed);
+	uint64_t used = 0, budget = 0;
+	xrDX12::CDx12Device::Instance().QueryVramBudget(used, budget);
+	out.vramUsedBytes = used;
+	out.vramBudgetBytes = budget;
+	return true;
 }

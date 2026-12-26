@@ -372,8 +372,44 @@ public:
 	void overdrawBegin();
 	void overdrawEnd();
 
-	//Console Screenshot
+	// Console Screenshot
 	void Screenshot();
+
+	// Lightweight Automated Regression Benchmark (reg_bench) — zero overhead when inactive
+	struct SRegBenchSpike
+	{
+		u32 frame = 0;
+		float dtMs = 0.f;
+		Fvector camPos{ 0.f, 0.f, 0.f };
+	};
+	struct SRegBenchState
+	{
+		static constexpr u32 MAX_SPIKES = 32;
+		bool active = false;
+		bool quitOnDone = false;
+		bool captureScreenshot = true;
+		bool startedInLevel = false;
+		u32 targetFrames = 0;
+		u32 warmupFrames = 0;
+		u32 warmupElapsedFrames = 0;
+		double warmupElapsedSec = 0.0;
+		u64 lastTickQpc = 0;
+		double sumDtSec = 0.0;
+		u64 sumDrawCalls = 0;
+		u64 sumPrimitives = 0;
+		u64 lastVramUsedBytes = 0;
+		u64 peakVramUsedBytes = 0;
+		u64 vramBudgetBytes = 0;
+		u32 spikeTotalCount = 0;
+		string64 tag{};
+		xr_vector<float> frameTimesMs;
+		xr_vector<SRegBenchSpike> spikes;
+	};
+	SRegBenchState m_reg_bench;
+	void StartRegressionBench(u32 frames, u32 warmup, LPCSTR tag, bool quitOnDone, bool captureScreenshot = true);
+	void StopRegressionBench();
+	IC bool IsRegressionBenchActive() const noexcept { return m_reg_bench.active; }
+	void TickRegressionBench();
 
 	// Mode control
 	void DumpFlags();
