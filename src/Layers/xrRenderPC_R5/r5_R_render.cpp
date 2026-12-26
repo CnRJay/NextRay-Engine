@@ -36,9 +36,13 @@
 // so True PIP C++ logic stays in sync when 3DSS writes exclusively to bus_s3ds_* lanes.
 static void SyncS3DSFromShaderBus()
 {
+	extern Fvector4 ps_s3ds_palette;
 	Fvector4 ready{};
 	if (!ShaderBus::get("s3ds_ready", ready) || ready.x <= 0.5f)
+	{
+		ps_s3ds_palette.set(0.f, 0.f, 0.f, 0.f);
 		return;
+	}
 
 	extern Fvector4 ps_s3ds_param_1;
 	extern Fvector4 ps_s3ds_param_2;
@@ -72,7 +76,11 @@ static void SyncS3DSFromShaderBus()
 	}
 
 	if (ShaderBus::get("s3ds_image", v))
-		ps_s3ds_param_3.set(floorf(v.x), floorf(v.y), v.z, v.w);
+	{
+		// Preserve fractional clip-on/magnifier IMAGE_MARK payload on v.x;
+		// strip fractional flatten-color payload on v.y for C++ integer reticle type checks.
+		ps_s3ds_param_3.set(v.x, floorf(v.y), v.z, v.w);
+	}
 
 	if (ShaderBus::get("s3ds_lenscolor", v))
 		ps_s3ds_param_4 = v;
@@ -85,6 +93,11 @@ static void SyncS3DSFromShaderBus()
 
 	if (ShaderBus::get("s3ds_mark", v))
 		ps_markswitch_color = v;
+
+	if (ShaderBus::get("s3ds_palette", v))
+		ps_s3ds_palette = v;
+	else
+		ps_s3ds_palette.set(0.f, 0.f, 0.f, 0.f);
 }
 
 #include <tbb/task_group.h>

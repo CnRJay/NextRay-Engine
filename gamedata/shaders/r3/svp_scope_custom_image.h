@@ -24,11 +24,19 @@ float3 scope_custom_image(Scope s) {
 	float3 lens_col = (dot(LENS_COLOR, LENS_COLOR) > 0.0001) ? LENS_COLOR : float3(1.0, 1.0, 1.0);
 	float3 back;
 
-	if ((IMAGE_TYPE == IT_THERMAL || IMAGE_TYPE == IT_THERMAL_COLOR) && S3DS_MARK_CURRENT < 2.0) {
+	float IMAGE_MARK = s3ds_image_mark();
+	bool THERMAL_IMAGE = s3ds_thermal_image();
+	bool OWC_PALETTE = s3ds_owc_palette();
+	bool THERMAL_ON = s3ds_thermal_on();
+
+	if (THERMAL_ON) {
+		float pixelate = 1.0;
 		if (shader_scope_params.w < -1.5) {
 			svp_img_thermal_fill(scope_tc, s);
+			if (SETTING(SETTINGS, ST_THERMAL_PIXELATION))
+				pixelate = max(curMag() / max(svp_optics.w, 1.0), 1.0);
 		} else if (SETTING(SETTINGS, ST_THERMAL_PIXELATION)) {
-			float pixelate = max(curMag(), 1.0);
+			pixelate = max(curMag(), 1.0);
 			float2 coord = (RETICLE_TYPE == RT_SCREEN || RETICLE_TYPE == RT_FLAT_SCREEN) ? s.tc0 : s.sfp;
 			float2 sfp = (floor(coord * LCD_RES / pixelate) * pixelate + 0.5) / LCD_RES;
 			scope_tc = SCOPECOORD_TO_TEXCOORD(sfp);
@@ -37,15 +45,36 @@ float3 scope_custom_image(Scope s) {
 		float2 rez = screen_res.xy;
 		gbuffer_data gbd = gbuffer_load_data(scope_tc, scope_tc * rez.xy, 0);
 		back = infrared(gbd, scope_tc * rez.xy, scope_tc);
-		if (int(S3DS_MARK_CURRENT) == 1) {
-			back = 1.0 - back;
+
+		bool used_owc_lut = false;
+		if (OWC_PALETTE) {
+			float pal_w = 0.0, pal_h = 0.0;
+			s_owc_thermal_palettes.GetDimensions(pal_w, pal_h);
+			if (pal_w > 16.0 && pal_h >= OWC_PALETTE_BAND_PX && pal_w >= pal_h * 2.0) {
+				float pal_rows = max(floor(pal_h / OWC_PALETTE_BAND_PX), 1.0);
+				float pal_row = clamp(floor(bus_s3ds_palette.y + 0.5), 0.0, pal_rows - 1.0);
+				float pal_u = (0.5 + owc_thermal_level(back.x, scope_tc * rez.xy / pixelate) * (pal_w - 1.0)) / pal_w;
+				back = s_owc_thermal_palettes.SampleLevel(smp_rtlinear, float2(pal_u, (pal_row + 0.5) / pal_rows), 0).rgb;
+				used_owc_lut = true;
+			}
 		}
-		if (IMAGE_TYPE == IT_THERMAL_COLOR) {
-			back = s_heat_map.Sample(smp_base, float2(back.x, 0.5)).rgb;
+
+		if (!used_owc_lut) {
+			if (int(floor(IMAGE_MARK + 0.5)) == 1) {
+				back = 1.0 - back;
+			}
+			if (IMAGE_TYPE >= IT_THERMAL_COLOR) {
+				back = s_heat_map.Sample(smp_base, float2(back.x, 0.5)).rgb;
+			}
+			svp_img_sensor_noise(back, scope_tc);
+			svp_img_thermal_veil(back, gbd);
+			if (!OWC_PALETTE || (shader_scope_params.w < -1.5 && svp_env.z > 0.5))
+				svp_img_lcd_mask(back);
+		} else {
+			svp_img_thermal_veil(back, gbd);
+			if (shader_scope_params.w < -1.5 && svp_env.z > 0.5)
+				svp_img_lcd_mask(back);
 		}
-		svp_img_sensor_noise(back, scope_tc);
-		svp_img_thermal_veil(back, gbd);
-		svp_img_lcd_mask(back);
 	} else {
 		bool nvg_blur = SETTING(SETTINGS, ST_NVG_BLUR) && floor(shader_param_8.x) != 0
 			&& !(shader_scope_params.w < -1.5 && svp_control.z > 0.5);
@@ -58,7 +87,11 @@ float3 scope_custom_image(Scope s) {
 		svp_image_glass_fx(back, scope_tc, s);
 	}
 
-	if (IMAGE_TYPE == IT_NV && S3DS_MARK_CURRENT < 0.5) {
+	if (THERMAL_IMAGE && OWC_PALETTE && !(shader_scope_params.w < -1.5 && svp_env.z > 0.5)) {
+		back *= owc_thermal_grid(int2(s.hpos.xy));
+	}
+
+	if (IMAGE_TYPE == IT_NV && IMAGE_MARK < 0.5) {
 		if (shader_scope_params.w < -1.5 && svp_glass4.x > 0.001) {
 			back = apply_nvg_bleach(scope_tc, back, svp_glass4.x, max(svp_glass4.y, 1.0));
 		} else {

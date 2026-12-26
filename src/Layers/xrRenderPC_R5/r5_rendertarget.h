@@ -319,6 +319,8 @@ public:
 	ref_texture t_svp_generic2;
 	ref_texture t_svp_heat;
 	ref_texture t_svp_tonemap;
+	ref_texture t_svp_owc_palettes;
+	ref_texture t_svp_owc_palettes_src;
 	bool m_scope_shaders_ready = false;
 	bool m_svp_dlss_built = false;
 

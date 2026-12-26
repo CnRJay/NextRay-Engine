@@ -348,6 +348,8 @@ public:
 	ref_texture t_svp_generic2;
 	ref_texture t_svp_heat;
 	ref_texture t_svp_tonemap;
+	ref_texture t_svp_owc_palettes;
+	ref_texture t_svp_owc_palettes_src;
 	bool m_scope_shaders_ready = false;
 	// taa history seeds from the current frame on the next resolve, true at creation and on scope edges
 	bool m_taa_seed_history = true;

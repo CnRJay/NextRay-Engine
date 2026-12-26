@@ -74,16 +74,31 @@ static float svp_objective_mm()
 	return Device.m_SecondViewport.svp_opt_obj_mm;
 }
 
-// pip electronic overlay actually on screen, NV shows only with its overlay on (markswitch 0),
-// thermal shows until the overlay is dropped (markswitch < 2)
+// pip electronic overlay actually on screen:
+// - NV (image type 1): active when resolved IMAGE_MARK == 0
+// - Thermal (image type >= 2, including custom s3ds_image_type >= 4):
+//   when OWC palette lane is active (ps_s3ds_palette.x > 0.5), on iff < 1.5;
+//   otherwise on iff resolved IMAGE_MARK < 2.
 static bool svp_overlay_active(float param3x, int markswitch)
 {
-	return (param3x >= 0.5f) && ((param3x < 1.5f) ? (markswitch == 0) : (markswitch < 2));
+	const float clamped = _max(param3x, 0.f);
+	const float imgType = floorf(clamped);
+	if (imgType < 0.5f)
+		return false;
+	const float imgFrac = clamped - imgType;
+	const int imgMark = (imgFrac > 0.25f) ? (int)floorf((imgFrac - 0.5f) * 8.0f + 0.5f) : markswitch;
+	if (imgType < 1.5f)
+		return imgMark == 0;
+	extern Fvector4 ps_s3ds_palette;
+	const float owcState = ps_s3ds_palette.x;
+	if (owcState > 0.5f)
+		return owcState < 1.5f;
+	return imgMark < 2;
 }
 // pip thermal-typed optic with its overlay on, near-blur skips these so they keep full DoF
 static bool svp_thermal_active(float param3x, int markswitch)
 {
-	return (param3x >= 1.5f) && svp_overlay_active(param3x, markswitch);
+	return (floorf(_max(param3x, 0.f)) >= 1.5f) && svp_overlay_active(param3x, markswitch);
 }
 
 // pip the thermal overlay state for callers outside this file
@@ -505,6 +520,19 @@ void CRenderTarget::EnsureScopeShaders()
 	t_svp_generic2.create(r2_RT_generic2);
 	t_svp_heat.create(r2_RT_heat);
 	t_svp_tonemap.create("$user$svp_tonemap");
+	t_svp_owc_palettes.create("$user$owc_thermal_palettes");
+	string_path owcPalPath;
+	if (FS.exist(owcPalPath, "$game_textures$", "wpn\\scope_utility\\owc_thermal_palettes.dds"))
+	{
+		t_svp_owc_palettes_src.create("wpn\\scope_utility\\owc_thermal_palettes");
+		if (t_svp_owc_palettes_src)
+		{
+			t_svp_owc_palettes_src->Load();
+			ID3DBaseTexture* s = t_svp_owc_palettes_src->surface_get();
+			t_svp_owc_palettes->surface_set(s);
+			_RELEASE(s);
+		}
+	}
 	m_scope_shaders_ready = true;
 }
 
@@ -1919,6 +1947,15 @@ void CRenderTarget::phase_3DSSReticle()
 					t_svp_heat->surface_set(S->rt_Heat->pSurface);
 				if (t_svp_tonemap && S->rt_LUM_pool[0] && S->rt_LUM_pool[0]->pSurface)
 					t_svp_tonemap->surface_set(S->rt_LUM_pool[0]->pSurface);
+				if (t_svp_owc_palettes && t_svp_owc_palettes_src)
+				{
+					ID3DBaseTexture* s = t_svp_owc_palettes_src->surface_get();
+					if (s)
+					{
+						t_svp_owc_palettes->surface_set(s);
+						_RELEASE(s);
+					}
+				}
 				RCache.Invalidate(false);
 
 				u_setrt(outColorRt, nullptr, outPosRt, outZB);
@@ -1933,6 +1970,14 @@ void CRenderTarget::phase_3DSSReticle()
 					Fvector4 sr; sr.set((float)ts->Width, (float)ts->Height, 1.0f / (float)ts->Width, 1.0f / (float)ts->Height);
 					RCache.set_c("screen_res", sr);
 					RCache.set_c("output_res", outResVec);
+					const auto& svpMat = on_rt ? Device.m_rt_view.matrices[1] : Device.matrices[1];
+					Fmatrix svpInvView;
+					svpInvView.invert(svpMat.mView);
+					Fvector4 svpProj;
+					svpProj.set(svpMat.mProject._11, svpMat.mProject._22, svpMat.mProject._31, svpMat.mProject._32);
+					RCache.set_c("svp_thermal_view", svpMat.mView);
+					RCache.set_c("svp_thermal_inv_view", svpInvView);
+					RCache.set_c("svp_thermal_proj", svpProj);
 					Fvector up = {0, 1, 0};
 					rt_objective.m_W.transform_dir(up);
 					(on_rt ? Device.m_rt_view.mView : Device.mView).transform_dir(up);

@@ -7,7 +7,7 @@
 
 bool svp_reticle_kill_chroma()
 {
-	return shader_scope_params.w < -1.5 && svp_control.y > 0.5 && IMAGE_TYPE != IT_THERMAL && IMAGE_TYPE != IT_THERMAL_COLOR;
+	return shader_scope_params.w < -1.5 && svp_control.y > 0.5 && IMAGE_TYPE < IT_THERMAL;
 }
 
 // retired, kept so stale patch installs still compile
