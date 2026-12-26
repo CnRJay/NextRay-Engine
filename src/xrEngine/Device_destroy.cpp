@@ -86,6 +86,10 @@ void CRenderDevice::Reset(bool precache)
 	ShowCursor(TRUE);
 	u32 tm_start = TimerAsync();
 
+#ifdef ECO_RENDER
+	refresh_rate = 0.f;
+#endif
+	m_vrr_monitor_hz = 0.0;
 	m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
 	m_rt_view.dwWidth = dwWidth;
 	m_rt_view.dwHeight = dwHeight;
@@ -120,6 +124,10 @@ void CRenderDevice::Reset(bool precache)
 		GetMonitorPosition(monX, monY);
 		SetWindowLongPtr(Device.m_hWnd, GWL_STYLE, WS_VISIBLE | WS_POPUP);
 		SetWindowPos(Device.m_hWnd, HWND_TOP, monX, monY, w, h, SWP_FRAMECHANGED);
+#ifdef ECO_RENDER
+		refresh_rate = 0.f;
+#endif
+		m_vrr_monitor_hz = 0.0;
 	}
 
 #ifndef DEDICATED_SERVER
@@ -186,6 +194,10 @@ bool CRenderDevice::ChangeOutputMonitor(HMONITOR hTargetMon)
 		return false;
 	}
 
+#ifdef ECO_RENDER
+	refresh_rate = 0.f;
+#endif
+	m_vrr_monitor_hz = 0.0;
 	m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
 	m_rt_view.dwWidth = dwWidth;
 	m_rt_view.dwHeight = dwHeight;

@@ -103,6 +103,9 @@ public:
 	bool IsDlssRRActive() const { return m_initialized && m_dlssRRSupported && m_dlssRRActive.load(std::memory_order_acquire); }
 	bool IsDlssGSupported() const { return m_dlssGSupported; }
 	bool IsDlssGActive() const { return m_initialized && m_dlssGSupported && m_dlssGAppliedMode.load(std::memory_order_acquire) > 0; }
+	u32  GetMaxDlssGMultiplier() const { return std::max(m_dlssGMaxFrames.load(std::memory_order_acquire), 1u) + 1u; }
+	bool IsFgDisableRequested() const { return m_fgDisableRequested.load(std::memory_order_acquire); }
+	bool ConsumeFgDisableRequest() { return m_fgDisableRequested.exchange(false, std::memory_order_acq_rel); }
 	bool IsReflexSupported() const { return m_reflexSupported; }
 
 	bool GetOptimalSettings(u32 displayW, u32 displayH, int qualityMode, u32& outRenderW, u32& outRenderH);
@@ -149,7 +152,8 @@ private:
 	bool m_dlssGSupported = false;
 	bool m_reflexSupported = false;
 	bool m_pclSupported = false;
-	u32  m_dlssGMaxFrames = 1;
+	std::atomic<u32>  m_dlssGMaxFrames{ 1u };
+	std::atomic<bool> m_fgDisableRequested{ false };
 
 	std::mutex m_slMutex;
 	std::atomic<int> m_appliedReflexMode{ -1 };

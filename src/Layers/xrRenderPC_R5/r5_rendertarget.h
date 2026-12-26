@@ -326,6 +326,7 @@ public:
 	ref_texture t_svp_lens_pos;
 	bool m_scope_shaders_ready = false;
 	bool m_svp_dlss_built = false;
+	u32  m_fg_pip_hold_frames = 0;
 
 	ref_geom g_combine;
 	ref_geom g_combine_VP;

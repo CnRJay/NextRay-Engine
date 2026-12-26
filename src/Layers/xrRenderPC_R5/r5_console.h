@@ -29,5 +29,6 @@ extern int ps_r5_gpu_driven_gbuf;
 extern int ps_r5_dlss_rr;
 extern int ps_r5_dlss_fg;
 extern int ps_r5_fsr_fg;
+extern int ps_r5_fg_pip_mode;
 
 void xrRenderR5_initconsole();

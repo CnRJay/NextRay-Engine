@@ -4,6 +4,7 @@
 
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <atomic>
 #include "../xrRenderDX12/dx12_native_rhi.h"
 
 struct SFsr3DispatchInputs
@@ -78,6 +79,8 @@ public:
 	bool IsFfxApiLoaded() const { return m_ffxApiUpscaleSupported; }
 	bool IsFrameGenSupported() const { return m_ffxApiFgSupported && m_fgSwapChainContext != nullptr; }
 	bool IsFrameGenActive() const { return IsFrameGenSupported() && m_fgEnabled; }
+	bool IsFgDisableRequested() const { return m_fgDisableRequested.load(std::memory_order_acquire); }
+	bool ConsumeFgDisableRequest() { return m_fgDisableRequested.exchange(false, std::memory_order_acq_rel); }
 	const char* GetActiveUpscalerVersion() const { return m_upscaleVersionName; }
 	const char* GetActiveFrameGenVersion() const { return m_fgVersionName; }
 
@@ -137,6 +140,8 @@ private:
 	bool    m_fgAllowAsync = false;
 	bool    m_fgEnabled = false;
 	u64     m_fgFrameId = 0;
+	u32     m_fgConsecutiveFailures = 0;
+	std::atomic<bool> m_fgDisableRequested{ false };
 
 	char    m_upscaleVersionName[64] = "FSR 3.1.2 (Built-in)";
 	char    m_fgVersionName[64] = "Unavailable";

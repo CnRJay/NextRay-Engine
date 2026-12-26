@@ -305,6 +305,7 @@ void CFsr3Manager::ReleaseFfxApiFgContext()
 	m_fgHudLessFmt = DXGI_FORMAT_UNKNOWN;
 	m_fgEnabled = false;
 	m_fgFrameId = 0;
+	m_fgConsecutiveFailures = 0;
 }
 
 void CFsr3Manager::ReleaseLegacyContext()
@@ -360,6 +361,7 @@ void CFsr3Manager::Shutdown()
 	}
 
 	m_wrappedSwapChain = nullptr;
+	m_fgDisableRequested.store(false, std::memory_order_release);
 	UnloadFfxApiLoader();
 	m_device = nullptr;
 }
@@ -749,6 +751,7 @@ void CFsr3Manager::UpdateFrameGeneration(ID3D12GraphicsCommandList* cmd, bool en
 
 	if (!enableFg || !in.depthRes || !in.motionVecRes)
 	{
+		m_fgConsecutiveFailures = 0;
 		DisableFrameGeneration();
 		return;
 	}
@@ -780,8 +783,22 @@ void CFsr3Manager::UpdateFrameGeneration(ID3D12GraphicsCommandList* cmd, bool en
 	cfg.generationRect = { 0, 0, int32_t(in.displayWidth), int32_t(in.displayHeight) };
 	cfg.frameID = m_fgFrameId;
 
-	if (reinterpret_cast<PfnFfxConfigure>(m_fnConfigure)(&m_fgContext, &cfg.header) != FFX_API_RETURN_OK)
+	const ffxReturnCode_t cfgRc = reinterpret_cast<PfnFfxConfigure>(m_fnConfigure)(&m_fgContext, &cfg.header);
+	if (cfgRc != FFX_API_RETURN_OK)
+	{
+		++m_fgConsecutiveFailures;
+		Msg("! [FSR v2.4 DX12] ffxConfigure(FrameGeneration) failed (rc=%u, failures=%u/3).",
+			cfgRc, m_fgConsecutiveFailures);
+		DisableFrameGeneration();
+		if (m_fgConsecutiveFailures >= 3)
+		{
+			m_fgEnabled = false;
+			m_fgDisableRequested.store(true, std::memory_order_release);
+			m_fgConsecutiveFailures = 0;
+			Msg("! [FSR v2.4 DX12] FSR Frame Generation auto-disabled after 3 consecutive failures (last ffxConfigure rc=%u).", cfgRc);
+		}
 		return;
+	}
 
 	m_fgEnabled = true;
 
@@ -807,7 +824,24 @@ void CFsr3Manager::UpdateFrameGeneration(ID3D12GraphicsCommandList* cmd, bool en
 	prep.cameraRight[0] = in.camRight.x; prep.cameraRight[1] = in.camRight.y; prep.cameraRight[2] = in.camRight.z;
 	prep.cameraForward[0] = in.camFwd.x; prep.cameraForward[1] = in.camFwd.y; prep.cameraForward[2] = in.camFwd.z;
 
-	reinterpret_cast<PfnFfxDispatch>(m_fnDispatch)(&m_fgContext, &prep.header);
+	const ffxReturnCode_t prepRc = reinterpret_cast<PfnFfxDispatch>(m_fnDispatch)(&m_fgContext, &prep.header);
+	if (prepRc != FFX_API_RETURN_OK)
+	{
+		++m_fgConsecutiveFailures;
+		Msg("! [FSR v2.4 DX12] ffxDispatch(PREPARE_V2) failed (rc=%u, failures=%u/3).",
+			prepRc, m_fgConsecutiveFailures);
+		DisableFrameGeneration();
+		if (m_fgConsecutiveFailures >= 3)
+		{
+			m_fgEnabled = false;
+			m_fgDisableRequested.store(true, std::memory_order_release);
+			m_fgConsecutiveFailures = 0;
+			Msg("! [FSR v2.4 DX12] FSR Frame Generation auto-disabled after 3 consecutive failures (last PREPARE_V2 rc=%u).", prepRc);
+		}
+		return;
+	}
+
+	m_fgConsecutiveFailures = 0;
 }
 
 #endif

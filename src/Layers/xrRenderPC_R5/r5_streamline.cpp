@@ -23,6 +23,18 @@
 
 namespace
 {
+	static inline bool SlOk(sl::Result r)
+	{
+		if (r == sl::Result::eWarnOutOfVRAM)
+		{
+			static std::atomic<bool> s_warnedOutOfVram{ false };
+			if (!s_warnedOutOfVram.exchange(true, std::memory_order_relaxed))
+				Msg("~ [SL DX12] Streamline reported eWarnOutOfVRAM (non-fatal; continuing).");
+			return true;
+		}
+		return r == sl::Result::eOk;
+	}
+
 	void SL_LogCallbackDX12(sl::LogType type, const char* msg)
 	{
 		if (!msg || !msg[0])
@@ -287,6 +299,12 @@ bool CStreamlineManager::AttachDeviceAndSwapChain(ID3D12Device* device, const DX
 				m_fnDlssGSetOptions = fSetOpt;
 				m_fnDlssGGetState = fGetState;
 				m_dlssGSupported = true;
+				sl::DLSSGState st{};
+				if (SlOk(reinterpret_cast<PFun_slDLSSGGetState*>(m_fnDlssGGetState)(sl::ViewportHandle(0), st, nullptr)) &&
+					st.numFramesToGenerateMax > 0)
+				{
+					m_dlssGMaxFrames.store(st.numFramesToGenerateMax, std::memory_order_release);
+				}
 				Msg("* [SL DX12] Upgraded DXGI swapchain for Streamline presentCommon() & DLSS-G.");
 			}
 			else
@@ -324,7 +342,7 @@ bool CStreamlineManager::AttachDeviceAndSwapChain(ID3D12Device* device, const DX
 	Msg("* [SL DX12] NVIDIA Streamline DX12 initialized: DLSS [%s], DLSS-RR [%s], DLSS-FG [%s, max=%ux], Reflex [%s], PCL [%s].",
 		m_dlssSupported ? "Ready" : "Unsupported",
 		m_dlssRRSupported ? "Ready" : "Unsupported",
-		m_dlssGSupported ? "Ready" : "Unsupported", m_dlssGMaxFrames + 1u,
+		m_dlssGSupported ? "Ready" : "Unsupported", m_dlssGMaxFrames.load(std::memory_order_acquire) + 1u,
 		m_reflexSupported ? "Ready" : "Unsupported",
 		m_pclSupported ? "Ready" : "Unsupported");
 	return true;
@@ -365,12 +383,16 @@ void CStreamlineManager::Shutdown()
 	m_appliedReflexMode = -1;
 	m_appliedReflexLimitUs = 0;
 	m_dlssGAppliedMode = 0;
+	m_dlssGMaxFrames.store(1u, std::memory_order_release);
+	m_fgDisableRequested.store(false, std::memory_order_release);
 	m_dlssGAppliedW = 0;
 	m_dlssGAppliedH = 0;
 	m_simFrameIndex = 0;
 	m_renderFrameIndex = 0;
 	m_simFrameToken = nullptr;
+	m_pendingRenderFrameToken = nullptr;
 	m_renderFrameToken = nullptr;
+	m_constantsSubmittedToken = nullptr;
 	m_renderTokenFresh = false;
 	m_vpCache[0] = {};
 	m_vpCache[1] = {};
@@ -420,7 +442,7 @@ void CStreamlineManager::BeginSimulationFrame(u32 frameIndex, int reflexMode, u3
 
 		sl::FrameToken* token = nullptr;
 		auto fnToken = reinterpret_cast<PFun_slGetNewFrameToken*>(m_fnGetNewFrameToken);
-		if (fnToken(token, &simIdx) == sl::Result::eOk && token)
+		if (SlOk(fnToken(token, &simIdx)) && token)
 			m_simFrameToken = token;
 		simTok = reinterpret_cast<sl::FrameToken*>(m_simFrameToken);
 
@@ -438,7 +460,7 @@ void CStreamlineManager::BeginSimulationFrame(u32 frameIndex, int reflexMode, u3
 				ropts.frameLimitUs = targetLimitUs;
 				ropts.useMarkersToOptimize = (mode > 0 && m_pclSupported);
 				auto fnSetReflex = reinterpret_cast<PFun_slReflexSetOptions*>(m_fnReflexSetOptions);
-				if (fnSetReflex(ropts) == sl::Result::eOk)
+				if (SlOk(fnSetReflex(ropts)))
 				{
 					const bool modeChanged = (mode != prevMode);
 					m_appliedReflexMode.store(mode, std::memory_order_release);
@@ -508,7 +530,7 @@ void CStreamlineManager::OnRenderSubmitBegin()
 		m_renderFrameIndex.store(renIdx, std::memory_order_release);
 		sl::FrameToken* token = nullptr;
 		auto fnToken = reinterpret_cast<PFun_slGetNewFrameToken*>(m_fnGetNewFrameToken);
-		if (fnToken(token, &renIdx) == sl::Result::eOk && token)
+		if (SlOk(fnToken(token, &renIdx)) && token)
 			m_renderFrameToken = token;
 	}
 	m_constantsSubmittedToken = nullptr;
@@ -535,13 +557,62 @@ void CStreamlineManager::OnPrePresent()
 
 void CStreamlineManager::OnPostPresent()
 {
-	if (!m_initialized || !m_pclSupported || m_appliedReflexMode.load(std::memory_order_acquire) <= 0 || !m_fnPclSetMarker)
+	if (!m_initialized)
 		return;
-	std::lock_guard<std::mutex> lock(m_slMutex);
-	if (m_renderFrameToken)
+
+	bool fatalDetected = false;
+	uint32_t fatalStatusBits = 0u;
+	uint32_t fatalMaskBits = 0u;
+
 	{
-		auto fnMarker = reinterpret_cast<PFun_slPCLSetMarker*>(m_fnPclSetMarker);
-		fnMarker(sl::PCLMarker::ePresentEnd, *reinterpret_cast<sl::FrameToken*>(m_renderFrameToken));
+		std::lock_guard<std::mutex> lock(m_slMutex);
+		if (m_pclSupported && m_appliedReflexMode.load(std::memory_order_acquire) > 0 && m_fnPclSetMarker && m_renderFrameToken)
+		{
+			auto fnMarker = reinterpret_cast<PFun_slPCLSetMarker*>(m_fnPclSetMarker);
+			fnMarker(sl::PCLMarker::ePresentEnd, *reinterpret_cast<sl::FrameToken*>(m_renderFrameToken));
+		}
+
+		if (IsDlssGActive() && m_fnDlssGGetState)
+		{
+			sl::ViewportHandle vp(0);
+			sl::DLSSGState st{};
+			st.status = static_cast<sl::DLSSGStatus>(~0u);
+			const sl::Result stRes = reinterpret_cast<PFun_slDLSSGGetState*>(m_fnDlssGGetState)(vp, st, nullptr);
+			if (SlOk(stRes))
+			{
+				if (st.numFramesToGenerateMax > 0)
+					m_dlssGMaxFrames.store(st.numFramesToGenerateMax, std::memory_order_release);
+
+				constexpr uint32_t kFatalStatusMask =
+					uint32_t(sl::DLSSGStatus::eFailResolutionTooLow) |
+					uint32_t(sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime) |
+					uint32_t(sl::DLSSGStatus::eFailHDRFormatNotSupported) |
+					uint32_t(sl::DLSSGStatus::eFailCommonConstantsInvalid) |
+					uint32_t(sl::DLSSGStatus::eFailGetCurrentBackBufferIndexNotCalled);
+				const uint32_t statusBits = static_cast<uint32_t>(st.status);
+				const uint32_t fatalBits = (statusBits != ~0u) ? (statusBits & kFatalStatusMask) : 0u;
+				if (fatalBits != 0u)
+				{
+					fatalDetected = true;
+					fatalStatusBits = statusBits;
+					fatalMaskBits = fatalBits;
+				}
+			}
+		}
+	}
+
+	if (fatalDetected)
+	{
+		Msg("! [SL DX12] DLSS-G fatal post-present status 0x%X (raw=%u):%s%s%s%s%s",
+			fatalMaskBits, fatalStatusBits,
+			(fatalMaskBits & uint32_t(sl::DLSSGStatus::eFailResolutionTooLow)) ? " ResolutionTooLow" : "",
+			(fatalMaskBits & uint32_t(sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime)) ? " ReflexNotDetected" : "",
+			(fatalMaskBits & uint32_t(sl::DLSSGStatus::eFailHDRFormatNotSupported)) ? " HDRFormatNotSupported" : "",
+			(fatalMaskBits & uint32_t(sl::DLSSGStatus::eFailCommonConstantsInvalid)) ? " CommonConstantsInvalid" : "",
+			(fatalMaskBits & uint32_t(sl::DLSSGStatus::eFailGetCurrentBackBufferIndexNotCalled)) ? " GetCurrentBackBufferIndexNotCalled" : "");
+		m_fgDisableRequested.store(true, std::memory_order_release);
+		DisableFrameGeneration(true);
+		Msg("! [Streamline] DLSS-G disabled after fatal status %u", fatalStatusBits);
 	}
 }
 
@@ -549,22 +620,31 @@ void CStreamlineManager::DisableFrameGeneration(bool freeResources)
 {
 	if (!m_initialized || !m_dlssGSupported || !m_fnDlssGSetOptions)
 		return;
+
+	// Per sl_core_api.h: command lists referencing Streamline features must finish on GPU before slFreeResources.
+	// Flush queues before locking m_slMutex so Main Thread Streamline calls never block behind GPU drain.
+	if (freeResources)
+	{
+		auto& dev = xrDX12::CDx12Device::Instance();
+		if (dev.IsCreated())
+			dev.FlushAllQueues();
+	}
+
+	std::lock_guard<std::mutex> lock(m_slMutex);
 	sl::ViewportHandle vp(0);
 	if (m_dlssGAppliedMode.load(std::memory_order_acquire) != 0)
 	{
 		sl::DLSSGOptions opts{};
 		opts.mode = sl::DLSSGMode::eOff;
-		reinterpret_cast<PFun_slDLSSGSetOptions*>(m_fnDlssGSetOptions)(vp, opts);
+		if (!freeResources)
+			opts.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
+		SlOk(reinterpret_cast<PFun_slDLSSGSetOptions*>(m_fnDlssGSetOptions)(vp, opts));
 		m_dlssGAppliedMode.store(0, std::memory_order_release);
 		m_dlssGAppliedW = 0;
 		m_dlssGAppliedH = 0;
 	}
 	if (freeResources && m_fnFreeResources)
 	{
-		// Per sl_core_api.h: command lists referencing Streamline features must finish on GPU before slFreeResources
-		auto& dev = xrDX12::CDx12Device::Instance();
-		if (dev.IsCreated())
-			dev.FlushAllQueues();
 		reinterpret_cast<PFun_slFreeResources*>(m_fnFreeResources)(sl::kFeatureDLSS_G, vp);
 	}
 }
@@ -592,6 +672,9 @@ bool CStreamlineManager::SubmitFrameConstants(const SStreamlineFrameConsts& fc, 
 {
 	if (!m_renderFrameToken || !m_fnSetConstants)
 		return false;
+
+	if (viewportId == 0 && m_constantsSubmittedToken == m_renderFrameToken)
+		return true;
 
 	const sl::FrameToken& frameToken = *reinterpret_cast<sl::FrameToken*>(m_renderFrameToken);
 	sl::ViewportHandle viewport(viewportId);
@@ -643,7 +726,8 @@ bool CStreamlineManager::SubmitFrameConstants(const SStreamlineFrameConsts& fc, 
 	consts.motionVectorsJittered = sl::Boolean::eFalse;
 
 	auto fnSetConsts = reinterpret_cast<PFun_slSetConstants*>(m_fnSetConstants);
-	if (fnSetConsts(consts, frameToken, viewport) != sl::Result::eOk)
+	const sl::Result constRes = fnSetConsts(consts, frameToken, viewport);
+	if (!SlOk(constRes) && constRes != sl::Result::eErrorDuplicatedConstants)
 		return false;
 
 	if (viewportId == 0)
@@ -665,7 +749,7 @@ bool CStreamlineManager::EvaluateDLSS(ID3D12GraphicsCommandList* cmd, const SStr
 		m_renderFrameIndex.store(idx, std::memory_order_release);
 		sl::FrameToken* token = nullptr;
 		auto fnToken = reinterpret_cast<PFun_slGetNewFrameToken*>(m_fnGetNewFrameToken);
-		if (fnToken(token, &idx) != sl::Result::eOk || !token)
+		if (!SlOk(fnToken(token, &idx)) || !token)
 			return false;
 		m_renderFrameToken = token;
 	}
@@ -728,12 +812,12 @@ bool CStreamlineManager::EvaluateDLSS(ID3D12GraphicsCommandList* cmd, const SStr
 
 		auto fnSetOpts = reinterpret_cast<PFun_slDLSSSetOptions*>(m_fnDlssSetOptions);
 		sl::Result r = fnSetOpts(viewport, opts);
-		if (r != sl::Result::eOk)
+		if (!SlOk(r))
 		{
 			opts.structVersion = sl::kStructVersion2;
 			r = fnSetOpts(viewport, opts);
 		}
-		if (r != sl::Result::eOk)
+		if (!SlOk(r))
 		{
 			Msg("! [SL DX12] slDLSSSetOptions failed (result=%d, mode=%d, out=%ux%u).", int(r), in.qualityMode, in.displayWidth, in.displayHeight);
 			return false;
@@ -752,57 +836,61 @@ bool CStreamlineManager::EvaluateDLSS(ID3D12GraphicsCommandList* cmd, const SStr
 		cache.configured = true;
 	}
 
-	sl::Constants consts{};
-	const sl::float4x4 viewToClip = ToSlMatrixDX12(in.proj);
-	const sl::float4x4 prevViewToClip = ToSlMatrixDX12(in.prevProj);
-	sl::float4x4 clipToView{};
-	sl::matrixFullInvert(clipToView, viewToClip);
+	if (!(in.viewportId == 0 && m_constantsSubmittedToken == m_renderFrameToken))
+	{
+		sl::Constants consts{};
+		const sl::float4x4 viewToClip = ToSlMatrixDX12(in.proj);
+		const sl::float4x4 prevViewToClip = ToSlMatrixDX12(in.prevProj);
+		sl::float4x4 clipToView{};
+		sl::matrixFullInvert(clipToView, viewToClip);
 
-	const sl::float4x4 worldToView = ToSlMatrixDX12(in.view);
-	const sl::float4x4 prevWorldToView = ToSlMatrixDX12(in.prevView);
-	sl::float4x4 camToWorld{};
-	sl::float4x4 prevCamToWorld{};
-	sl::matrixFullInvert(camToWorld, worldToView);
-	sl::matrixFullInvert(prevCamToWorld, prevWorldToView);
+		const sl::float4x4 worldToView = ToSlMatrixDX12(in.view);
+		const sl::float4x4 prevWorldToView = ToSlMatrixDX12(in.prevView);
+		sl::float4x4 camToWorld{};
+		sl::float4x4 prevCamToWorld{};
+		sl::matrixFullInvert(camToWorld, worldToView);
+		sl::matrixFullInvert(prevCamToWorld, prevWorldToView);
 
-	sl::float4x4 camToPrevCam{};
-	sl::calcCameraToPrevCamera(camToPrevCam, camToWorld, prevCamToWorld);
-	sl::float4x4 clipToPrevCam{};
-	sl::matrixMul(clipToPrevCam, clipToView, camToPrevCam);
-	sl::float4x4 clipToPrevClip{};
-	sl::matrixMul(clipToPrevClip, clipToPrevCam, prevViewToClip);
-	sl::float4x4 prevClipToClip{};
-	sl::matrixFullInvert(prevClipToClip, clipToPrevClip);
+		sl::float4x4 camToPrevCam{};
+		sl::calcCameraToPrevCamera(camToPrevCam, camToWorld, prevCamToWorld);
+		sl::float4x4 clipToPrevCam{};
+		sl::matrixMul(clipToPrevCam, clipToView, camToPrevCam);
+		sl::float4x4 clipToPrevClip{};
+		sl::matrixMul(clipToPrevClip, clipToPrevCam, prevViewToClip);
+		sl::float4x4 prevClipToClip{};
+		sl::matrixFullInvert(prevClipToClip, clipToPrevClip);
 
-	consts.cameraViewToClip = viewToClip;
-	consts.clipToCameraView = clipToView;
-	consts.clipToPrevClip = clipToPrevClip;
-	consts.prevClipToClip = prevClipToClip;
-	consts.jitterOffset = sl::float2(in.jitterPx.x, -in.jitterPx.y);
-	consts.mvecScale = sl::float2(-1.0f, -1.0f);
-	consts.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
-	consts.cameraPos = sl::float3(in.camPos.x, in.camPos.y, in.camPos.z);
-	consts.cameraUp = sl::float3(in.camUp.x, in.camUp.y, in.camUp.z);
-	consts.cameraRight = sl::float3(in.camRight.x, in.camRight.y, in.camRight.z);
-	consts.cameraFwd = sl::float3(in.camFwd.x, in.camFwd.y, in.camFwd.z);
-	consts.cameraNear = in.cameraNear;
-	consts.cameraFar = in.cameraFar;
-	consts.cameraFOV = in.cameraFovRad;
-	consts.cameraAspectRatio = in.cameraAspect;
-	consts.motionVectorsInvalidValue = -FLT_MAX;
-	consts.depthInverted = sl::Boolean::eFalse;
-	consts.cameraMotionIncluded = sl::Boolean::eTrue;
-	consts.motionVectors3D = sl::Boolean::eFalse;
-	consts.reset = in.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-	consts.orthographicProjection = sl::Boolean::eFalse;
-	consts.motionVectorsDilated = sl::Boolean::eFalse;
-	consts.motionVectorsJittered = sl::Boolean::eFalse;
+		consts.cameraViewToClip = viewToClip;
+		consts.clipToCameraView = clipToView;
+		consts.clipToPrevClip = clipToPrevClip;
+		consts.prevClipToClip = prevClipToClip;
+		consts.jitterOffset = sl::float2(in.jitterPx.x, -in.jitterPx.y);
+		consts.mvecScale = sl::float2(-1.0f, -1.0f);
+		consts.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
+		consts.cameraPos = sl::float3(in.camPos.x, in.camPos.y, in.camPos.z);
+		consts.cameraUp = sl::float3(in.camUp.x, in.camUp.y, in.camUp.z);
+		consts.cameraRight = sl::float3(in.camRight.x, in.camRight.y, in.camRight.z);
+		consts.cameraFwd = sl::float3(in.camFwd.x, in.camFwd.y, in.camFwd.z);
+		consts.cameraNear = in.cameraNear;
+		consts.cameraFar = in.cameraFar;
+		consts.cameraFOV = in.cameraFovRad;
+		consts.cameraAspectRatio = in.cameraAspect;
+		consts.motionVectorsInvalidValue = -FLT_MAX;
+		consts.depthInverted = sl::Boolean::eFalse;
+		consts.cameraMotionIncluded = sl::Boolean::eTrue;
+		consts.motionVectors3D = sl::Boolean::eFalse;
+		consts.reset = in.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+		consts.orthographicProjection = sl::Boolean::eFalse;
+		consts.motionVectorsDilated = sl::Boolean::eFalse;
+		consts.motionVectorsJittered = sl::Boolean::eFalse;
 
-	auto fnSetConsts = reinterpret_cast<PFun_slSetConstants*>(m_fnSetConstants);
-	if (fnSetConsts(consts, frameToken, viewport) != sl::Result::eOk)
-		return false;
-	if (in.viewportId == 0)
-		m_constantsSubmittedToken = m_renderFrameToken;
+		auto fnSetConsts = reinterpret_cast<PFun_slSetConstants*>(m_fnSetConstants);
+		const sl::Result constRes = fnSetConsts(consts, frameToken, viewport);
+		if (!SlOk(constRes) && constRes != sl::Result::eErrorDuplicatedConstants)
+			return false;
+		if (in.viewportId == 0)
+			m_constantsSubmittedToken = m_renderFrameToken;
+	}
 
 	sl::Extent renderExt{ 0, 0, in.renderWidth, in.renderHeight };
 	sl::Extent displayExt{ 0, 0, in.displayWidth, in.displayHeight };
@@ -829,14 +917,14 @@ bool CStreamlineManager::EvaluateDLSS(ID3D12GraphicsCommandList* cmd, const SStr
 		tags[numTags++] = sl::ResourceTag(&resExposure, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate, nullptr);
 
 	auto fnSetTag = reinterpret_cast<PFun_slSetTagForFrame*>(m_fnSetTagForFrame);
-	if (fnSetTag(frameToken, viewport, tags, numTags, cmd) != sl::Result::eOk)
+	if (!SlOk(fnSetTag(frameToken, viewport, tags, numTags, cmd)))
 		return false;
 
 	const sl::BaseStructure* inputs[1] = { &viewport };
 	auto fnEval = reinterpret_cast<PFun_slEvaluateFeature*>(m_fnEvaluateFeature);
 	const sl::Result evalRes = fnEval(sl::kFeatureDLSS, frameToken, inputs, 1, cmd);
 
-	if (evalRes != sl::Result::eOk)
+	if (!SlOk(evalRes))
 	{
 		static u32 s_lastErrLog = 0;
 		if (Device.dwTimeGlobal - s_lastErrLog > 2000)
@@ -864,7 +952,7 @@ bool CStreamlineManager::EvaluateDLSSRR(ID3D12GraphicsCommandList* cmd, const SS
 		m_renderFrameIndex.store(idx, std::memory_order_release);
 		sl::FrameToken* token = nullptr;
 		auto fnToken = reinterpret_cast<PFun_slGetNewFrameToken*>(m_fnGetNewFrameToken);
-		if (fnToken(token, &idx) != sl::Result::eOk || !token)
+		if (!SlOk(fnToken(token, &idx)) || !token)
 			return false;
 		m_renderFrameToken = token;
 	}
@@ -914,12 +1002,12 @@ bool CStreamlineManager::EvaluateDLSSRR(ID3D12GraphicsCommandList* cmd, const SS
 
 		auto fnSetOpts = reinterpret_cast<PFun_slDLSSDSetOptions*>(m_fnDlssRRSetOptions);
 		sl::Result r = fnSetOpts(viewport, opts);
-		if (r != sl::Result::eOk)
+		if (!SlOk(r))
 		{
 			opts.structVersion = sl::kStructVersion2;
 			r = fnSetOpts(viewport, opts);
 		}
-		if (r != sl::Result::eOk)
+		if (!SlOk(r))
 		{
 			static u32 s_lastErrLog = 0;
 			if (Device.dwTimeGlobal - s_lastErrLog > 2000)
@@ -948,45 +1036,49 @@ bool CStreamlineManager::EvaluateDLSSRR(ID3D12GraphicsCommandList* cmd, const SS
 		}
 	}
 
-	sl::float4x4 camToPrevCam{};
-	sl::calcCameraToPrevCamera(camToPrevCam, camToWorld, prevCamToWorld);
-	sl::float4x4 clipToPrevCam{};
-	sl::matrixMul(clipToPrevCam, clipToView, camToPrevCam);
-	sl::float4x4 clipToPrevClip{};
-	sl::matrixMul(clipToPrevClip, clipToPrevCam, prevViewToClip);
-	sl::float4x4 prevClipToClip{};
-	sl::matrixFullInvert(prevClipToClip, clipToPrevClip);
+	if (!(in.viewportId == 0 && m_constantsSubmittedToken == m_renderFrameToken))
+	{
+		sl::float4x4 camToPrevCam{};
+		sl::calcCameraToPrevCamera(camToPrevCam, camToWorld, prevCamToWorld);
+		sl::float4x4 clipToPrevCam{};
+		sl::matrixMul(clipToPrevCam, clipToView, camToPrevCam);
+		sl::float4x4 clipToPrevClip{};
+		sl::matrixMul(clipToPrevClip, clipToPrevCam, prevViewToClip);
+		sl::float4x4 prevClipToClip{};
+		sl::matrixFullInvert(prevClipToClip, clipToPrevClip);
 
-	sl::Constants consts{};
-	consts.cameraViewToClip = viewToClip;
-	consts.clipToCameraView = clipToView;
-	consts.clipToPrevClip = clipToPrevClip;
-	consts.prevClipToClip = prevClipToClip;
-	consts.jitterOffset = sl::float2(in.jitterPx.x, -in.jitterPx.y);
-	consts.mvecScale = sl::float2(-1.0f, -1.0f);
-	consts.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
-	consts.cameraPos = sl::float3(in.camPos.x, in.camPos.y, in.camPos.z);
-	consts.cameraUp = sl::float3(in.camUp.x, in.camUp.y, in.camUp.z);
-	consts.cameraRight = sl::float3(in.camRight.x, in.camRight.y, in.camRight.z);
-	consts.cameraFwd = sl::float3(in.camFwd.x, in.camFwd.y, in.camFwd.z);
-	consts.cameraNear = in.cameraNear;
-	consts.cameraFar = in.cameraFar;
-	consts.cameraFOV = in.cameraFovRad;
-	consts.cameraAspectRatio = in.cameraAspect;
-	consts.motionVectorsInvalidValue = -FLT_MAX;
-	consts.depthInverted = sl::Boolean::eFalse;
-	consts.cameraMotionIncluded = sl::Boolean::eTrue;
-	consts.motionVectors3D = sl::Boolean::eFalse;
-	consts.reset = in.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-	consts.orthographicProjection = sl::Boolean::eFalse;
-	consts.motionVectorsDilated = sl::Boolean::eFalse;
-	consts.motionVectorsJittered = sl::Boolean::eFalse;
+		sl::Constants consts{};
+		consts.cameraViewToClip = viewToClip;
+		consts.clipToCameraView = clipToView;
+		consts.clipToPrevClip = clipToPrevClip;
+		consts.prevClipToClip = prevClipToClip;
+		consts.jitterOffset = sl::float2(in.jitterPx.x, -in.jitterPx.y);
+		consts.mvecScale = sl::float2(-1.0f, -1.0f);
+		consts.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
+		consts.cameraPos = sl::float3(in.camPos.x, in.camPos.y, in.camPos.z);
+		consts.cameraUp = sl::float3(in.camUp.x, in.camUp.y, in.camUp.z);
+		consts.cameraRight = sl::float3(in.camRight.x, in.camRight.y, in.camRight.z);
+		consts.cameraFwd = sl::float3(in.camFwd.x, in.camFwd.y, in.camFwd.z);
+		consts.cameraNear = in.cameraNear;
+		consts.cameraFar = in.cameraFar;
+		consts.cameraFOV = in.cameraFovRad;
+		consts.cameraAspectRatio = in.cameraAspect;
+		consts.motionVectorsInvalidValue = -FLT_MAX;
+		consts.depthInverted = sl::Boolean::eFalse;
+		consts.cameraMotionIncluded = sl::Boolean::eTrue;
+		consts.motionVectors3D = sl::Boolean::eFalse;
+		consts.reset = in.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+		consts.orthographicProjection = sl::Boolean::eFalse;
+		consts.motionVectorsDilated = sl::Boolean::eFalse;
+		consts.motionVectorsJittered = sl::Boolean::eFalse;
 
-	auto fnSetConsts = reinterpret_cast<PFun_slSetConstants*>(m_fnSetConstants);
-	if (fnSetConsts(consts, frameToken, viewport) != sl::Result::eOk)
-		return false;
-	if (in.viewportId == 0)
-		m_constantsSubmittedToken = m_renderFrameToken;
+		auto fnSetConsts = reinterpret_cast<PFun_slSetConstants*>(m_fnSetConstants);
+		const sl::Result constRes = fnSetConsts(consts, frameToken, viewport);
+		if (!SlOk(constRes) && constRes != sl::Result::eErrorDuplicatedConstants)
+			return false;
+		if (in.viewportId == 0)
+			m_constantsSubmittedToken = m_renderFrameToken;
+	}
 
 	sl::Extent renderExt{ 0, 0, in.renderWidth, in.renderHeight };
 	sl::Extent displayExt{ 0, 0, in.displayWidth, in.displayHeight };
@@ -1022,14 +1114,14 @@ bool CStreamlineManager::EvaluateDLSSRR(ID3D12GraphicsCommandList* cmd, const SS
 		tags[numTags++] = sl::ResourceTag(&resExposure, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate, nullptr);
 
 	auto fnSetTag = reinterpret_cast<PFun_slSetTagForFrame*>(m_fnSetTagForFrame);
-	if (fnSetTag(frameToken, viewport, tags, numTags, cmd) != sl::Result::eOk)
+	if (!SlOk(fnSetTag(frameToken, viewport, tags, numTags, cmd)))
 		return false;
 
 	const sl::BaseStructure* inputs[1] = { &viewport };
 	auto fnEval = reinterpret_cast<PFun_slEvaluateFeature*>(m_fnEvaluateFeature);
 	const sl::Result evalRes = fnEval(sl::kFeatureDLSS_RR, frameToken, inputs, 1, cmd);
 
-	if (evalRes != sl::Result::eOk)
+	if (!SlOk(evalRes))
 	{
 		static u32 s_lastErrLog = 0;
 		if (Device.dwTimeGlobal - s_lastErrLog > 2000)
@@ -1068,17 +1160,18 @@ void CStreamlineManager::UpdateFrameGeneration(ID3D12GraphicsCommandList* cmd, i
 
 	if (effectiveMode != m_dlssGAppliedMode.load(std::memory_order_acquire) || displayW != m_dlssGAppliedW || displayH != m_dlssGAppliedH)
 	{
+		std::lock_guard<std::mutex> lock(m_slMutex);
 		sl::ViewportHandle vp(0);
 		if (m_fnDlssGGetState && m_dlssGAppliedMode.load(std::memory_order_acquire) == 0)
 		{
 			sl::DLSSGState st{};
-			if (reinterpret_cast<PFun_slDLSSGGetState*>(m_fnDlssGGetState)(vp, st, nullptr) == sl::Result::eOk && st.numFramesToGenerateMax > 0)
-				m_dlssGMaxFrames = st.numFramesToGenerateMax;
+			if (SlOk(reinterpret_cast<PFun_slDLSSGGetState*>(m_fnDlssGGetState)(vp, st, nullptr)) && st.numFramesToGenerateMax > 0)
+				m_dlssGMaxFrames.store(st.numFramesToGenerateMax, std::memory_order_release);
 		}
 		sl::DLSSGOptions opts{};
 		opts.mode = (effectiveMode == 2) ? sl::DLSSGMode::eAuto : sl::DLSSGMode::eOn;
 		const u32 reqGen = (effectiveMode >= 3) ? u32(effectiveMode - 1) : 1u;
-		opts.numFramesToGenerate = std::min(reqGen, std::max(m_dlssGMaxFrames, 1u));
+		opts.numFramesToGenerate = std::min(reqGen, std::max(m_dlssGMaxFrames.load(std::memory_order_acquire), 1u));
 		opts.numBackBuffers = numBackBuffers;
 		opts.colorWidth = displayW;
 		opts.colorHeight = displayH;
@@ -1088,10 +1181,10 @@ void CStreamlineManager::UpdateFrameGeneration(ID3D12GraphicsCommandList* cmd, i
 		opts.mvecBufferFormat = uint32_t(DXGI_FORMAT_R16G16_FLOAT);
 		opts.depthBufferFormat = depthRes ? uint32_t(depthRes->GetDesc().Format) : uint32_t(DXGI_FORMAT_R24G8_TYPELESS);
 		opts.hudLessBufferFormat = hudLessRes ? uint32_t(hudLessRes->GetDesc().Format) : 0u;
-		opts.flags = sl::DLSSGFlags::eEnableFullscreenMenuDetection;
+		opts.flags = sl::DLSSGFlags::eEnableFullscreenMenuDetection | sl::DLSSGFlags::eRetainResourcesWhenOff;
 
 		auto fnSetFg = reinterpret_cast<PFun_slDLSSGSetOptions*>(m_fnDlssGSetOptions);
-		if (fnSetFg(vp, opts) == sl::Result::eOk)
+		if (SlOk(fnSetFg(vp, opts)))
 		{
 			m_dlssGAppliedMode.store(effectiveMode, std::memory_order_release);
 			m_dlssGAppliedW = displayW;
@@ -1132,7 +1225,7 @@ void CStreamlineManager::UpdateFrameGeneration(ID3D12GraphicsCommandList* cmd, i
 		tags[numTags++] = sl::ResourceTag(&resMv, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &renderExt);
 
 	if (numTags > 0)
-		reinterpret_cast<PFun_slSetTagForFrame*>(m_fnSetTagForFrame)(frameToken, vp, tags, numTags, cmd);
+		SlOk(reinterpret_cast<PFun_slSetTagForFrame*>(m_fnSetTagForFrame)(frameToken, vp, tags, numTags, cmd));
 }
 
 #endif

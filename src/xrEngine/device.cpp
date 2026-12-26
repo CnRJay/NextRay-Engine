@@ -297,17 +297,26 @@ void GetMonitorPosition(int& x, int& y)
 
 float GetMonitorRefresh()
 {
-	DEVMODE lpDevMode;
-	memset(&lpDevMode, 0, sizeof(DEVMODE));
-	lpDevMode.dmSize = sizeof(DEVMODE);
-	lpDevMode.dmDriverExtra = 0;
+	LPCSTR deviceName = nullptr;
+	MONITORINFOEXA mi{};
+	mi.cbSize = sizeof(mi);
 
-	if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &lpDevMode) == 0)
+	HMONITOR hMon = nullptr;
+	if (Device.m_hWnd)
+		hMon = MonitorFromWindow(Device.m_hWnd, MONITOR_DEFAULTTONEAREST);
+	if (!hMon)
+		hMon = GetStartupMonitor();
+	if (hMon && GetMonitorInfoA(hMon, &mi) && mi.szDevice[0])
+		deviceName = mi.szDevice;
+
+	DEVMODEA dm{};
+	dm.dmSize = sizeof(dm);
+	if (!EnumDisplaySettingsA(deviceName, ENUM_CURRENT_SETTINGS, &dm) || dm.dmDisplayFrequency <= 1)
 	{
-		return 1.f / 60.f;
+		if (!deviceName || !EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) || dm.dmDisplayFrequency <= 1)
+			return 1.f / 60.f;
 	}
-	else
-		return 1.f / lpDevMode.dmDisplayFrequency;
+	return 1.f / float(dm.dmDisplayFrequency);
 }
 
 extern int ps_framelimiter;
@@ -775,6 +784,7 @@ void CRenderDevice::on_idle()
 		frame_record.cap[0] = frame_record.start;
 	}
 
+	bool ll_frame_began = false;
 	if (b_is_Active && !dwPrecacheFrame)
 	{
 #ifdef ECO_RENDER
@@ -783,36 +793,71 @@ void CRenderDevice::on_idle()
 		const bool eco_cap = false;
 #endif
 		const u32 explicit_limit_fps = (ps_framelimiter > 0) ? u32(ps_framelimiter) : 0u;
-		u32 active_limit_fps = explicit_limit_fps;
-		double target_period_sec = 0.0;
-		if (explicit_limit_fps > 0)
+		double active_limit_fps_d = (explicit_limit_fps > 0u) ? double(explicit_limit_fps) : 0.0;
+
+		if (ps_framelimiter_vrr != FALSE)
 		{
-			target_period_sec = 1.0 / double(explicit_limit_fps);
+			// Always query active Windows desktop Hz via GetMonitorRefresh() (ENUM_CURRENT_SETTINGS),
+			// cached in m_vrr_monitor_hz and invalidated on Reset()/ChangeOutputMonitor(), rather than
+			// refresh_rate (which DX11 CHW::selectRefresh() overwrites with max supported panel mode Hz).
+			if (m_vrr_monitor_hz <= 0.0)
+			{
+				const float desktopPeriod = GetMonitorRefresh();
+				m_vrr_monitor_hz = (desktopPeriod > 0.f) ? (1.0 / double(desktopPeriod)) : 0.0;
+			}
+			const double hz = m_vrr_monitor_hz;
+			if (hz >= 30.0)
+			{
+				double vrrFps = std::round(10000.0 / (1000.0 / hz + 0.3)) / 10.0;
+				const double vrrMax = std::max(30.0, hz - 1.0);
+				vrrFps = std::clamp(vrrFps, 30.0, vrrMax);
+				if (active_limit_fps_d <= 0.0 || vrrFps < active_limit_fps_d)
+					active_limit_fps_d = vrrFps;
+			}
 		}
-		else if (eco_cap)
+		else if (active_limit_fps_d <= 0.0 && eco_cap)
 		{
-			if (refresh_rate == 0)
+#ifdef ECO_RENDER
+			if (refresh_rate <= 0.f)
 				refresh_rate = GetMonitorRefresh();
-			target_period_sec = double(refresh_rate);
 			if (refresh_rate > 0.f)
-				active_limit_fps = u32(_max(1.0f, floorf((1.0f / refresh_rate) + 0.5f)));
+				active_limit_fps_d = 1.0 / double(refresh_rate);
+#endif
 		}
 
-		// When Reflex isn't actively handling frame limiting, run the drift-free hybrid pacer first
-		// so the CPU sleeps with ~0% burn and wakes just before input polling.
-		if (target_period_sec > 0.0 && (!m_pRender || !m_pRender->IsLowLatencyFrameLimitActive()))
-		{
-			PROF_EVENT("Hybrid Frame Pacer", PROF_CAT(Wait));
-			g_hybridFramePacer.WaitForTargetPeriod(target_period_sec);
-		}
-		else
-		{
-			g_hybridFramePacer.Reset();
-		}
+		const double target_period_sec = (active_limit_fps_d > 0.0) ? (1.0 / active_limit_fps_d) : 0.0;
+		const u32 active_limit_fps = (active_limit_fps_d > 0.0)
+			? u32(std::max(1.0, (ps_framelimiter_vrr != FALSE) ? std::floor(active_limit_fps_d + 1e-6) : std::floor(active_limit_fps_d + 0.5)))
+			: 0u;
 
-		// NVIDIA Reflex Sleep (+ SIMULATION_START / INPUT_SAMPLE) or DXGI Waitable Swapchain Wait
-		if (m_pRender)
-			m_pRender->LowLatencyFrameBegin(dwFrame + 1, active_limit_fps);
+		// Skip low-latency sleep/pacing on non-presenting legacy SVP sub-frames (when True PiP is off).
+		const u32 svpDelay = m_SecondViewport.GetSVPFrameDelay();
+		const bool next_legacy_svp_frame = !true_pip_on &&
+			m_SecondViewport.IsSVPActive() &&
+			svpDelay > 0u &&
+			(((dwFrame + 1u) % svpDelay) == 0u);
+
+		if (!next_legacy_svp_frame)
+		{
+			// When Reflex isn't actively handling frame limiting, run the drift-free hybrid pacer first
+			// so the CPU sleeps with ~0% burn and wakes just before input polling.
+			if (target_period_sec > 0.0 && (!m_pRender || !m_pRender->IsLowLatencyFrameLimitActive()))
+			{
+				PROF_EVENT("Hybrid Frame Pacer", PROF_CAT(Wait));
+				g_hybridFramePacer.WaitForTargetPeriod(target_period_sec);
+			}
+			else
+			{
+				g_hybridFramePacer.Reset();
+			}
+
+			// NVIDIA Reflex Sleep (+ SIMULATION_START / INPUT_SAMPLE) or DXGI Waitable Swapchain Wait
+			if (m_pRender)
+			{
+				m_pRender->LowLatencyFrameBegin(dwFrame + 1, active_limit_fps);
+				ll_frame_began = true;
+			}
+		}
 	}
 	else
 	{
@@ -1056,7 +1101,7 @@ void CRenderDevice::on_idle()
 
 		// Latch Frame N simulation end & low-latency token at the quiescent sync point
 		// right before handing Frame N to the Dedicated Render Thread.
-		if (m_pRender)
+		if (m_pRender && ll_frame_began)
 			m_pRender->LowLatencySimulationEnd();
 
 		// Stage 2: Hand Frame N submission + Present to the Dedicated Render Thread and immediately return for Frame N+1!
@@ -1276,7 +1321,7 @@ void CRenderDevice::on_idle()
 
 	secondary_tasks.run(&XRay::Engine::GameThread);
 
-	if (m_pRender)
+	if (m_pRender && ll_frame_began)
 		m_pRender->LowLatencySimulationEnd();
 
 #ifndef DEDICATED_SERVER
