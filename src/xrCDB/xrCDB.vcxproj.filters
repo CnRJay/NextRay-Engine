@@ -24,6 +24,12 @@
     <ClCompile Include="xrCDB.cpp">
       <Filter>Kernel</Filter>
     </ClCompile>
+    <ClCompile Include="xrCDB_bvh4.cpp">
+      <Filter>Kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="xrCDB_bvh4_avx2.cpp">
+      <Filter>Kernel</Filter>
+    </ClCompile>
     <ClCompile Include="xrCDB_box.cpp">
       <Filter>Kernel</Filter>
     </ClCompile>
@@ -138,6 +144,9 @@
       <Filter>Kernel</Filter>
     </ClInclude>
     <ClInclude Include="xrCDB.h">
+      <Filter>Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="xrCDB_bvh4.h">
       <Filter>Kernel</Filter>
     </ClInclude>
     <ClInclude Include="OPC_AABB.h">

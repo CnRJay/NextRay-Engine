@@ -35,6 +35,8 @@ namespace Opcode
 #pragma pack(push,8)
 namespace CDB
 {
+	struct BVH4Tree;
+
 	// Triangle
 	class XRCDB_API TRI //*** 16 bytes total (was 32 :)
 	{
@@ -73,7 +75,7 @@ namespace CDB
 		};
 
 	private:
-		Opcode::OPCODE_Model* tree;
+		BVH4Tree* tree;
 		xr_atomic_u32 status; // 0=ready, 1=init, 2=building
 
 		// tris
@@ -94,7 +96,7 @@ namespace CDB
 		xr_task_group async_cform_load;
 		IC void syncronize()
 		{
-			if (S_READY != status)
+			if (S_READY != status.load(std::memory_order_acquire))
 			{
 				Log ("! WARNING: syncronized CDB::query");
 				PROF_EVENT("CDB::MODEL::syncronize", PROF_CAT(Wait));
@@ -107,7 +109,7 @@ namespace CDB
 		// half, and it publishes verts/tris, so callers that only read the arrays
 		// need nothing else.
 		void build_arrays(Fvector* V, int Vcnt, TRI* T, int Tcnt, build_callback* bc = NULL, void* bcp = NULL);
-		// Builds the OPCODE tree over the arrays published by build_arrays. This is
+		// Builds the BVH4 acceleration tree over the arrays published by build_arrays. This is
 		// the expensive half and the only part worth moving to a background task.
 		void build_tree();
 		void build_internal(Fvector* V, int Vcnt, TRI* T, int Tcnt, build_callback* bc = NULL, void* bcp = NULL);

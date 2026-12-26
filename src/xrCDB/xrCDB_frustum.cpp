@@ -2,121 +2,91 @@
 #pragma hdrstop
 
 #include "xrCDB.h"
-#include "frustum.h"
+#include "xrCDB_bvh4.h"
+#include "Frustum.h"
 
 using namespace CDB;
-using namespace Opcode;
 
-class _MM_ALIGN16 cform_frustum_collider
+namespace
 {
-public:
-	COLLIDER* dest;
-	TRI* tris;
-	Fvector* verts;
-
-	const CFrustum* F;
-
-	Fvector mM[2];
-
-	sPoly Src, Dst;
-
-	bool bClass3 = false;
-
-	bool bFirst = false;
-
-	cform_frustum_collider(bool bClass, bool bFrst)
-
-		:bClass3(bClass), bFirst(bFrst) {}
-
-	IC void _init(COLLIDER* CL, Fvector* V, TRI* T, const CFrustum* _F)
+	struct FrustumEmitContext
 	{
-		dest = CL;
-		tris = T;
-		verts = V;
-		F = _F;
-	}
+		COLLIDER*       dest;
+		const Fvector*  verts;
+		const TRI*      tris;
+		const CFrustum* F;
+		sPoly           Src;
+		sPoly           Dst;
+		bool            fullTest;
+	};
 
-	IC void SetByVerts(Fvector* Val, DWORD prim)
+	bool frustum_filter_emit_prim(void* rawCtx, uint32_t prim)
 	{
-		Val[0] = verts[tris[prim].verts[0]];
-		Val[1] = verts[tris[prim].verts[1]];
-		Val[2] = verts[tris[prim].verts[2]];
-	}
+		FrustumEmitContext* ctx = static_cast<FrustumEmitContext*>(rawCtx);
+		const TRI& T = ctx->tris[prim];
+		const Fvector& v0 = ctx->verts[T.verts[0]];
+		const Fvector& v1 = ctx->verts[T.verts[1]];
+		const Fvector& v2 = ctx->verts[T.verts[2]];
 
-	IC EFC_Visible Box(const Fvector& C, const Fvector& E, u32& mask)
-	{
-		mM[0].sub(C, E);
-		mM[1].add(C, E);
-		return F->testAABB(&mM[0].x, mask);
-	}
-
-	void Prim(DWORD InPrim)
-	{
-		if (bClass3)
+		if (ctx->fullTest)
 		{
-			Src.resize(3);
-			SetByVerts(Src.begin(), InPrim);
-			if (F->ClipPoly(Src, Dst))
-			{
-				RESULT& R = dest->r_add();
-				R.id = InPrim;
-				R.verts[0] = verts[tris[InPrim].verts[0]];
-				R.verts[1] = verts[tris[InPrim].verts[1]];
-				R.verts[2] = verts[tris[InPrim].verts[2]];
-				R.dummy = tris[InPrim].dummy;
-			}
+			ctx->Src.resize(3);
+			Fvector* p = ctx->Src.begin();
+			p[0] = v0;
+			p[1] = v1;
+			p[2] = v2;
+			if (!ctx->F->ClipPoly(ctx->Src, ctx->Dst))
+				return false;
 		}
-		else
-		{
-			RESULT& R = dest->r_add();
-			R.id = InPrim;
-			R.verts[0] = verts[tris[InPrim].verts[0]];
-			R.verts[1] = verts[tris[InPrim].verts[1]];
-			R.verts[2] = verts[tris[InPrim].verts[2]];
-			R.dummy = tris[InPrim].dummy;
-		}
+
+		RESULT& R = ctx->dest->r_add();
+		R.id       = static_cast<int>(prim);
+		R.verts[0] = v0;
+		R.verts[1] = v1;
+		R.verts[2] = v2;
+		R.dummy    = T.dummy;
+		return true;
 	}
-
-	void Stab(const AABBNoLeafNode* node, u32 mask)
-	{
-		// Actual frustum/aabb test
-		EFC_Visible result = Box((Fvector&)node->mAABB.mCenter, (Fvector&)node->mAABB.mExtents, mask);
-		if (fcvNone == result) return;
-
-		// 1st chield
-		if (node->HasLeaf()) Prim(node->GetPrimitive());
-		else Stab(node->GetPos(), mask);
-
-		// Early exit for "only first"
-		if (bFirst && dest->r_count()) return;
-
-		// 2nd chield
-		if (node->HasLeaf2()) Prim(node->GetPrimitive2());
-		else Stab(node->GetNeg(), mask);
-	}
-};
+}
 
 void COLLIDER::frustum_query(const MODEL* m_def, const CFrustum& F)
 {
-	PROF_EVENT("COLLIDER::frustum_query", PROF_CAT(Physics))
+	PROF_EVENT("COLLIDER::frustum_query", PROF_CAT(Physics));
 	if (!m_def)
 		return;
+
 	const_cast<MODEL*>(m_def)->syncronize();
 	r_clear();
 
-	if (m_def->status != MODEL::S_READY || !m_def->tree)
+	if (m_def->status.load(std::memory_order_acquire) != MODEL::S_READY || !m_def->tree)
 		return;
 
-	// Get nodes
-	const AABBNoLeafTree* T = (const AABBNoLeafTree*)m_def->tree->GetTree();
-	if (!T)
-		return;
-	const AABBNoLeafNode* pNodes = T->GetNodes();
-	if (!pNodes)
-		return;
-	const DWORD mask = F.getMask();
+	const uint32_t planeCount = (F.p_count > 0)
+		? ((F.p_count <= FRUSTUM_MAXPLANES) ? static_cast<uint32_t>(F.p_count) : static_cast<uint32_t>(FRUSTUM_MAXPLANES))
+		: 0u;
 
-	cform_frustum_collider BC(!!(frustum_mode&OPT_FULL_TEST), !!(frustum_mode&OPT_ONLYFIRST));
-	BC._init(this, m_def->verts, m_def->tris, &F);
-	BC.Stab(pNodes, mask);
+	BVH4Plane planes[FRUSTUM_MAXPLANES];
+	for (uint32_t i = 0; i < planeCount; ++i)
+	{
+		planes[i].nx = F.planes[i].n.x;
+		planes[i].ny = F.planes[i].n.y;
+		planes[i].nz = F.planes[i].n.z;
+		planes[i].d  = F.planes[i].d;
+	}
+
+	FrustumEmitContext ctx;
+	ctx.dest     = this;
+	ctx.verts    = m_def->verts;
+	ctx.tris     = m_def->tris;
+	ctx.F        = &F;
+	ctx.fullTest = (frustum_mode & OPT_FULL_TEST) != 0;
+
+	bvh4_frustum_query(
+		m_def->tree,
+		planes,
+		planeCount,
+		F.getMask(),
+		(frustum_mode & OPT_ONLYFIRST) != 0,
+		&frustum_filter_emit_prim,
+		&ctx);
 }
