@@ -15,7 +15,9 @@
 #include "memory_space_impl.h"
 #include "custommonster.h"
 #include "ai_object_location.h"
+#include "ai_space.h"
 #include "level_graph.h"
+#include "../xrEngine/IGame_Level.h"
 #include "sound_user_data_visitor.h"
 #include "agent_manager.h"
 #include "agent_member_manager.h"
@@ -43,6 +45,400 @@
 //#define SAVE_VISIBLE_OBJECT_SOUNDS
 
 const float COMBAT_SOUND_PERCEIVE_RADIUS_SQR = _sqr(5.f);
+
+BOOL g_ai_stealth_doorway_sound = TRUE;
+
+namespace
+{
+	// Loud combat/explosion/injury/anomaly sounds are never attenuated through walls.
+	constexpr u32 kLoudCombatSoundMask =
+		u32(SOUND_TYPE_SHOOTING) |
+		u32(SOUND_TYPE_BULLET_HIT) |
+		u32(SOUND_TYPE_OBJECT_EXPLODING) |
+		u32(SOUND_TYPE_ATTACKING) |
+		u32(SOUND_TYPE_INJURING) |
+		u32(SOUND_TYPE_DYING) |
+		u32(SOUND_TYPE_ANOMALY);
+
+	// Only quiet/stealth sounds (footsteps, reloads, dry clicks, item/weapon handling)
+	// receive doorway detour attenuation.
+	constexpr u32 kStealthQuietSoundMask =
+		u32(SOUND_TYPE_STEP) |
+		u32(SOUND_TYPE_RECHARGING) |
+		u32(SOUND_TYPE_EMPTY_CLICKING) |
+		u32(SOUND_TYPE_USING) |
+		u32(SOUND_TYPE_TAKING) |
+		u32(SOUND_TYPE_HIDING) |
+		u32(SOUND_TYPE_PICKING_UP) |
+		u32(SOUND_TYPE_DROPPING);
+
+	IC bool is_stealth_attenuable_sound(int sound_type)
+	{
+		const u32 st = static_cast<u32>(sound_type);
+		return ((st & kLoudCombatSoundMask) == 0u) && ((st & kStealthQuietSoundMask) != 0u);
+	}
+
+	IC bool is_close_to_level_vertex(const Fvector& pos, const Fvector& vpos)
+	{
+		const float dx = pos.x - vpos.x;
+		const float dz = pos.z - vpos.z;
+		const float dy = _abs(pos.y - vpos.y);
+		return (dx * dx + dz * dz) <= (4.0f * 4.0f) && dy <= 3.0f;
+	}
+
+	// Admissible & consistent heuristic for X-Ray's 4-connected cardinal CLevelGraph
+	// with 3D Euclidean edge lengths: every edge moves along X or Z (plus dY), so
+	// both 3D Euclidean distance and horizontal L1 Manhattan distance lower-bound path length.
+	IC float heuristic_4conn(const Fvector& a, const Fvector& b)
+	{
+		const float dx = _abs(b.x - a.x);
+		const float dy = _abs(b.y - a.y);
+		const float dz = _abs(b.z - a.z);
+		const float euclid = _sqrt(dx * dx + dy * dy + dz * dz);
+		const float manhattan_xz = dx + dz;
+		return _max(euclid, manhattan_xz);
+	}
+
+	IC float excess_meters_to_attenuation(float excess_m)
+	{
+		if (excess_m <= 1.0f)
+			return 1.0f;
+		float atten = 1.0f / (1.0f + (excess_m - 1.0f) * 0.28f);
+		clamp(atten, 0.15f, 1.0f);
+		return atten;
+	}
+
+	float compute_doorway_sound_attenuation(const CObject* listener, const CObject* source,
+	                                        int sound_type, const Fvector& sound_pos, float sound_power)
+	{
+		if (!g_ai_stealth_doorway_sound || !listener || sound_power <= 0.f)
+			return 1.0f;
+
+		if (source && (source == listener || source->H_Parent() == listener))
+			return 1.0f;
+
+		if (!is_stealth_attenuable_sound(sound_type))
+			return 1.0f;
+
+		const CLevelGraph* level_graph = ai().get_level_graph();
+		if (!level_graph)
+			return 1.0f;
+
+		const Fvector& dst_pos = listener->Position();
+		const float straight_dist_sq = sound_pos.distance_to_sqr(dst_pos);
+		if (!_valid(straight_dist_sq) || straight_dist_sq < (1.5f * 1.5f))
+			return 1.0f;
+
+		const CGameObject* listener_go = smart_cast<const CGameObject*>(listener);
+		if (!listener_go)
+			return 1.0f;
+
+		const u32 dst_vid = listener_go->ai_location().level_vertex_id();
+		if (!level_graph->valid_vertex_id(dst_vid))
+			return 1.0f;
+
+		const Fvector dst_vpos = level_graph->vertex_position(dst_vid);
+		if (!is_close_to_level_vertex(dst_pos, dst_vpos))
+			return 1.0f;
+
+		// Resolve source vertex: prefer owner's live AI vertex when close to sound_pos,
+		// else fall back to spatial lookup on CLevelGraph.
+		u32 src_vid = u32(-1);
+		Fvector src_vpos = { 0.f, 0.f, 0.f };
+		const CObject* src_owner = (source && source->H_Parent()) ? source->H_Parent() : source;
+		if (const CGameObject* src_go = smart_cast<const CGameObject*>(src_owner))
+		{
+			const u32 cand = src_go->ai_location().level_vertex_id();
+			if (level_graph->valid_vertex_id(cand))
+			{
+				const Fvector cand_pos = level_graph->vertex_position(cand);
+				if (is_close_to_level_vertex(sound_pos, cand_pos))
+				{
+					src_vid = cand;
+					src_vpos = cand_pos;
+				}
+			}
+		}
+
+		if (src_vid == u32(-1) && level_graph->valid_vertex_position(sound_pos))
+		{
+			const u32 cand = level_graph->vertex_id(sound_pos);
+			if (level_graph->valid_vertex_id(cand))
+			{
+				const Fvector cand_pos = level_graph->vertex_position(cand);
+				if (is_close_to_level_vertex(sound_pos, cand_pos))
+				{
+					src_vid = cand;
+					src_vpos = cand_pos;
+				}
+			}
+		}
+
+		if (src_vid == u32(-1) || src_vid == dst_vid)
+			return 1.0f;
+
+		// Short-TTL per-vertex-pair cache (256 entries, 500 ms TTL, invalidated on level/reload).
+		struct SDoorwayCacheEntry
+		{
+			u32 v0;
+			u32 v1;
+			u32 epoch;
+			u32 time_ms;
+			float atten;
+		};
+		constexpr u32 kCacheSize = 256u;
+		constexpr u32 kCacheMask = kCacheSize - 1u;
+		constexpr u32 kCacheTtlMs = 500u;
+
+		static SDoorwayCacheEntry s_cache[kCacheSize] = {};
+		static u32 s_cache_epoch = 0u;
+		static const CLevelGraph* s_cached_graph = nullptr;
+		static const IGame_Level* s_cached_level = nullptr;
+		static xrGUID s_cached_guid = {};
+		static u32 s_last_time_ms = 0u;
+
+		const u32 now_ms = Device.dwTimeGlobal;
+		const xrGUID& cur_guid = level_graph->header().guid();
+		if (s_cache_epoch == 0u ||
+			s_cached_graph != level_graph ||
+			s_cached_level != g_pGameLevel ||
+			s_cached_guid != cur_guid ||
+			now_ms < s_last_time_ms)
+		{
+			++s_cache_epoch;
+			if (s_cache_epoch == 0u)
+			{
+				ZeroMemory(s_cache, sizeof(s_cache));
+				s_cache_epoch = 1u;
+			}
+			s_cached_graph = level_graph;
+			s_cached_level = g_pGameLevel;
+			s_cached_guid = cur_guid;
+		}
+		s_last_time_ms = now_ms;
+
+		const u32 v0 = src_vid;
+		const u32 v1 = dst_vid;
+		const u32 h = (v0 * 2654435761u) ^ (v1 * 2246822519u);
+		const u32 slot = ((h ^ (h >> 16u)) >> 8u) & kCacheMask;
+		SDoorwayCacheEntry& entry = s_cache[slot];
+		if (entry.epoch == s_cache_epoch &&
+			entry.v0 == v0 &&
+			entry.v1 == v1 &&
+			now_ms >= entry.time_ms &&
+			(now_ms - entry.time_ms) <= kCacheTtlMs)
+		{
+			return entry.atten;
+		}
+
+		// Fast path: unbroken straight walkable line across CLevelGraph => open room/field.
+		if (level_graph->check_vertex_in_direction(src_vid, src_vpos, dst_vid))
+		{
+			entry.v0 = v0;
+			entry.v1 = v1;
+			entry.epoch = s_cache_epoch;
+			entry.time_ms = now_ms;
+			entry.atten = 1.0f;
+			return 1.0f;
+		}
+
+		// Bounded zero-allocation A* on CLevelGraph (stack-allocated heap + visited table).
+		// With kMaxNodes = 96 and 4 neighbors per node, at most 1 + 96*4 = 385 pushes/inserts
+		// can occur, keeping load factor <= 0.75 in the 512-slot table and preventing heap overflow.
+		constexpr u32 kMaxNodes = 96u;
+		constexpr u32 kTableSize = 512u;
+		constexpr u32 kTableMask = kTableSize - 1u;
+		constexpr u32 kHeapCap = 512u;
+		constexpr float kMaxExcessSearch = 24.0f;
+		constexpr float kMaxExcessCap = 16.0f;
+		constexpr float kSealedExcess = 12.0f;
+
+		struct SAStarNode
+		{
+			u32 vid;
+			float g;
+			float f;
+		};
+		struct SVisitedSlot
+		{
+			u32 vid;
+			float best_g;
+		};
+
+		SVisitedSlot visited[kTableSize];
+		for (u32 i = 0u; i < kTableSize; ++i)
+			visited[i].vid = u32(-1);
+
+		SAStarNode heap[kHeapCap];
+		u32 heap_size = 0u;
+
+		auto node_better = [](const SAStarNode& a, const SAStarNode& b) -> bool
+		{
+			return (a.f < b.f - 1e-4f) || (_abs(a.f - b.f) <= 1e-4f && a.g > b.g);
+		};
+
+		auto heap_push = [&](u32 vid, float g, float f)
+		{
+			if (heap_size >= kHeapCap)
+				return;
+			u32 idx = heap_size++;
+			SAStarNode item = { vid, g, f };
+			while (idx > 0u)
+			{
+				const u32 parent = (idx - 1u) >> 1u;
+				if (!node_better(item, heap[parent]))
+					break;
+				heap[idx] = heap[parent];
+				idx = parent;
+			}
+			heap[idx] = item;
+		};
+
+		auto heap_pop = [&]() -> SAStarNode
+		{
+			const SAStarNode top = heap[0];
+			const SAStarNode last = heap[--heap_size];
+			u32 idx = 0u;
+			while (true)
+			{
+				const u32 left = (idx << 1u) + 1u;
+				if (left >= heap_size)
+					break;
+				const u32 right = left + 1u;
+				u32 best = (right < heap_size && node_better(heap[right], heap[left])) ? right : left;
+				if (!node_better(heap[best], last))
+					break;
+				heap[idx] = heap[best];
+				idx = best;
+			}
+			if (heap_size > 0u)
+				heap[idx] = last;
+			return top;
+		};
+
+		auto find_or_relax = [&](u32 vid, float new_g) -> bool
+		{
+			u32 idx = ((vid * 2654435761u) ^ (vid >> 16u)) & kTableMask;
+			for (u32 probe = 0u; probe < kTableSize; ++probe)
+			{
+				if (visited[idx].vid == u32(-1))
+				{
+					visited[idx].vid = vid;
+					visited[idx].best_g = new_g;
+					return true;
+				}
+				if (visited[idx].vid == vid)
+				{
+					if (new_g + 1e-4f < visited[idx].best_g)
+					{
+						visited[idx].best_g = new_g;
+						return true;
+					}
+					return false;
+				}
+				idx = (idx + 1u) & kTableMask;
+			}
+			return false;
+		};
+
+		auto lookup_best_g = [&](u32 vid) -> float
+		{
+			u32 idx = ((vid * 2654435761u) ^ (vid >> 16u)) & kTableMask;
+			for (u32 probe = 0u; probe < kTableSize; ++probe)
+			{
+				if (visited[idx].vid == u32(-1))
+					return flt_max;
+				if (visited[idx].vid == vid)
+					return visited[idx].best_g;
+				idx = (idx + 1u) & kTableMask;
+			}
+			return flt_max;
+		};
+
+		const float baseline_dist = heuristic_4conn(src_vpos, dst_vpos);
+		const float max_path_dist = baseline_dist + kMaxExcessSearch;
+
+		find_or_relax(src_vid, 0.0f);
+		heap_push(src_vid, 0.0f, baseline_dist);
+
+		bool reached = false;
+		bool pruned_by_dist = false;
+		float found_g = 0.0f;
+		u32 expanded = 0u;
+
+		while (heap_size > 0u && expanded < kMaxNodes)
+		{
+			const SAStarNode cur = heap_pop();
+			if (cur.g > lookup_best_g(cur.vid) + 1e-4f)
+				continue;
+
+			if (cur.vid == dst_vid)
+			{
+				reached = true;
+				found_g = cur.g;
+				break;
+			}
+
+			++expanded;
+			const Fvector cur_pos = level_graph->vertex_position(cur.vid);
+			CLevelGraph::const_iterator it, it_end;
+			level_graph->begin(cur.vid, it, it_end);
+			for (; it != it_end; ++it)
+			{
+				const u32 nvid = level_graph->value(cur.vid, it);
+				if (!level_graph->valid_vertex_id(nvid))
+					continue;
+
+				const Fvector npos = level_graph->vertex_position(nvid);
+				const float new_g = cur.g + cur_pos.distance_to(npos);
+				const float new_f = new_g + heuristic_4conn(npos, dst_vpos);
+				if (new_f > max_path_dist)
+				{
+					pruned_by_dist = true;
+					continue;
+				}
+
+				if (find_or_relax(nvid, new_g))
+					heap_push(nvid, new_g, new_f);
+			}
+		}
+
+		float excess_m = 0.0f;
+		if (reached)
+		{
+			excess_m = _max(0.0f, found_g - baseline_dist);
+		}
+		else
+		{
+			// Discard any stale duplicates at the top of the open heap before reading lower bound.
+			while (heap_size > 0u && heap[0].g > lookup_best_g(heap[0].vid) + 1e-4f)
+				heap_pop();
+
+			if (heap_size > 0u)
+			{
+				// Node budget reached: heap[0].f is an admissible lower bound on true path length.
+				excess_m = _min(_max(0.0f, heap[0].f - baseline_dist), kMaxExcessCap);
+			}
+			else if (pruned_by_dist)
+			{
+				excess_m = kMaxExcessCap;
+			}
+			else
+			{
+				// Disconnected / sealed room with no connected AI-mesh path.
+				excess_m = kSealedExcess;
+			}
+		}
+
+		const float atten = excess_meters_to_attenuation(excess_m);
+		entry.v0 = v0;
+		entry.v1 = v1;
+		entry.epoch = s_cache_epoch;
+		entry.time_ms = now_ms;
+		entry.atten = atten;
+		return atten;
+	}
+} // anonymous namespace
 
 CSoundMemoryManager::~CSoundMemoryManager()
 {
@@ -168,6 +564,15 @@ void CSoundMemoryManager::feel_sound_new(CObject* object, int sound_type, CSound
 
 	CObject* self = m_object;
 	VERIFY(self);
+
+	// Wave 4.4b: Hauberk excess_m doorway attenuation for quiet/stealth sounds.
+	// Applied before Lua eSound callback & threshold check so both script hearing
+	// (xr_hear / stealth mods) and C++ sound memory observe consistent doorway occlusion.
+	if (m_object->g_Alive())
+	{
+		const float doorway_atten = compute_doorway_sound_attenuation(self, object, sound_type, position, sound_power);
+		sound_power *= doorway_atten;
+	}
 #ifndef SILENCE
 	Msg						("%s (%d) - sound type %x from %s at %d in (%.2f,%.2f,%.2f) with power %.2f",*self->cName(),Device.dwTimeGlobal,sound_type,object ? *object->cName() : "world",Device.dwTimeGlobal,position.x,position.y,position.z,sound_power);
 #endif

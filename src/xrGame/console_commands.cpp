@@ -3465,6 +3465,9 @@ void CCC_RegisterCommands()
 	extern BOOL g_ai_orca_steering;
 	CMD4(CCC_Integer, "ai_orca_steering", &g_ai_orca_steering, 0, 1);
 
+	extern BOOL g_ai_stealth_doorway_sound;
+	CMD4(CCC_Integer, "ai_stealth_doorway_sound", &g_ai_stealth_doorway_sound, 0, 1);
+
 	extern float g_ai_anim_blend_time;
 	CMD4(CCC_Float, "ai_anim_blend_time", &g_ai_anim_blend_time, 0.05f, 0.60f);
 
