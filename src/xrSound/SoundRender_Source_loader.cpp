@@ -5,6 +5,7 @@
 
 #include "SoundRender_Core.h"
 #include "SoundRender_Source.h"
+#include "SoundRender_HdrMix.h"
 
 //	SEEK_SET	0	File beginning
 //	SEEK_CUR	1	Current file pointer position
@@ -395,10 +396,12 @@ bool CSoundRender_Source::load(LPCSTR name, bool prefetch)
 	if (!FS.exist("$level$", fn))
 		FS.update_path(fn, "$game_sounds$", fn);
 
+	bool is_no_sound_fallback = false;
 	if (!FS.exist(fn)){ 
 		{
 			Msg("! Can't find sound '%s'", name);
 			FS.update_path(fn, "$game_sounds$", "$no_sound.ogg");
+			is_no_sound_fallback = true;
 		}
     }
 
@@ -412,11 +415,22 @@ bool CSoundRender_Source::load(LPCSTR name, bool prefetch)
 		if (_stricmp(fn, fallback_fn) != 0 && FS.exist(fallback_fn) && LoadWave(fallback_fn, false))
 		{
 			SoundRender->cache.cat_create(CAT, dwBytesTotal);
+			m_eBus = static_cast<u8>(ESoundBus::Foley);
+			m_bSuppressed = false;
 			return true;
 		}
 		return false;
 	}
 	SoundRender->cache.cat_create(CAT, dwBytesTotal);
+	if (is_no_sound_fallback)
+	{
+		m_eBus = static_cast<u8>(ESoundBus::Foley);
+		m_bSuppressed = false;
+	}
+	else
+	{
+		m_eBus = static_cast<u8>(ClassifySoundBus(*fname, m_uGameType, m_bSuppressed));
+	}
 	return true;
 }
 

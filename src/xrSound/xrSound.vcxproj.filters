@@ -45,6 +45,9 @@
     <ClInclude Include="SoundRender_Core.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="SoundRender_HdrMix.h">
+      <Filter>Core</Filter>
+    </ClInclude>
     <ClInclude Include="OpenALDeviceList.h">
       <Filter>Core\OpenAL</Filter>
     </ClInclude>
@@ -93,6 +96,9 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="SoundRender_Core_StartStop.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="SoundRender_HdrMix.cpp">
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="OpenALDeviceList.cpp">

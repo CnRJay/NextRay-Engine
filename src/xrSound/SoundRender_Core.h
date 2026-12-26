@@ -4,6 +4,7 @@
 #include "SoundRender.h"
 #include "SoundRender_Environment.h"
 #include "SoundRender_Cache.h"
+#include "SoundRender_HdrMix.h"
 
 class CNotificationClient;
 
@@ -74,6 +75,7 @@ public:
 	// Cache
 	CSoundRender_Cache cache;
 	u32 cache_bytes_per_line;
+	CHdrAudioMixer m_hdr_mix;
 
 public:
 	CSoundRender_Core();

@@ -3,6 +3,7 @@
 
 #include "soundrender_core.h"
 #include "soundrender_source.h"
+#include "SoundRender_HdrMix.h"
 
 CSoundRender_Source::CSoundRender_Source()
 {
@@ -14,6 +15,8 @@ CSoundRender_Source::CSoundRender_Source()
 	m_fMaxAIDist = 300.f;
 	m_fBaseVolume = 1.f;
 	m_uGameType = 0;
+	m_eBus = static_cast<u8>(ESoundBus::Foley);
+	m_bSuppressed = false;
 	fname = 0;
 	CAT.table = 0;
 	CAT.size = 0;

@@ -32,6 +32,10 @@ BOOL psSoundEfxOcclusionLpf = TRUE;
 BOOL psSoundEfxDynamicReverb = TRUE;
 BOOL psSoundEfxMultiRayOcc = TRUE;
 int psSoundHrtf = 0;
+BOOL psSoundHdrMix = TRUE;
+float psSoundHdrHeadroom = 18.f;
+float psSoundHdrRelease = 1.5f;
+float psSoundHdrDuckStrength = 1.0f;
 
 CSoundRender_Core* SoundRender = nullptr;
 CSound_manager_interface* Sound = nullptr;
@@ -118,6 +122,7 @@ void CSoundRender_Core::_clear()
 	for (u32 eit = 0; eit < s_emitters.size(); eit++)
 		xr_delete(s_emitters[eit]);
 	s_emitters.clear();
+	m_hdr_mix.reset();
 
 	g_target_temp_data.clear();
 	g_target_temp_data_16.clear();
@@ -187,6 +192,7 @@ void CSoundRender_Core::_restart()
 {
 	cache.destroy();
 	cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
+	m_hdr_mix.reset();
 	env_apply();
 }
 

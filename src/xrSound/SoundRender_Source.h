@@ -24,6 +24,8 @@ public:
 	float m_fMaxDist;
 	float m_fMaxAIDist;
 	u32 m_uGameType;
+	u8 m_eBus;
+	bool m_bSuppressed;
 private:
 	void i_decompress_fr(OggVorbis_File* ovf, char* dest, u32 size);
 	bool LoadWave(LPCSTR name, bool prefetch);

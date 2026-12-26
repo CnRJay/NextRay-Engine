@@ -1359,6 +1359,10 @@ void CCC_Register()
 	CMD4(CCC_Integer, "snd_efx_dynamic_reverb", &psSoundEfxDynamicReverb, FALSE, TRUE);
 	CMD4(CCC_Integer, "snd_efx_multiray_occ", &psSoundEfxMultiRayOcc, FALSE, TRUE);
 	CMD4(CCC_Integer, "snd_hrtf", &psSoundHrtf, 0, 2);
+	CMD4(CCC_Integer, "snd_hdr_mix", &psSoundHdrMix, FALSE, TRUE);
+	CMD4(CCC_Float, "snd_hdr_headroom", &psSoundHdrHeadroom, 6.f, 36.f);
+	CMD4(CCC_Float, "snd_hdr_release", &psSoundHdrRelease, 0.2f, 5.0f);
+	CMD4(CCC_Float, "snd_hdr_duck_strength", &psSoundHdrDuckStrength, 0.f, 1.5f);
 	CMD4(CCC_Integer, "snd_targets", &psSoundTargets, 32, 1024);
 	CMD4(CCC_Integer, "snd_cache_size", &psSoundCacheSizeMB, 8, 256);
 

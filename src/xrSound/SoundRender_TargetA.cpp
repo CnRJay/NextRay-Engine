@@ -332,31 +332,43 @@ void CSoundRender_TargetA::fill_parameters()
 	}
 	cache_parameters_valid = TRUE;
 
-	// Per-source EFX low-pass filtering: wall occlusion muffling + distance air absorption (3D effects only)
+	// Per-source EFX low-pass filtering: wall occlusion muffling + distance air absorption + HDR mix HF ducking (3D effects only)
 	if (m_directFilter != 0 && SoundRenderA && SoundRenderA->m_is_supported)
 	{
-		const bool eligible_3d =
-			psSoundEfxOcclusionLpf &&
+		const bool is_3d_effect =
 			!m_pEmitter->b2D &&
 			!m_pEmitter->bIntro &&
 			m_pEmitter->owner_data &&
-			(m_pEmitter->owner_data->s_type != st_Music) &&
+			(m_pEmitter->owner_data->s_type != st_Music);
+
+		const bool apply_occ_lpf =
+			is_3d_effect &&
+			psSoundEfxOcclusionLpf &&
 			(m_pEmitter->owner_data->g_type != SOUND_TYPE_WORLD_AMBIENT);
 
-		if (eligible_3d)
+		const float hdr_lpf_hf = is_3d_effect
+			? SoundRender->m_hdr_mix.get_emitter_lpf_hf(m_pEmitter)
+			: 1.f;
+
+		if (apply_occ_lpf || hdr_lpf_hf < 0.999f)
 		{
-			// 1. Wall occlusion HF cut (maps occluder_volume 1.0 -> 1.0, psSoundOcclusionScale -> ~0.14)
-			const float occ_span = _max(1.f - psSoundOcclusionScale, 0.1f);
-			const float occ_amount = clampr((1.f - m_pEmitter->occluder_volume) / occ_span, 0.f, 1.f);
-			const float wall_gain_hf = 1.f - 0.86f * (occ_amount * occ_amount * (3.f - 2.f * occ_amount));
+			float wall_gain_hf = 1.f;
+			float dist_gain_hf = 1.f;
+			if (apply_occ_lpf)
+			{
+				// 1. Wall occlusion HF cut (maps occluder_volume 1.0 -> 1.0, psSoundOcclusionScale -> ~0.14)
+				const float occ_span = _max(1.f - psSoundOcclusionScale, 0.1f);
+				const float occ_amount = clampr((1.f - m_pEmitter->occluder_volume) / occ_span, 0.f, 1.f);
+				wall_gain_hf = 1.f - 0.86f * (occ_amount * occ_amount * (3.f - 2.f * occ_amount));
 
-			// 2. Distance air absorption HF rolloff beyond 15m (keeps close sounds crisp, distant gunfights bassy)
-			const float dist = SoundRender->listener_position().distance_to(position);
-			const float dist_gain_hf = (dist > 15.f)
-				? clampr(expf(-(dist - 15.f) * 0.0055f), 0.22f, 1.f)
-				: 1.f;
+				// 2. Distance air absorption HF rolloff beyond 15m (keeps close sounds crisp, distant gunfights bassy)
+				const float dist = SoundRender->listener_position().distance_to(position);
+				dist_gain_hf = (dist > 15.f)
+					? clampr(expf(-(dist - 15.f) * 0.0055f), 0.22f, 1.f)
+					: 1.f;
+			}
 
-			const float target_gain_hf = clampr(wall_gain_hf * dist_gain_hf, 0.08f, 1.f);
+			const float target_gain_hf = clampr(wall_gain_hf * dist_gain_hf * hdr_lpf_hf, 0.08f, 1.f);
 			if (target_gain_hf < 0.985f)
 			{
 				if (!m_directFilterBound || !fsimilar(target_gain_hf, cache_filter_gainhf, 0.015f))
@@ -383,7 +395,7 @@ void CSoundRender_TargetA::fill_parameters()
 	}
 
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	float _gain = m_pEmitter->smooth_volume;
+	float _gain = m_pEmitter->smooth_volume * SoundRender->m_hdr_mix.get_emitter_gain(m_pEmitter);
 	clamp(_gain, EPS_S, 1.f);
 	if (!fsimilar(_gain, cache_gain, 0.01f))
 	{

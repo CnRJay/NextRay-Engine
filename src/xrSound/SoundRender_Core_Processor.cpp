@@ -98,6 +98,8 @@ void CSoundRender_Core::update(const Fvector& P, const Fvector& D, const Fvector
 
 	PROF_TAG("sound emitters", s_emitters.size());
 
+	m_hdr_mix.update(s_emitters, dt_sec);
+
 	// Get currently rendering emitters + budgeted incremental buffer priming with rotating cursor
 	s_targets_defer.clear();
 	m_target_buffers_primed = 0;
