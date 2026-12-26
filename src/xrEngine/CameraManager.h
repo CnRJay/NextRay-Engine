@@ -125,6 +125,8 @@ class ENGINE_API CCameraManager
 {
 protected:
 	SCamEffectorInfo m_cam_info;
+	Fvector m_raw_cam_pos;
+	bool m_has_raw_cam_pos;
 
 	BENCH_SEC_SCRAMBLEMEMBER1
 
@@ -169,6 +171,8 @@ public:
 	void RemovePPEffector(EEffectorPPType type);
 
 	IC Fvector Position() const { return m_cam_info.p; }
+	IC const Fvector& RawCamPosition() const { return m_raw_cam_pos; }
+	IC bool HasRawCamPosition() const { return m_has_raw_cam_pos; }
 	IC Fvector Direction() const { return m_cam_info.d; }
 	IC Fvector Up() const { return m_cam_info.n; }
 	IC Fvector Right() const { return m_cam_info.r; }

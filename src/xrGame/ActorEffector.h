@@ -35,10 +35,18 @@ public:
 
 typedef xr_delegate<float()> GET_KOEFF_FUNC;
 
+extern BOOL g_cam_acoustic_delay;
+
+float ComputeAcousticDelay(float distance);
+float ComputeAcousticBezierAttenuation(float distance, float max_dist);
+float ComputeExplosionFarRadius(float blast_radius);
+float ComputeExplosionShakeFactor(float dist, float blast_radius, float near_radius = 30.f);
+
 void AddEffector(CActor* A, int type, const shared_str& sect_name);
 void AddEffector(CActor* A, int type, const shared_str& sect_name, float factor);
 void AddEffector(CActor* A, int type, const shared_str& sect_name, GET_KOEFF_FUNC);
 void AddEffector(CActor* A, int type, const shared_str& sect_name, CEffectorController*);
+void AddRetardedExplosionEffector(CActor* A, const shared_str& sect_name, const Fvector& origin, float max_dist, float base_power = 1.0f, float blast_radius = 0.f, float near_radius = 30.f);
 void RemoveEffector(CActor* A, int type);
 
 class CEffectorController
@@ -134,6 +142,34 @@ public:
 	}
 
 	float xr_stdcall GetFactor() { return m_factor; }
+};
+
+class CRetardedExplosionCamEffector : public CAnimatorCamLerpEffectorConst
+{
+protected:
+	typedef CAnimatorCamLerpEffectorConst inherited;
+
+	Fvector m_origin;
+	float m_start_time;
+	float m_max_dist;
+	float m_base_power;
+	float m_blast_radius;
+	float m_near_radius;
+	bool m_triggered;
+	bool m_expired;
+	bool m_finished;
+	shared_str m_cb_name;
+
+	void OnRemoveCallback();
+
+public:
+	CRetardedExplosionCamEffector(const Fvector& origin, float max_dist, float base_power = 1.0f, LPCSTR cb_func = nullptr, float blast_radius = 0.f, float near_radius = 30.f);
+	void TriggerImmediate(float factor);
+	void SetScriptFactor(float factor);
+	float GetScriptFactor() const;
+
+	virtual BOOL Valid() override;
+	virtual BOOL ProcessCam(SCamEffectorInfo& info) override;
 };
 
 class CCameraEffectorControlled : public CAnimatorCamLerpEffector

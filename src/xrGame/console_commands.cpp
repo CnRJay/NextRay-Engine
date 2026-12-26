@@ -3503,6 +3503,9 @@ void CCC_RegisterCommands()
 	extern BOOL g_cam_stair_smooth;
 	CMD4(CCC_Integer, "cam_stair_smooth", &g_cam_stair_smooth, 0, 1);
 
+	extern BOOL g_cam_acoustic_delay;
+	CMD4(CCC_Integer, "g_cam_acoustic_delay", &g_cam_acoustic_delay, 0, 1);
+
 	extern BOOL g_ai_hit_flinch;
 	CMD4(CCC_Integer, "ai_hit_flinch", &g_ai_hit_flinch, 0, 1);
 

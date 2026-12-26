@@ -9,6 +9,63 @@
 #include "object_broker.h"
 #include "actor.h"
 #include "EffectorBobbing.h"
+#include "../xrSound/Sound.h"
+
+BOOL g_cam_acoustic_delay = TRUE;
+
+float ComputeAcousticDelay(float distance)
+{
+	if (distance <= 0.f)
+		return 0.f;
+
+	constexpr float kSpeedOfSound = 343.f;
+	const float rampStart = soundSmoothingParams::distanceBasedDelayMinDistance;
+	constexpr float kRampRange = 60.f;
+	if (distance <= rampStart)
+		return 0.f;
+
+	const float rawDelay = distance / kSpeedOfSound;
+	const float t = clampr((distance - rampStart) / kRampRange, 0.f, 1.f);
+	const float smoothT = t * t * t * (t * (t * 6.f - 15.f) + 10.f);
+	const float delay = clampr(rawDelay * smoothT, 0.f, 3.5f);
+	return delay * soundSmoothingParams::distanceBasedDelayPower;
+}
+
+float ComputeAcousticBezierAttenuation(float distance, float max_dist)
+{
+	if (max_dist <= EPS_S)
+		return 0.f;
+	if (distance <= 0.f)
+		return 1.f;
+	if (distance >= max_dist)
+		return 0.f;
+
+	const float t = clampr(distance / max_dist, 0.f, 1.f);
+	return 1.f - (3.f * t * t - 2.f * t * t * t);
+}
+
+float ComputeExplosionFarRadius(float blast_radius)
+{
+	if (blast_radius < 3.0f)
+		return 0.f;
+	return clampr(blast_radius * 12.f, 45.f, 180.f);
+}
+
+float ComputeExplosionShakeFactor(float dist, float blast_radius, float near_radius)
+{
+	const float near_term = (dist < near_radius)
+		? ComputeAcousticBezierAttenuation(dist, near_radius)
+		: 0.f;
+
+	float far_term = 0.f;
+	const float far_dist = ComputeExplosionFarRadius(blast_radius);
+	if (far_dist > 0.f && dist < far_dist)
+	{
+		far_term = 0.14f * ComputeAcousticBezierAttenuation(dist, far_dist);
+	}
+
+	return clampr(_max(near_term, far_term), 0.f, 1.f);
+}
 
 void AddEffector(CActor* A, int type, const shared_str& sect_name)
 {
@@ -148,6 +205,34 @@ void AddEffector(CActor* A, int type, const shared_str& sect_name, float factor)
 };
 
 
+void AddRetardedExplosionEffector(CActor* A, const shared_str& sect_name, const Fvector& origin, float max_dist, float base_power, float blast_radius, float near_radius)
+{
+	if (!A || !pSettings->section_exist(sect_name))
+		return;
+
+	if (!pSettings->line_exist(sect_name, "cam_eff_name"))
+		return;
+
+	const bool bCyclic = pSettings->line_exist(sect_name, "cam_eff_cyclic")
+		? !!pSettings->r_bool(sect_name, "cam_eff_cyclic")
+		: false;
+
+	CRetardedExplosionCamEffector* cam_anm = xr_new<CRetardedExplosionCamEffector>(origin, max_dist, base_power, nullptr, blast_radius, near_radius);
+	cam_anm->SetType(A->Cameras().RequestCamEffectorId());
+	cam_anm->SetCyclic(bCyclic);
+
+	if (pSettings->line_exist(sect_name, "cam_eff_hud_affect"))
+	{
+		const bool b_hud_affect = !!pSettings->r_bool(sect_name, "cam_eff_hud_affect");
+		cam_anm->SetHudAffect(b_hud_affect);
+	}
+
+	LPCSTR fn = pSettings->r_string(sect_name, "cam_eff_name");
+	cam_anm->Start(fn);
+	A->Cameras().AddCamEffector(cam_anm);
+}
+
+
 void RemoveEffector(CActor* A, int type)
 {
 	A->Cameras().RemoveCamEffector((ECamEffectorType)type);
@@ -277,6 +362,111 @@ CAnimatorCamLerpEffectorConst::CAnimatorCamLerpEffectorConst()
 	: m_factor(0.0f)
 {
 	SetFactorFunc(GET_KOEFF_FUNC(this, &CAnimatorCamLerpEffectorConst::GetFactor));
+}
+
+
+CRetardedExplosionCamEffector::CRetardedExplosionCamEffector(
+	const Fvector& origin, float max_dist, float base_power, LPCSTR cb_func, float blast_radius, float near_radius)
+	: m_origin(origin)
+	, m_start_time(Device.fTimeGlobal)
+	, m_max_dist(max_dist)
+	, m_base_power(base_power)
+	, m_blast_radius(blast_radius)
+	, m_near_radius(near_radius)
+	, m_triggered(false)
+	, m_expired(false)
+	, m_finished(false)
+	, m_cb_name(cb_func && cb_func[0] ? cb_func : "")
+{
+	if (m_cb_name.size())
+	{
+		m_on_b_remove_callback = SBaseEffector::CB_ON_B_REMOVE(this, &CRetardedExplosionCamEffector::OnRemoveCallback);
+	}
+}
+
+void CRetardedExplosionCamEffector::TriggerImmediate(float factor)
+{
+	SetFactor(factor);
+	m_triggered = true;
+}
+
+void CRetardedExplosionCamEffector::SetScriptFactor(float factor)
+{
+	if (m_triggered)
+	{
+		SetFactor(factor);
+	}
+	else
+	{
+		m_base_power = _max(factor, 0.f);
+	}
+}
+
+float CRetardedExplosionCamEffector::GetScriptFactor() const
+{
+	return m_triggered ? m_factor : m_base_power;
+}
+
+BOOL CRetardedExplosionCamEffector::Valid()
+{
+	return m_expired ? FALSE : inherited::Valid();
+}
+
+BOOL CRetardedExplosionCamEffector::ProcessCam(SCamEffectorInfo& info)
+{
+	if (!m_triggered)
+	{
+		const float elapsed = Device.fTimeGlobal - m_start_time;
+		const float max_wait = _max(5.0f, 3.5f * _max(soundSmoothingParams::distanceBasedDelayPower, 0.f) + 1.0f);
+		if (elapsed < 0.f || elapsed > max_wait)
+		{
+			m_expired = true;
+			fLifeTime = -1.f;
+			return FALSE;
+		}
+
+		CActor* actor = Actor();
+		const Fvector raw_pos = (actor && actor->Cameras().HasRawCamPosition())
+			? actor->Cameras().RawCamPosition()
+			: info.p;
+		const float dist = raw_pos.distance_to(m_origin);
+		const float delay = g_cam_acoustic_delay ? ComputeAcousticDelay(dist) : 0.f;
+		const float age = elapsed - delay;
+
+		if (age < 0.f)
+		{
+			return TRUE;
+		}
+
+		if (dist >= m_max_dist || m_max_dist <= EPS_S)
+		{
+			m_expired = true;
+			fLifeTime = -1.f;
+			return FALSE;
+		}
+
+		const float atten = (m_blast_radius > 0.f)
+			? ComputeExplosionShakeFactor(dist, m_blast_radius, m_near_radius)
+			: ComputeAcousticBezierAttenuation(dist, m_max_dist);
+		const float final_factor = atten * m_base_power;
+		if (final_factor <= EPS_S)
+		{
+			m_expired = true;
+			fLifeTime = -1.f;
+			return FALSE;
+		}
+
+		SetFactor(final_factor);
+		m_triggered = true;
+		m_objectAnimator->Speed() = m_speed;
+		m_objectAnimator->Play(Cyclic());
+		fLifeTime = m_objectAnimator->GetLength();
+	}
+
+	const BOOL alive = inherited::ProcessCam(info);
+	if (!alive)
+		m_finished = true;
+	return alive;
 }
 
 

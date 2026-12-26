@@ -472,14 +472,40 @@ void CExplosive::Explode()
 	// Explode Effector	//////////////
 	CGameObject* GO = smart_cast<CGameObject*>(Level().CurrentEntity());
 	CActor* pActor = smart_cast<CActor*>(GO);
-	if (pActor)
+	if (pActor && effector.effect_sect_name != "$no_effector")
 	{
-		float dist_to_actor = pActor->Position().distance_to(pos);
-		float max_dist = EFFECTOR_RADIUS;
-		if (dist_to_actor < max_dist)
-			if (effector.effect_sect_name != "$no_effector"){
+		if (g_cam_acoustic_delay)
+		{
+			const Fvector& cam_pos = pActor->Cameras().HasRawCamPosition()
+				? pActor->Cameras().RawCamPosition()
+				: pActor->Position();
+			const float dist_to_actor = cam_pos.distance_to(pos);
+			const float far_dist = ComputeExplosionFarRadius(m_fBlastRadius);
+			const float max_dist = _max(EFFECTOR_RADIUS, far_dist);
+			if (dist_to_actor < max_dist)
+			{
+				const float delay = ComputeAcousticDelay(dist_to_actor);
+				if (delay > 0.02f)
+				{
+					AddRetardedExplosionEffector(pActor, effector.effect_sect_name, pos, max_dist, 1.0f, m_fBlastRadius, EFFECTOR_RADIUS);
+				}
+				else
+				{
+					const float factor = ComputeExplosionShakeFactor(dist_to_actor, m_fBlastRadius, EFFECTOR_RADIUS);
+					if (factor > EPS_S)
+						AddEffector(pActor, effExplodeHit, effector.effect_sect_name, factor);
+				}
+			}
+		}
+		else
+		{
+			const float dist_to_actor = pActor->Position().distance_to(pos);
+			const float max_dist = EFFECTOR_RADIUS;
+			if (dist_to_actor < max_dist)
+			{
 				AddEffector(pActor, effExplodeHit, effector.effect_sect_name, (max_dist - dist_to_actor) / max_dist);
 			}
+		}
 	}
 }
 

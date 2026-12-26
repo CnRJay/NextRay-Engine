@@ -150,6 +150,8 @@ CCameraManager::CCameraManager(bool bApplyOnUpdate)
     dbg_upd_frame = 0;
 #endif
 
+	m_raw_cam_pos.set(0.f, 0.f, 0.f);
+	m_has_raw_cam_pos = false;
 	m_bAutoApply = bApplyOnUpdate;
 
 	pp_identity.blur = 0;
@@ -227,8 +229,9 @@ void CCameraManager::RemoveCamEffector(ECamEffectorType type)
 	{
 		if ((*it)->eType == type)
 		{
-			OnEffectorReleased(*it);
+			CEffectorCam* eff = *it;
 			m_EffectorsCam.erase(it);
+			OnEffectorReleased(eff);
 			return;
 		}
 	}
@@ -242,8 +245,8 @@ void CCameraManager::RemoveCamEffector(CEffectorCam* ef)
 		CEffectorCam* cam = (*it);
 		if (cam == ef)
 		{
-			OnEffectorReleased(cam);
 			m_EffectorsCam.erase(it);
+			OnEffectorReleased(cam);
 			return;
 		}
 	}
@@ -457,15 +460,18 @@ bool CCameraManager::ProcessCameraEffector(CEffectorCam* eff)
 
 void CCameraManager::UpdateCamEffectors()
 {
+	m_raw_cam_pos = m_cam_info.p;
+	m_has_raw_cam_pos = true;
 	if (m_EffectorsCam.empty()) return;
 
-	for(auto it	= m_EffectorsCam.begin(); it != m_EffectorsCam.end();)
+	xr_vector<CEffectorCam*> expired;
+	for (auto it = m_EffectorsCam.begin(); it != m_EffectorsCam.end();)
 	{
 		CEffectorCam* eff = (*it);
-		if(!ProcessCameraEffector(eff))
+		if (!ProcessCameraEffector(eff))
 		{
 			it = m_EffectorsCam.erase(it);
-			OnEffectorReleased(eff);
+			expired.push_back(eff);
 		}
 		else
 		{
@@ -477,6 +483,11 @@ void CCameraManager::UpdateCamEffectors()
 	m_cam_info.n.normalize();
 	m_cam_info.r.crossproduct(m_cam_info.n, m_cam_info.d);
 	m_cam_info.n.crossproduct(m_cam_info.d, m_cam_info.r);
+
+	for (CEffectorCam* eff : expired)
+	{
+		OnEffectorReleased(eff);
+	}
 }
 
 void CCameraManager::UpdatePPEffectors()

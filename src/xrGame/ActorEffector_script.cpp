@@ -29,3 +29,19 @@ BOOL CAnimatorCamEffectorScriptCB::Valid()
 	}
 	return res;
 }
+
+void CRetardedExplosionCamEffector::OnRemoveCallback()
+{
+	if (!m_triggered || !m_finished || !m_cb_name.size())
+		return;
+
+	if (!g_pGameLevel || Device.Paused())
+		return;
+
+	shared_str cb = m_cb_name;
+	m_cb_name = "";
+
+	::luabind::functor<LPCSTR> fl;
+	if (ai().script_engine().functor<LPCSTR>(*cb, fl))
+		fl();
+}

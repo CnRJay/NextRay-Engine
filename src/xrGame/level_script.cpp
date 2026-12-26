@@ -934,6 +934,71 @@ float add_cam_effector(LPCSTR fn, int id, bool cyclic, LPCSTR cb_func, float cam
     return e->GetAnimatorLength();
 }
 
+float add_cam_effector_at_pos(LPCSTR fn, int id, bool cyclic, LPCSTR cb_func, const Fvector& origin, float max_dist, float power)
+{
+	CActor* actor = Actor();
+	if (!actor || !fn || !fn[0] || max_dist <= EPS_S || power <= 0.f)
+		return 0.0f;
+
+	const Fvector& cam_pos = actor->Cameras().HasRawCamPosition()
+		? actor->Cameras().RawCamPosition()
+		: actor->Position();
+	const float dist = cam_pos.distance_to(origin);
+	const ECamEffectorType eff_type = (id > 0)
+		? (ECamEffectorType)id
+		: actor->Cameras().RequestCamEffectorId();
+
+	if (g_cam_acoustic_delay)
+	{
+		const float delay = ComputeAcousticDelay(dist);
+		if (delay > 0.02f)
+		{
+			const float max_approach = delay * 25.0f;
+			if (dist >= max_dist + max_approach)
+				return 0.0f;
+
+			CRetardedExplosionCamEffector* e = xr_new<CRetardedExplosionCamEffector>(origin, max_dist, power, cb_func);
+			e->SetType(eff_type);
+			e->SetCyclic(cyclic);
+			e->Start(fn);
+			actor->Cameras().AddCamEffector(e);
+			return e->GetAnimatorLength() + delay;
+		}
+
+		if (dist >= max_dist)
+			return 0.0f;
+
+		const float atten = ComputeAcousticBezierAttenuation(dist, max_dist);
+		const float final_power = atten * power;
+		if (final_power <= EPS_S)
+			return 0.0f;
+
+		CRetardedExplosionCamEffector* e = xr_new<CRetardedExplosionCamEffector>(origin, max_dist, power, cb_func);
+		e->SetType(eff_type);
+		e->SetCyclic(cyclic);
+		e->Start(fn);
+		e->TriggerImmediate(final_power);
+		actor->Cameras().AddCamEffector(e);
+		return e->GetAnimatorLength();
+	}
+
+	if (dist >= max_dist)
+		return 0.0f;
+
+	const float atten = (max_dist - dist) / max_dist;
+	const float final_power = atten * power;
+	if (final_power <= EPS_S)
+		return 0.0f;
+
+	CRetardedExplosionCamEffector* e = xr_new<CRetardedExplosionCamEffector>(origin, max_dist, power, cb_func);
+	e->SetType(eff_type);
+	e->SetCyclic(cyclic);
+	e->Start(fn);
+	e->TriggerImmediate(final_power);
+	actor->Cameras().AddCamEffector(e);
+	return e->GetAnimatorLength();
+}
+
 // demonized: Get cam effector transform data from "*.anm" file
 #include "../xrEngine/motion.h"
 #include "../xrEngine/envelope.h"
@@ -1141,43 +1206,74 @@ void remove_cam_effector(int id)
 	Actor()->Cameras().RemoveCamEffector((ECamEffectorType)id);
 }
 
+static CAnimatorCamEffector* get_script_cam_effector(int id)
+{
+	CActor* actor = Actor();
+	if (!actor)
+		return nullptr;
+
+	CEffectorCam* raw = actor->Cameras().GetCamEffector((ECamEffectorType)id);
+	if (!raw)
+		return nullptr;
+
+	if (CAnimatorCamEffectorScriptCB* scb = smart_cast<CAnimatorCamEffectorScriptCB*>(raw))
+		return scb;
+	if (CRetardedExplosionCamEffector* ret = smart_cast<CRetardedExplosionCamEffector*>(raw))
+		return ret;
+	return nullptr;
+}
+
 void set_cam_effector_factor(int id, float factor)
 {
-	CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(Actor()->Cameras().GetCamEffector((ECamEffectorType)id));
-	if (e)
+	CActor* actor = Actor();
+	if (!actor)
+		return;
+
+	CEffectorCam* raw = actor->Cameras().GetCamEffector((ECamEffectorType)id);
+	if (CRetardedExplosionCamEffector* ret = smart_cast<CRetardedExplosionCamEffector*>(raw))
+		ret->SetScriptFactor(factor);
+	else if (CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(raw))
 		e->SetPower(factor);
 }
 
 float get_cam_effector_factor(int id)
 {
-	CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(Actor()->Cameras().GetCamEffector((ECamEffectorType)id));
-	return e ? e->GetPower() : 0.0f;
+	CActor* actor = Actor();
+	if (!actor)
+		return 0.0f;
+
+	CEffectorCam* raw = actor->Cameras().GetCamEffector((ECamEffectorType)id);
+	if (CRetardedExplosionCamEffector* ret = smart_cast<CRetardedExplosionCamEffector*>(raw))
+		return ret->GetScriptFactor();
+	if (CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(raw))
+		return e->GetPower();
+	return 0.0f;
 }
 
 float get_cam_effector_length(int id)
 {
-	CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(Actor()->Cameras().GetCamEffector((ECamEffectorType)id));
+	CAnimatorCamEffector* e = get_script_cam_effector(id);
 	return e ? e->GetAnimatorLength() : 0.0f;
 }
 
 // drives the effector fov live without forcing absolute positioning, 0 clears
 void set_cam_effector_fov(int id, float fov)
 {
-	CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(Actor()->Cameras().GetCamEffector((ECamEffectorType)id));
+	CAnimatorCamEffector* e = get_script_cam_effector(id);
 	if (e)
 		e->m_fov = clampr(fov, 0.f, 170.f);
 }
 
 float get_cam_effector_fov(int id)
 {
-	CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(Actor()->Cameras().GetCamEffector((ECamEffectorType)id));
+	CAnimatorCamEffector* e = get_script_cam_effector(id);
 	return e ? e->m_fov : 0.0f;
 }
 
 
 bool check_cam_effector(int id)
 {
-	CAnimatorCamEffectorScriptCB* e = smart_cast<CAnimatorCamEffectorScriptCB*>(Actor()->Cameras().GetCamEffector((ECamEffectorType)id));
+	CAnimatorCamEffector* e = get_script_cam_effector(id);
 	if (e)
 	{
 		return e->Valid();
@@ -3565,6 +3661,7 @@ void CLevel::script_register(lua_State* L)
             def("add_cam_effector", ((float (*)(LPCSTR, int, bool, LPCSTR, float, bool, float))& add_cam_effector)),
             // ver; allow changing the speed of cam effectors
             def("add_cam_effector", ((float (*)(LPCSTR, int, bool, LPCSTR, float, bool, float, float))& add_cam_effector)),
+            def("add_cam_effector_at_pos", ((float (*)(LPCSTR, int, bool, LPCSTR, const Fvector&, float, float))& add_cam_effector_at_pos)),
 			def("remove_cam_effector", &remove_cam_effector),
 			def("set_cam_effector_factor", &set_cam_effector_factor),
 			def("get_cam_effector_factor", &get_cam_effector_factor),
