@@ -53,7 +53,17 @@ public:
 		REFLECTED = 4,
 	};
 
+	enum ELightVfxTag : u32
+	{
+		VFX_TAG_NONE      = 0u,
+		VFX_TAG_CAMPFIRE  = 1u << 0,
+		VFX_TAG_EXPLOSION = 1u << 1,
+		VFX_TAG_BURNER    = 1u << 2,
+	};
+
 public:
+	virtual void set_vfx_tag(u32 /*tagMask*/) {}
+	virtual u32  get_vfx_tag() const { return VFX_TAG_NONE; }
 	virtual void set_type(LT type) = 0;
 	virtual LT get_type() = 0;
 	virtual void set_active(bool) = 0;

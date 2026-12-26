@@ -22,6 +22,8 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "../xrRenderDX12/dx12_state.h"
 #include "../xrRenderDX12/dx12_texture.h"
 #include "../xrRenderDX12/dx12_buffer_utils.h"
+#include "../xrRenderPC_R4/r4_shader_cache.h"
+#include "../xrRenderPC_R4/r4_dxc_compiler.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRender/dxEnvironmentRender.h"
 #include "../xrRender/du_sphere.h"
@@ -2887,6 +2889,19 @@ void CRenderTarget::phase_combine()
 
 		if (ps_r2_nightvision > 0 && s_nightvision)
 		{
+			if (ps_r5_nvg_autogate != 0 && ps_r4_native_graphics != 0 && m_native_gfx)
+			{
+				extern Fvector4 ComputeNvgAutogateParams(bool isSvp);
+				const Fvector4 ag = ComputeNvgAutogateParams(false);
+				if (ag.x < 0.995f)
+				{
+					ref_rt& preNvgRt = (isScaledMain && rt_scene_aa) ? rt_scene_aa : rt_Generic_0;
+					const u32 preNvgW = (isScaledMain && rt_scene_aa) ? DisplayWidth : Width;
+					const u32 preNvgH = (isScaledMain && rt_scene_aa) ? DisplayHeight : Height;
+					if (preNvgRt && preNvgRt->pSurface && preNvgRt->pSurface->renderTarget)
+						m_native_gfx->ApplyNvgAutogateScale(preNvgRt->pSurface->renderTarget, preNvgW, preNvgH, ag.x);
+				}
+			}
 			if (isScaledMain && !displayDepthCopied && Device.true_pip_on && Device.IsRenderSVPActive()
 				&& !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
 			{
@@ -4166,3 +4181,158 @@ void CRenderTarget::phase_ssfx_taa()
 
 void CRenderTarget::phase_menu_pp() { RImplementation.render_menu(); }
 void CRenderTarget::phase_copy_to_backbuffer(const ref_rt& /*src*/) {}
+
+void CRenderTarget::phase_heat_emitters(const SR5ViewContext& vc, const SThermalEmitterGPU* emitters, u32 count)
+{
+	if (!ps_r4_native_graphics || !ps_r5_world_thermals || !emitters || count == 0u)
+		return;
+
+	auto* posRt  = (rt_Position && rt_Position->pSurface) ? rt_Position->pSurface->renderTarget : nullptr;
+	auto* heatRt = (rt_Heat && rt_Heat->pSurface) ? rt_Heat->pSurface->renderTarget : nullptr;
+	if (!posRt || !posRt->IsValid() || !heatRt || !heatRt->IsValid())
+		return;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+	if (!dev.IsCreated() || !dev.IsFrameActive() || !cmd || !bindlessRS || !dev.GetCaps().supportsShaderModel66)
+		return;
+
+	static bool s_heatShaderAttempted = false;
+	static std::unique_ptr<xrDX12::CDx12ShaderModule> s_vsHeat;
+	static std::unique_ptr<xrDX12::CDx12ShaderModule> s_psHeat;
+	if (!s_vsHeat || !s_psHeat)
+	{
+		if (s_heatShaderAttempted)
+			return;
+		s_heatShaderAttempted = true;
+		if (!xrShaderCompiler::IsDxcAvailable())
+			return;
+
+		const D3D_SHADER_MACRO macros[] = {
+			{ "USE_DX12_DXIL", "1" },
+			{ "USE_DX12_BINDLESS", "1" },
+			{ nullptr, nullptr }
+		};
+		const bool enable16Bit = dev.GetCaps().supportsNative16BitOps;
+
+		auto compileStage = [&](const char* entry, const char* profile, xrDX12::EShaderStage stage)
+			-> std::unique_ptr<xrDX12::CDx12ShaderModule>
+		{
+			std::vector<u8> dxil;
+			if (!CDX11ShaderCache::Instance().CompileOrLoadFileDXIL(
+				"native_heat_emitters.hlsl", entry, profile, macros, enable16Bit, dxil, "DX12 WorldThermals") || dxil.empty())
+				return nullptr;
+			auto mod = std::make_unique<xrDX12::CDx12ShaderModule>();
+			if (!mod->InitFromBytecode(dxil.data(), dxil.size(), stage, xrDX12::EShaderFormat::DXC_DXIL_SM66, "native_heat_emitters.hlsl"))
+				return nullptr;
+			return mod;
+		};
+
+		s_vsHeat = compileStage("VSMain", "vs_6_6", xrDX12::EShaderStage::Vertex);
+		s_psHeat = compileStage("PSMain", "ps_6_6", xrDX12::EShaderStage::Pixel);
+		if (!s_vsHeat || !s_psHeat)
+		{
+			s_vsHeat.reset();
+			s_psHeat.reset();
+			Msg("! [DX12 WorldThermals] SM 6.6 compilation failed for native_heat_emitters.hlsl.");
+			return;
+		}
+		Msg("* [DX12 WorldThermals] 3DSS-Safe World Thermal Emitters initialized.");
+	}
+
+	const DXGI_FORMAT rtvFmt = heatRt->GetFormat();
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = bindlessRS;
+	desc.VS = s_vsHeat->GetBytecode();
+	desc.PS = s_psHeat->GetBytecode();
+	desc.SampleMask = UINT_MAX;
+	desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+	desc.NumRenderTargets = 1;
+	desc.RTVFormats[0] = rtvFmt;
+	desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
+	desc.SampleDesc.Count = 1;
+	desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+	desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+	desc.RasterizerState.DepthClipEnable = FALSE;
+	desc.DepthStencilState.DepthEnable = FALSE;
+	desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+	desc.DepthStencilState.StencilEnable = FALSE;
+	desc.BlendState.AlphaToCoverageEnable = FALSE;
+	desc.BlendState.IndependentBlendEnable = FALSE;
+	auto& rt0 = desc.BlendState.RenderTarget[0];
+	rt0.BlendEnable = TRUE;
+	rt0.LogicOpEnable = FALSE;
+	rt0.SrcBlend = D3D12_BLEND_ONE;
+	rt0.DestBlend = D3D12_BLEND_ONE;
+	rt0.BlendOp = D3D12_BLEND_OP_MAX;
+	rt0.SrcBlendAlpha = D3D12_BLEND_ZERO;
+	rt0.DestBlendAlpha = D3D12_BLEND_ONE;
+	rt0.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+	rt0.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+	std::fill_n(desc.BlendState.RenderTarget + 1, 7, rt0);
+
+	xrDX12::SGraphicsPsoKey key{};
+	key.vsHash = s_vsHeat->GetHash();
+	key.psHash = s_psHeat->GetHash();
+	key.renderStateHash = 0x575448454D415800ull ^ static_cast<uint64_t>(rtvFmt);
+	key.rootSigKind = 1; // Bindless RootSig B
+	ID3D12PipelineState* pso = xrDX12::CDx12PsoCache::Instance().GetOrCreateGraphicsPso(key, desc);
+	if (!pso)
+		return;
+
+	struct alignas(16) SHeatEmittersCB
+	{
+		Fmatrix            mInvView;
+		Fvector4           vProjParams;
+		Fvector4           vScreenParams;
+		Fvector4           vMeta;
+		SThermalEmitterGPU emitters[kMaxThermalEmitters];
+	};
+
+	const u32 clampedCount = std::min(count, kMaxThermalEmitters);
+	SHeatEmittersCB cb{};
+	cb.mInvView = vc.mInvView;
+	cb.vProjParams.set(vc.mProj._11, vc.mProj._22, vc.mProj._31, vc.mProj._32);
+	cb.vScreenParams.set(float(Width), float(Height),
+		Width ? (1.0f / float(Width)) : 0.0f, Height ? (1.0f / float(Height)) : 0.0f);
+	cb.vMeta.set(float(clampedCount), vc.fTimeSec, 85.0f, 0.0f);
+	std::memcpy(cb.emitters, emitters, clampedCount * sizeof(SThermalEmitterGPU));
+
+	const auto cbSlice = xrDX12::NativePass::UploadCB(&cb, sizeof(cb));
+	if (!cbSlice.IsValid())
+		return;
+
+	PIX_EVENT(WORLD_HEAT_EMITTERS);
+
+	posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourcePS);
+	heatRt->TransitionTo(cmd, xrDX12::EResourceState::RenderTarget);
+	dev.FlushBarriers(cmd);
+
+	ID3D12DescriptorHeap* heaps[2] = { dev.GetSrvUavHeap().GetHeap(), dev.GetSamplerHeap().GetHeap() };
+	cmd->SetDescriptorHeaps(2, heaps);
+
+	const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = heatRt->GetRtvHandle();
+	cmd->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+
+	D3D12_VIEWPORT vp{};
+	vp.Width = float(Width);
+	vp.Height = float(Height);
+	vp.MaxDepth = 1.0f;
+	D3D12_RECT scissor{ 0, 0, LONG(Width), LONG(Height) };
+	cmd->RSSetViewports(1, &vp);
+	cmd->RSSetScissorRects(1, &scissor);
+
+	uint32_t rc[16]{};
+	rc[0] = posRt->GetSrvIndex().index;
+
+	cmd->SetGraphicsRootSignature(bindlessRS);
+	cmd->SetPipelineState(pso);
+	cmd->SetGraphicsRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetGraphicsRootConstantBufferView(1, cbSlice.gpuAddr);
+	cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	cmd->DrawInstanced(3, 1, 0, 0);
+
+	xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
+	xrDX12::NativePass::ResetRCacheAfterNativePass();
+}

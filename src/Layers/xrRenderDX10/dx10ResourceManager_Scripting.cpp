@@ -139,6 +139,12 @@ public:
 		return *this;
 	}
 
+	adopt_compiler& _o_ironly(bool E)
+	{
+		C->SH->flags.bIrOnly = E;
+		return *this;
+	}
+
 	adopt_compiler& _o_distort(bool E)
 	{
 		C->SH->flags.bDistort = E;
@@ -425,6 +431,7 @@ void CResourceManager::LS_Load()
 
 		.def("scopelense", &adopt_compiler::_o_scopelense, return_reference_to<1>()) //  Redotix99: for 3D Shader Based Scopes
 		.def("afterupscaling", &adopt_compiler::_o_afterupscaling, return_reference_to<1>())
+		.def("ironly", &adopt_compiler::_o_ironly, return_reference_to<1>())
 
 		//	For compatibility only
 		.def("dx10color_write_enable", &adopt_compiler::_dx10color_write_enable, return_reference_to<1>())

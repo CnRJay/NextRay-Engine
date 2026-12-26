@@ -158,7 +158,7 @@ namespace
 		if (E->flags.iPriority > 0 || E->flags.bStrictB2F || E->flags.bDistort ||
 			E->flags.bEmissive || E->flags.bWmark || E->flags.bLandscape ||
 			E->flags.isLandscape || E->flags.isWater ||
-			E->flags.iScopeLense != 0 || E->flags.bAfterUpscaling)
+			E->flags.iScopeLense != 0 || E->flags.bAfterUpscaling || E->flags.bIrOnly)
 			return false;
 		SPass* P = E->passes[0]._get();
 		if (!P || !P->vs || !P->vs->vs || !P->ps || !P->ps->ps || !P->state || !P->state->state)

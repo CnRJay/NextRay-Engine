@@ -1,12 +1,18 @@
 #include "stdafx.h"
 #include "r5_volumetric_froxels.h"
 #include "r5.h"
+#include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
+#include "../xrRenderDX12/dx12_backend.h"
+#include "../xrRenderDX12/dx12_pso_cache.h"
+#include "../xrRenderPC_R4/r4_shader_cache.h"
+#include "../xrRenderPC_R4/r4_dxc_compiler.h"
 #include "../xrRender/light.h"
 #include "../xrRender/xrRender_console.h"
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 #include <algorithm>
+#include <cstring>
 
 void CVolumetricFroxels::ReleaseVolumeResources()
 {
@@ -28,6 +34,8 @@ void CVolumetricFroxels::Destroy()
 	m_csSpotShadow.reset();
 	m_csInject.reset();
 	m_csLight.reset();
+	m_csLightDxr.reset();
+	m_psoLightDxr = nullptr;
 	m_csIntegrate.reset();
 	m_vsApply.reset();
 	m_psApply.reset();
@@ -35,8 +43,13 @@ void CVolumetricFroxels::Destroy()
 	m_shadowSpotBuf.Destroy();
 	m_shadersReady = false;
 	m_initAttempted = false;
+	m_dxrLightInitAttempted = false;
 	m_frameActive = false;
 	m_volumeReadyThisFrame = false;
+	m_hasRtShadowedLights = false;
+	m_lightsFinalized = false;
+	m_collectedCandidates.clear();
+	m_collectedLights.clear();
 }
 
 bool CVolumetricFroxels::EnsureShaders()
@@ -66,6 +79,60 @@ bool CVolumetricFroxels::EnsureShaders()
 
 	m_shadersReady = true;
 	Msg("* [DX12 FROXEL] Native Compute 3D Froxel Volumetric Fog initialized.");
+	return true;
+}
+
+bool CVolumetricFroxels::EnsureDxrLightShader()
+{
+	if (m_csLightDxr && m_psoLightDxr)
+		return true;
+	if (m_dxrLightInitAttempted)
+		return false;
+	m_dxrLightInitAttempted = true;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+	if (!dev.IsCreated() || !bindlessRS || !xrShaderCompiler::IsDxcAvailable())
+		return false;
+	const auto& caps = dev.GetCaps();
+	if (!caps.supportsRaytracing11 || !caps.supportsShaderModel66)
+		return false;
+
+	const bool enable16Bit = caps.supportsNative16BitOps;
+	D3D_SHADER_MACRO macros[4]{};
+	u32 mc = 0;
+	macros[mc++] = { "USE_DX12_DXIL", "1" };
+	macros[mc++] = { "USE_DX12_BINDLESS", "1" };
+	if (enable16Bit)
+		macros[mc++] = { "USE_FP16", "1" };
+	macros[mc] = { nullptr, nullptr };
+
+	std::vector<u8> dxil;
+	if (!CDX11ShaderCache::Instance().CompileOrLoadFileDXIL(
+		"froxel_light_dxr.hlsl", "main", "cs_6_6", macros, enable16Bit, dxil, "DX12 FroxelDXR") || dxil.empty())
+	{
+		Msg("! [DX12 FROXEL] DXC cs_6_6 compilation failed for froxel_light_dxr.hlsl — falling back to unshadowed froxel light pass.");
+		return false;
+	}
+
+	auto mod = std::make_unique<xrDX12::CDx12ShaderModule>();
+	if (!mod->InitFromBytecode(dxil.data(), dxil.size(),
+		xrDX12::EShaderStage::Compute, xrDX12::EShaderFormat::DXC_DXIL_SM66, "froxel_light_dxr.hlsl"))
+		return false;
+
+	D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = bindlessRS;
+	desc.CS = mod->GetBytecode();
+	xrDX12::SComputePsoKey key{};
+	key.csHash = mod->GetHash();
+	key.usesBindlessRootSig = true;
+	ID3D12PipelineState* pso = xrDX12::CDx12PsoCache::Instance().GetOrCreateComputePso(key, desc);
+	if (!pso)
+		return false;
+
+	m_csLightDxr = std::move(mod);
+	m_psoLightDxr = pso;
+	Msg("* [DX12 FROXEL] SM 6.6 DXR 1.1 Froxel Spotlight Shadows initialized.");
 	return true;
 }
 
@@ -119,6 +186,9 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 {
 	m_frameActive = false;
 	m_volumeReadyThisFrame = false;
+	m_hasRtShadowedLights = false;
+	m_lightsFinalized = false;
+	m_collectedCandidates.clear();
 	m_collectedLights.clear();
 
 	if (!ps_r4_native_graphics || !ps_r4_volumetric_froxels || vc.isSVP)
@@ -307,15 +377,12 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		(m_gridW + 7u) / 8u, (m_gridH + 7u) / 8u, (m_gridD + 3u) / 4u);
 }
 
-void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots)
+void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots, bool isRtShadowed)
 {
 	if (!m_frameActive)
 		return;
 
-	struct ScoredLight { float score; SFroxelLightGPU gpu; };
-	xr_vector<ScoredLight> candidates;
-	candidates.reserve(points.size() + spots.size());
-
+	static constexpr size_t kMaxCandidatePool = 256;
 	const Fvector& camPos = Device.m_rt_view.vCameraPosition;
 	const float maxRange = m_cbData.vCameraDir.w;
 
@@ -334,8 +401,17 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 		if (lum <= 0.01f) return;
 
 		const float volScale = L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.2f, 0.3f, 2.5f) : (isSpot ? 0.55f : 0.45f);
-		ScoredLight item;
-		item.score = (lum * r * volScale) / (1.0f + distSq * 0.04f);
+		SScoredFroxelLight item{};
+		const float baseScore = (lum * r * volScale) / (1.0f + distSq * 0.04f);
+		// Prioritize DXR-shadowed flashlights/spotlights so dense hubs never starve them out of the 64-light GPU budget
+		item.score = isRtShadowed ? (baseScore * 8.0f + 100.0f) : baseScore;
+
+		u32 tagBits = isRtShadowed ? 1u : 0u;
+		const u32 vfx = L->rt_vfx_tags();
+		if (vfx & IRender_Light::VFX_TAG_CAMPFIRE)  tagBits |= 2u;
+		if (vfx & IRender_Light::VFX_TAG_EXPLOSION) tagBits |= 4u;
+		if (vfx & IRender_Light::VFX_TAG_BURNER)    tagBits |= 8u;
+		item.tagBits = tagBits;
 
 		item.gpu.posRange.set(lPos.x, lPos.y, lPos.z, 1.0f / (r * r));
 		item.gpu.colorVol.set(lCol.r, lCol.g, lCol.b, r);
@@ -354,24 +430,54 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 			item.gpu.dirCone.set(0.f, -1.f, 0.f, -2.0f);
 			item.gpu.spotParams.set(1.0f, volScale * 2.4f, 0.0f, 0.0f);
 		}
-		candidates.push_back(item);
+		std::memcpy(&item.gpu.spotParams.w, &tagBits, sizeof(u32));
+
+		if (m_collectedCandidates.size() < kMaxCandidatePool)
+		{
+			m_collectedCandidates.push_back(item);
+		}
+		else if (isRtShadowed)
+		{
+			// Evict lowest-score non-RT-shadowed candidate if pool hit 256
+			auto worst = std::min_element(m_collectedCandidates.begin(), m_collectedCandidates.end(),
+				[](const SScoredFroxelLight& a, const SScoredFroxelLight& b) { return a.score < b.score; });
+			if (worst != m_collectedCandidates.end() && item.score > worst->score)
+				*worst = item;
+		}
+		if (isRtShadowed)
+			m_hasRtShadowedLights = true;
+		m_lightsFinalized = false;
 	};
 
 	for (light* L : points) addLight(L, false);
 	for (light* L : spots)  addLight(L, true);
+}
 
-	if (candidates.size() > MAX_DYNAMIC_LIGHTS)
-	{
-		std::nth_element(candidates.begin(), candidates.begin() + MAX_DYNAMIC_LIGHTS, candidates.end(),
-			[](const ScoredLight& a, const ScoredLight& b) { return a.score > b.score; });
-		candidates.resize(MAX_DYNAMIC_LIGHTS);
-	}
+u32 CVolumetricFroxels::FinalizeCollectedLights()
+{
+	if (m_lightsFinalized)
+		return static_cast<u32>(m_collectedLights.size());
 
-	for (const auto& c : candidates)
+	m_collectedLights.clear();
+	m_hasRtShadowedLights = false;
+	if (!m_collectedCandidates.empty())
 	{
-		if (m_collectedLights.size() >= MAX_DYNAMIC_LIGHTS) break;
-		m_collectedLights.push_back(c.gpu);
+		if (m_collectedCandidates.size() > MAX_DYNAMIC_LIGHTS)
+		{
+			std::nth_element(m_collectedCandidates.begin(), m_collectedCandidates.begin() + MAX_DYNAMIC_LIGHTS,
+				m_collectedCandidates.end(),
+				[](const SScoredFroxelLight& a, const SScoredFroxelLight& b) { return a.score > b.score; });
+			m_collectedCandidates.resize(MAX_DYNAMIC_LIGHTS);
+		}
+		for (const auto& c : m_collectedCandidates)
+		{
+			m_collectedLights.push_back(c.gpu);
+			if ((c.tagBits & 1u) != 0u)
+				m_hasRtShadowedLights = true;
+		}
 	}
+	m_lightsFinalized = true;
+	return static_cast<u32>(m_collectedLights.size());
 }
 
 bool CVolumetricFroxels::PrepareAsyncVolumePasses(
@@ -381,7 +487,7 @@ bool CVolumetricFroxels::PrepareAsyncVolumePasses(
 		return false;
 
 	auto& dev = xrDX12::CDx12Device::Instance();
-	const u32 numLights = (u32)m_collectedLights.size();
+	const u32 numLights = FinalizeCollectedLights();
 	if (numLights > 0)
 		m_lightBuf.UploadData(directCmd, dev.GetFrameIndex(), m_collectedLights.data(), numLights * sizeof(SFroxelLightGPU));
 
@@ -404,7 +510,8 @@ bool CVolumetricFroxels::PrepareAsyncVolumePasses(
 
 uint64_t CVolumetricFroxels::DispatchVolumePasses(
 	const xrDX12::NativePass::SSrvBind& windFieldSrv, const Fvector4& windOriginParams,
-	bool allowAsyncCompute, ID3D12GraphicsCommandList* overrideCmd)
+	bool allowAsyncCompute, ID3D12GraphicsCommandList* overrideCmd,
+	bool useDxrLightShadows, const SR5ViewContext* dxrViewCtx)
 {
 	PIX_EVENT(FROXEL_VOLUMETRIC_SOLVE);
 	if (!m_frameActive)
@@ -412,7 +519,7 @@ uint64_t CVolumetricFroxels::DispatchVolumePasses(
 
 	auto& dev = xrDX12::CDx12Device::Instance();
 	ID3D12GraphicsCommandList* directCmd = dev.GetCommandList();
-	const u32 numLights = (u32)m_collectedLights.size();
+	const u32 numLights = FinalizeCollectedLights();
 	const bool callerAsync = (overrideCmd != nullptr);
 	if (!callerAsync && numLights > 0 && directCmd)
 		m_lightBuf.UploadData(directCmd, dev.GetFrameIndex(), m_collectedLights.data(), numLights * sizeof(SFroxelLightGPU));
@@ -435,9 +542,11 @@ uint64_t CVolumetricFroxels::DispatchVolumePasses(
 
 	// Attempt hardware Async Compute overlap: Froxel Inject + Light + Integrate run on
 	// EQueueType::AsyncCompute while Direct runs GTAO, Combine_1, Sky, Water, Forward & SSR!
+	// When DXR froxel spotlight shadows are active, stay strictly on the Direct queue where
+	// m_activeTlasSrv and SDxrSceneCB are synchronized.
 	ID3D12GraphicsCommandList* execCmd = overrideCmd;
 	bool selfOpenedAsync = false;
-	if (!callerAsync && allowAsyncCompute && dev.IsAsyncComputeAvailable() && directCmd)
+	if (!useDxrLightShadows && !callerAsync && allowAsyncCompute && dev.IsAsyncComputeAvailable() && directCmd)
 	{
 		// Transition all cross-queue resources to COMMON on Direct before signaling Direct -> AsyncCompute
 		m_lightBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
@@ -467,18 +576,74 @@ uint64_t CVolumetricFroxels::DispatchVolumePasses(
 		DispatchCS(m_csInject.get(), cbSlice, {}, srvs, 2, uavs, 1, smp, 1, gx, gy, gz, execCmd);
 	}
 
-	// Pass 2: Unified volumetric lighting + temporal reprojection
+	// Pass 2: Unified volumetric lighting + temporal reprojection (with DXR 1.1 spotlight shadows when active)
 	{
-		PIX_EVENT(FROXEL_LIGHT);
-		const SSrvBind srvs[5] = {
-			SSrvBind::FromTex3D(m_mediaTex),
-			SSrvBind::FromTex3D(m_sunVisTex),
-			SSrvBind::FromTex3D(m_spotAccumTex),
-			SSrvBind::FromTex3D(m_lightTex[prevIdx]),
-			SSrvBind::FromBuffer(m_lightBuf)
-		};
-		const SUavBind uavs[1] = { SUavBind::FromTex3D(m_lightTex[curIdx]) };
-		DispatchCS(m_csLight.get(), cbSlice, {}, srvs, 5, uavs, 1, smp, 1, gx, gy, gz, execCmd);
+		const bool runDxrLight = (useDxrLightShadows && !execCmd && directCmd && dxrViewCtx &&
+			CDxrManagerDX12::Instance().IsAccelerationStructureReady() && EnsureDxrLightShader() && m_psoLightDxr);
+		if (runDxrLight)
+		{
+			PIX_EVENT(FROXEL_LIGHT_DXR);
+			ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+			const CDxrManagerDX12::SDxrSceneCB sceneCb = CDxrManagerDX12::Instance().BuildSceneCB(*dxrViewCtx, nullptr);
+			const auto sceneSlice = UploadCB(&sceneCb, sizeof(sceneCb));
+			if (bindlessRS && sceneSlice.IsValid())
+			{
+				constexpr D3D12_RESOURCE_STATES kCsSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				m_mediaTex.TransitionTo(directCmd, kCsSrv);
+				m_sunVisTex.TransitionTo(directCmd, kCsSrv);
+				m_spotAccumTex.TransitionTo(directCmd, kCsSrv);
+				m_lightTex[prevIdx].TransitionTo(directCmd, kCsSrv);
+				m_lightBuf.TransitionTo(directCmd, kCsSrv);
+				m_lightTex[curIdx].TransitionTo(directCmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				dev.FlushBarriers(directCmd);
+
+				ID3D12DescriptorHeap* heaps[2] = { dev.GetSrvUavHeap().GetHeap(), dev.GetSamplerHeap().GetHeap() };
+				directCmd->SetDescriptorHeaps(2, heaps);
+				uint32_t rc[16]{};
+				rc[0] = m_mediaTex.GetSrv().index;
+				rc[1] = m_sunVisTex.GetSrv().index;
+				rc[2] = m_spotAccumTex.GetSrv().index;
+				rc[3] = m_lightTex[prevIdx].GetSrv().index;
+				rc[4] = m_lightBuf.GetSrv().index;
+				rc[5] = m_lightTex[curIdx].GetUav().index;
+				rc[6] = SmpLinearClamp().index;
+				rc[7] = CDxrManagerDX12::Instance().GetActiveTlasSrv().index;
+				rc[8] = SmpLinearWrap().index;
+
+				directCmd->SetComputeRootSignature(bindlessRS);
+				directCmd->SetPipelineState(m_psoLightDxr);
+				directCmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+				directCmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
+				directCmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+				directCmd->Dispatch(gx, gy, gz);
+				xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
+			}
+			else
+			{
+				const SSrvBind srvs[5] = {
+					SSrvBind::FromTex3D(m_mediaTex),
+					SSrvBind::FromTex3D(m_sunVisTex),
+					SSrvBind::FromTex3D(m_spotAccumTex),
+					SSrvBind::FromTex3D(m_lightTex[prevIdx]),
+					SSrvBind::FromBuffer(m_lightBuf)
+				};
+				const SUavBind uavs[1] = { SUavBind::FromTex3D(m_lightTex[curIdx]) };
+				DispatchCS(m_csLight.get(), cbSlice, {}, srvs, 5, uavs, 1, smp, 1, gx, gy, gz, execCmd);
+			}
+		}
+		else
+		{
+			PIX_EVENT(FROXEL_LIGHT);
+			const SSrvBind srvs[5] = {
+				SSrvBind::FromTex3D(m_mediaTex),
+				SSrvBind::FromTex3D(m_sunVisTex),
+				SSrvBind::FromTex3D(m_spotAccumTex),
+				SSrvBind::FromTex3D(m_lightTex[prevIdx]),
+				SSrvBind::FromBuffer(m_lightBuf)
+			};
+			const SUavBind uavs[1] = { SUavBind::FromTex3D(m_lightTex[curIdx]) };
+			DispatchCS(m_csLight.get(), cbSlice, {}, srvs, 5, uavs, 1, smp, 1, gx, gy, gz, execCmd);
+		}
 	}
 
 	// Pass 3: Front-to-back transmittance integration

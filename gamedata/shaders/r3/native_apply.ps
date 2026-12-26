@@ -116,6 +116,13 @@ float4 main(PSIn i) : SV_Target
         return float4(s, s, s, 1.0f);
     }
 
+    // Mode 8: NVG Autogate pre-NVG scene luminance scaling (multiplicative blend onto scene RT)
+    if (mode == 8)
+    {
+        float g = clamp(vSsrExtra.z, 0.10f, 1.0f);
+        return float4(g, g, g, 1.0f);
+    }
+
     // Mode 3: Standalone Hi-Z Contact Shadow multiplicative composite onto direct sun accumulator
     {
         float s = saturate(g_SourceTex.SampleLevel(g_SmpLinear, i.uv, 0.0f).r);

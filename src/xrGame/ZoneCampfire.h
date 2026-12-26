@@ -16,6 +16,7 @@ protected:
 	virtual void StopIdleParticles(bool bIdleLight = true);
 	virtual BOOL AlwaysTheCrow();
 	virtual void UpdateWorkload(u32 dt);
+	virtual u32 GetZoneLightVfxTag() const override { return IRender_Light::VFX_TAG_CAMPFIRE; }
 
 public:
 	CZoneCampfire();

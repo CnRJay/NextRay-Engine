@@ -22,7 +22,14 @@ public:
 		m_ssrHistoryValid = false;
 		m_taaHistoryValid = false;
 		if (cameraCut)
+		{
 			m_cameraCutThisFrame = true;
+			m_histLumValid = false;
+			m_lastHistP95Lum = 0.0f;
+			m_lastHistAvgLum = 0.0f;
+			m_histReadbackSubmitted[0] = false;
+			m_histReadbackSubmitted[1] = false;
+		}
 	}
 	float GetCameraJumpDistSq(const Fvector& camPos) const { return m_prevViewProjValid ? m_prevCamPos.distance_to_sqr(camPos) : 0.0f; }
 	bool ConsumeCameraCut() { const bool cut = m_cameraCutThisFrame; m_cameraCutThisFrame = false; return cut; }
@@ -137,6 +144,11 @@ public:
 	bool DispatchAndExportHistogramExposure(ID3D11ShaderResourceView* bloomLumSrv,
 		ID3D11ShaderResourceView* prevLumSrv, ID3D11RenderTargetView* dstLumRtv,
 		float middleGray, float lowLum, float adaptDt, float tonemapAmount);
+
+	float GetHistogramP95Luminance() const { return m_histLumValid ? m_lastHistP95Lum : 0.0f; }
+	float GetHistogramAvgLuminance() const { return m_histLumValid ? m_lastHistAvgLum : 0.0f; }
+	bool  HasHistogramLuminance() const { return m_histLumValid; }
+	void  ApplyNvgAutogateScale(ID3D11RenderTargetView* sceneRtv, u32 width, u32 height, float gain);
 
 private:
 	struct SNativeFrameCB
@@ -285,6 +297,12 @@ private:
 	// Tier 5: 256-Bin Log-Luminance Histogram buffer & 1x1 adapted exposure output
 	ID3D11Buffer* m_histBuf = nullptr;
 	ID3D11UnorderedAccessView* m_histUav = nullptr;
+	ID3D11Buffer* m_histReadback[2]{};
+	bool  m_histReadbackSubmitted[2]{};
+	u32   m_histReadbackIdx = 0;
+	float m_lastHistP95Lum = 0.0f;
+	float m_lastHistAvgLum = 0.0f;
+	bool  m_histLumValid = false;
 	ID3D11Texture2D* m_exposureOutTex = nullptr;
 	ID3D11ShaderResourceView* m_exposureOutSrv = nullptr;
 	ID3D11UnorderedAccessView* m_exposureOutUav = nullptr;

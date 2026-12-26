@@ -53,5 +53,7 @@ extern int ps_r5_rt_rain_runoff;
 extern int ps_r5_rt_rain_ripples;
 extern int ps_r5_rt_rain_shelter_dxr;
 extern int ps_r5_rt_rain_visor_sim;
+extern int ps_r5_froxel_rt_shadows;
+extern int ps_r5_world_thermals;
 
 void xrRenderR5_initconsole();

@@ -21,8 +21,10 @@
 #include "svp_constants.h"
 #if defined(USE_DX11)
 #include "../xrRenderPC_R4/r4_upscaler.h"
+#include "../xrRenderPC_R4/r4_native_graphics.h"
 #elif defined(USE_DX12)
 #include "../xrRenderPC_R5/r5_upscaler.h"
+#include "../xrRenderPC_R5/r5_native_graphics.h"
 #endif
 
 // matrices
@@ -976,6 +978,72 @@ static class dev_param_8 : public R_constant_setup
 	}
 }    dev_param_8;
 
+// Wave 5.2b: Dedicated NVG autogating uniform (never mutates shader_param_8).
+// Maintains separate asymmetric (0.08s attack / 0.45s release) CPU gain state for TargetMain vs TargetSVP.
+Fvector4 ComputeNvgAutogateParams(bool isSvp)
+{
+	struct SNvgAutogateState
+	{
+		float gain = 1.0f;
+		float p95Lum = 0.0f;
+		float attackState = 0.0f;
+		u32   lastFrame = u32(-1);
+	};
+	static SNvgAutogateState s_states[2]{};
+	SNvgAutogateState& st = s_states[isSvp ? 1 : 0];
+
+	if (ps_r5_nvg_autogate == 0 || ps_r2_nightvision <= 0 ||
+		ps_r4_native_graphics == 0 || ps_r4_native_exposure == 0)
+	{
+		st.gain = 1.0f;
+		st.p95Lum = 0.0f;
+		st.attackState = 0.0f;
+		st.lastFrame = u32(-1);
+		return { 1.0f, 0.0f, 0.0f, 0.0f };
+	}
+
+	const bool onRt = CRenderThread::IsOnRenderThread();
+	const u32 curFrame = onRt ? Device.m_rt_view.dwFrame : Device.dwFrame;
+	if (st.lastFrame != curFrame)
+	{
+		st.lastFrame = curFrame;
+		const float dt = clampr(onRt ? Device.m_rt_view.fTimeDelta : Device.fTimeDelta, 0.0f, 0.05f);
+
+		float p95Lum = 0.0f;
+#if defined(USE_DX11) || defined(USE_DX12)
+		CRenderTarget* T = isSvp ? RImplementation.TargetSVP : RImplementation.TargetMain;
+		if (!T)
+			T = RImplementation.Target;
+		if (T && T->m_native_gfx && T->m_native_gfx->HasHistogramLuminance())
+			p95Lum = T->m_native_gfx->GetHistogramP95Luminance();
+#endif
+		// Photocathode bright-source autogating knee: full sensitivity in dark/moonlit scenes,
+		// smooth compression on campfires, flashlights, muzzle flashes, explosions, and daylight.
+		constexpr float kKneeLum = 0.35f;
+		const float excess = _max(p95Lum - kKneeLum, 0.0f);
+		const float targetGain = clampr(1.0f / (1.0f + excess * 0.90f), 0.18f, 1.0f);
+
+		const bool attacking = (targetGain < st.gain);
+		const float tau = attacking ? 0.08f : 0.45f;
+		const float alpha = (dt > 1e-5f) ? (1.0f - expf(-dt / tau)) : 1.0f;
+		st.gain = clampr(st.gain + (targetGain - st.gain) * alpha, 0.18f, 1.0f);
+		st.p95Lum = p95Lum;
+		st.attackState = attacking ? 1.0f : 0.0f;
+	}
+
+	return { st.gain, st.p95Lum, st.attackState, 1.0f };
+}
+
+static class binder_nvg_autogate_params_cl : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		const bool isSvp = (Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
+		const Fvector4 p = ComputeNvgAutogateParams(isSvp);
+		RCache.set_c(C, p.x, p.y, p.z, p.w);
+	}
+}    binder_nvg_autogate_params;
+
 // pip sss weapon dof while scoped rides r__svp_wpn_dof, 0 zeroes the constants
 static bool svp_wpn_dof_off()
 {
@@ -1912,6 +1980,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("shader_param_6", &dev_param_6);
 	r_Constant("shader_param_7", &dev_param_7);
 	r_Constant("shader_param_8", &dev_param_8);
+	r_Constant("nvg_autogate_params", &binder_nvg_autogate_params);
 	
 	// Mark Switch
 	r_Constant("markswitch_current", &markswitch_current);

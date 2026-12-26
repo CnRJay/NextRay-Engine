@@ -323,6 +323,7 @@ extern ECORE_API int ps_r4_reflex;
 extern ECORE_API int ps_r4_low_latency; // 0 = Off, 1 = On (DXGI Waitable Swapchain, max latency 2), 2 = Ultra (max latency 1)
 extern ECORE_API int ps_r4_native_preset;
 extern ECORE_API int ps_r4_native_exposure;
+extern ECORE_API int ps_r5_nvg_autogate;
 extern ECORE_API float ps_r4_native_interior_darkness;
 extern ECORE_API int ps_r4_native_shadow_stab;
 extern ECORE_API int ps_r__anim_lod;

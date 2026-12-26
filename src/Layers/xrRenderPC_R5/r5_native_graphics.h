@@ -37,7 +37,14 @@ public:
 		m_ssrHistoryValid = false;
 		m_taaHistoryValid = false;
 		if (cameraCut)
+		{
 			m_cameraCutThisFrame = true;
+			m_histLumValid = false;
+			m_lastHistP95Lum = 0.0f;
+			m_lastHistAvgLum = 0.0f;
+			for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+				m_histReadbackSubmitted[i] = false;
+		}
 	}
 	bool ConsumeCameraCut() { const bool cut = m_cameraCutThisFrame; m_cameraCutThisFrame = false; return cut; }
 
@@ -150,6 +157,11 @@ public:
 	bool DispatchAndExportHistogramExposure(xrDX12::CDx12RenderTarget* bloomLumRt,
 		xrDX12::CDx12RenderTarget* prevLumRt, xrDX12::CDx12RenderTarget* dstLumRt,
 		float middleGray, float lowLum, float adaptDt, float tonemapAmount);
+
+	float GetHistogramP95Luminance() const { return m_histLumValid ? m_lastHistP95Lum : 0.0f; }
+	float GetHistogramAvgLuminance() const { return m_histLumValid ? m_lastHistAvgLum : 0.0f; }
+	bool  HasHistogramLuminance() const { return m_histLumValid; }
+	void  ApplyNvgAutogateScale(xrDX12::CDx12RenderTarget* sceneRt, u32 width, u32 height, float gain);
 
 private:
 	// Layout MUST match gamedata/shaders/r3/native_common.hlsli (cbuffer NativeFrameCB : register(b0)) 1:1
@@ -283,6 +295,11 @@ private:
 	// Per-target fixed-size resources
 	xrDX12::CDx12NativeBuffer    m_histBuf;
 	xrDX12::CDx12NativeTexture2D m_exposureOutTex;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_histReadback[xrDX12::kMaxFramesInFlight];
+	bool  m_histReadbackSubmitted[xrDX12::kMaxFramesInFlight]{};
+	float m_lastHistP95Lum = 0.0f;
+	float m_lastHistAvgLum = 0.0f;
+	bool  m_histLumValid = false;
 
 	// Per-target viewport-sized resources
 	xrDX12::CDx12TransientHeap   m_scratchTransientHeap;

@@ -105,6 +105,7 @@ public:
 	IC ALife::EHitType GetHitType() { return m_eHitTypeBlowout; }
 
 protected:
+	virtual u32 GetZoneLightVfxTag() const;
 	enum EZoneFlags
 	{
 		eIgnoreNonAlive =(1 << 0),

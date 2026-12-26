@@ -28,6 +28,9 @@ public:
 		u32 bHudMode: 1;
 		u32 bOccq:       1;
 		u32 bOrtho: 1;
+		u32 bTagCampfire : 1;
+		u32 bTagExplosion : 1;
+		u32 bTagBurner : 1;
 	} flags;
 
 	Fvector position, position_internal;
@@ -122,6 +125,7 @@ public:
 		Fsphere sphere;
 		float distance;
 		bool active;
+		u8 vfx_tags;
 		u32 frame;
 	} rt_snap{};
 
@@ -146,7 +150,15 @@ public:
 			rt_snap.sphere.set(position, range);
 		rt_snap.distance = distance;
 		rt_snap.active = !!flags.bActive;
+		rt_snap.vfx_tags = static_cast<u8>(get_vfx_tag());
 		rt_snap.frame = frame;
+	}
+
+	IC u32 rt_vfx_tags() const
+	{
+		if (m_parent)
+			return m_parent->rt_vfx_tags();
+		return use_rt_snap() ? u32(rt_snap.vfx_tags) : get_vfx_tag();
 	}
 
 	IC bool use_rt_snap() const { return CRenderThread::IsOnRenderThread() && rt_snap.frame == Device.m_rt_view.dwFrame; }
@@ -226,6 +238,18 @@ public:
 #endif	//	(RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
 
 public:
+	virtual void set_vfx_tag(u32 tagMask) override
+	{
+		flags.bTagCampfire  = (tagMask & VFX_TAG_CAMPFIRE)  ? 1u : 0u;
+		flags.bTagExplosion = (tagMask & VFX_TAG_EXPLOSION) ? 1u : 0u;
+		flags.bTagBurner    = (tagMask & VFX_TAG_BURNER)    ? 1u : 0u;
+	}
+	virtual u32 get_vfx_tag() const override
+	{
+		return (flags.bTagCampfire  ? VFX_TAG_CAMPFIRE  : 0u)
+			 | (flags.bTagExplosion ? VFX_TAG_EXPLOSION : 0u)
+			 | (flags.bTagBurner    ? VFX_TAG_BURNER    : 0u);
+	}
 	virtual void set_type(LT type) { flags.type = type; m_spatial_range = 0.f; }
 	virtual LT get_type() { return (LT)flags.type; }
 	virtual void set_active(bool b);

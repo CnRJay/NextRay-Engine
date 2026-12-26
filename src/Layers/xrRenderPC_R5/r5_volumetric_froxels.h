@@ -13,12 +13,17 @@ public:
 	static constexpr u32 MAX_DYNAMIC_LIGHTS = 64;
 	static constexpr u32 MAX_SHADOW_SPOTS = 16;
 
-	CVolumetricFroxels() { m_collectedLights.reserve(MAX_DYNAMIC_LIGHTS); }
+	CVolumetricFroxels()
+	{
+		m_collectedCandidates.reserve(256);
+		m_collectedLights.reserve(MAX_DYNAMIC_LIGHTS);
+	}
 	~CVolumetricFroxels() { Destroy(); }
 
 	void Destroy();
 	bool IsReady() const { return m_shadersReady && m_gridW > 0; }
 	bool HasVolumeThisFrame() const { return m_volumeReadyThisFrame; }
+	bool HasRtShadowedLights() const { return m_hasRtShadowedLights; }
 	void InvalidateHistory() { m_historyValid = false; }
 
 	void BeginFrame(const SR5ViewContext& vc, bool sunEnabled);
@@ -28,7 +33,7 @@ public:
 
 	void AccumulateShadowedSpots(const xr_vector<light*>& spots, xrDX12::CDx12RenderTarget* atlasRt);
 
-	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots);
+	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots, bool isRtShadowed = false);
 
 	// Uploads dynamic light buffer & transitions Froxel + wind resources to COMMON on directCmd
 	// BEFORE BeginAsyncComputeFromDirect(). Returns true if ready to dispatch on AsyncCompute.
@@ -40,7 +45,9 @@ public:
 		const xrDX12::NativePass::SSrvBind& windFieldSrv = xrDX12::NativePass::SSrvBind::Null(),
 		const Fvector4& windOriginParams = Fvector4{ 0.f, 0.f, 128.f, 0.f },
 		bool allowAsyncCompute = false,
-		ID3D12GraphicsCommandList* overrideCmd = nullptr);
+		ID3D12GraphicsCommandList* overrideCmd = nullptr,
+		bool useDxrLightShadows = false,
+		const SR5ViewContext* dxrViewCtx = nullptr);
 
 	void ApplyToScene(
 		xrDX12::CDx12RenderTarget* targetRt,
@@ -87,6 +94,13 @@ private:
 		Fvector4 spotParams;
 	};
 
+	struct SScoredFroxelLight
+	{
+		float           score;
+		u32             tagBits;
+		SFroxelLightGPU gpu;
+	};
+
 	struct SFroxelShadowSpotGPU
 	{
 		Fmatrix  mWorldToShadow;
@@ -97,13 +111,18 @@ private:
 	};
 
 	bool EnsureShaders();
+	bool EnsureDxrLightShader();
 	bool EnsureVolumeResources(int quality);
 	void ReleaseVolumeResources();
+	u32  FinalizeCollectedLights();
 
 	bool m_initAttempted = false;
 	bool m_shadersReady = false;
+	bool m_dxrLightInitAttempted = false;
 	bool m_frameActive = false;
 	bool m_volumeReadyThisFrame = false;
+	bool m_hasRtShadowedLights = false;
+	bool m_lightsFinalized = false;
 	bool m_historyValid = false;
 
 	int m_currentQuality = -1;
@@ -114,12 +133,15 @@ private:
 	Fmatrix m_prevViewProj = Fidentity;
 	Fvector m_prevCamPos{ 0.f, 0.f, 0.f };
 	SFroxelFrameCB m_cbData{};
+	xr_vector<SScoredFroxelLight> m_collectedCandidates;
 	xr_vector<SFroxelLightGPU> m_collectedLights;
 
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csSunShadow;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csSpotShadow;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csInject;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csLight;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csLightDxr;
+	ID3D12PipelineState*                       m_psoLightDxr = nullptr;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csIntegrate;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_vsApply;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_psApply;

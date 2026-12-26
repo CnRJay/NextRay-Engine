@@ -76,6 +76,7 @@ namespace
 		adopt_compiler& _o_emissive(bool E) { C->SH->flags.bEmissive = E; return *this; }
 		adopt_compiler& _o_scopelense(u32 lenseType) { C->SH->flags.iScopeLense = lenseType; return *this; }
 		adopt_compiler& _o_afterupscaling(bool E) { C->SH->flags.bAfterUpscaling = E; return *this; }
+		adopt_compiler& _o_ironly(bool E) { C->SH->flags.bIrOnly = E; return *this; }
 		adopt_compiler& _o_distort(bool E) { C->SH->flags.bDistort = E; return *this; }
 		adopt_compiler& _o_wmark(bool E) { C->SH->flags.bWmark = E; return *this; }
 
@@ -181,6 +182,7 @@ void CResourceManager::LS_Load()
 		.def("aref", &adopt_compiler::_aref, return_reference_to<1>())
 		.def("scopelense", &adopt_compiler::_o_scopelense, return_reference_to<1>())
 		.def("afterupscaling", &adopt_compiler::_o_afterupscaling, return_reference_to<1>())
+		.def("ironly", &adopt_compiler::_o_ironly, return_reference_to<1>())
 		.def("dx10color_write_enable", &adopt_compiler::_dx10color_write_enable, return_reference_to<1>())
 		.def("color_write_enable", &adopt_compiler::_dx10color_write_enable, return_reference_to<1>())
 		.def("dx10texture", &adopt_compiler::_dx10texture, return_reference_to<1>())

@@ -18,6 +18,7 @@ groupshared uint   gs_WaveTotals[64];
 groupshared uint   gs_WaveOffsets[64];
 groupshared uint   gs_TotalWeight;
 groupshared float3 gs_WaveSums[64];
+groupshared uint   gs_WaveP95[64];
 #else
 groupshared uint gs_Count[256];
 #endif
@@ -64,6 +65,7 @@ void main(uint gIdx : SV_GroupIndex)
     float myKeptW = 0.0f;
     float myKeptLog = 0.0f;
     float myKeptLin = 0.0f;
+    uint  myP95Bin = 0u;
 
     if (totalWeight > 1.0f && c > 0u)
     {
@@ -72,8 +74,11 @@ void main(uint gIdx : SV_GroupIndex)
         // never drives a positive-feedback darkness collapse.
         float loCut = totalWeight * 0.04f;
         float hiCut = totalWeight * 0.90f;
+        float p95Cut = totalWeight * 0.95f;
         float accumW = float(gs_WaveOffsets[waveIdx] + localPrefix);
         float nextW = accumW + float(c);
+        if (accumW <= p95Cut && nextW >= p95Cut)
+            myP95Bin = gIdx;
         float segLo = max(accumW, loCut);
         float segHi = min(nextW, hiCut);
         if (segHi > segLo)
@@ -88,8 +93,12 @@ void main(uint gIdx : SV_GroupIndex)
     }
 
     float3 wSum = float3(WaveActiveSum(myKeptW), WaveActiveSum(myKeptLog), WaveActiveSum(myKeptLin));
+    uint wP95 = WaveActiveMax(myP95Bin);
     if (WaveIsFirstLane())
+    {
         gs_WaveSums[waveIdx] = wSum;
+        gs_WaveP95[waveIdx] = wP95;
+    }
     GroupMemoryBarrierWithGroupSync();
 
     if (gIdx == 0u)
@@ -100,12 +109,17 @@ void main(uint gIdx : SV_GroupIndex)
         float tmAmount = saturate(vExposureParams.w);
 
         float avgLum = 0.0f;
+        float p95Lum = 0.0f;
         if (totalWeight > 1.0f)
         {
             float3 totalSums = float3(0.0f, 0.0f, 0.0f);
+            uint p95Bin = 0u;
             [loop]
             for (uint w = 0u; w < waveCount; ++w)
+            {
                 totalSums += gs_WaveSums[w];
+                p95Bin = max(p95Bin, gs_WaveP95[w]);
+            }
 
             float keptW = totalSums.x;
             float keptLogSum = totalSums.y;
@@ -116,7 +130,17 @@ void main(uint gIdx : SV_GroupIndex)
                 float geoAvg = exp2(keptLogSum / keptW);
                 avgLum = lerp(geoAvg, linAvg, 0.85f);
             }
+            if (p95Bin > 0u)
+            {
+                float p95Log = HIST_MIN_LOG + ((float(p95Bin) - 0.5f) / 255.0f) * (HIST_MAX_LOG - HIST_MIN_LOG);
+                p95Lum = exp2(p95Log);
+            }
         }
+
+        // Publish P95 & trimmed average linear luminance into trailing telemetry words (bytes 1024..1031)
+        // for non-blocking NVG autogating readback without altering rt_LUM_pool or m_exposureOutTex formats.
+        g_Histogram.Store(256u * 4u, asuint(p95Lum));
+        g_Histogram.Store(257u * 4u, asuint(avgLum));
 
         float mgX = lerp(1.0f, middleGray, tmAmount);
         float mgY = tmAmount;
@@ -150,6 +174,7 @@ void main(uint gIdx : SV_GroupIndex)
         float tmAmount = saturate(vExposureParams.w);
 
         float avgLum = 0.0f;
+        float p95Lum = 0.0f;
         if (totalWeight > 1.0f)
         {
             // Include bin 0 (quantized black pixels) in the distribution and trim the bottom 4% dark floor
@@ -157,10 +182,12 @@ void main(uint gIdx : SV_GroupIndex)
             // never drives a positive-feedback darkness collapse.
             float loCut = totalWeight * 0.04f;
             float hiCut = totalWeight * 0.90f;
+            float p95Cut = totalWeight * 0.95f;
             float accumW = 0.0f;
             float keptW = 0.0f;
             float keptLogSum = 0.0f;
             float keptLinSum = 0.0f;
+            uint p95Bin = 0u;
 
             [loop]
             for (uint i = 0u; i < 256u; ++i)
@@ -169,6 +196,8 @@ void main(uint gIdx : SV_GroupIndex)
                 if (w <= 0.0f)
                     continue;
                 float nextW = accumW + w;
+                if (accumW <= p95Cut && nextW >= p95Cut)
+                    p95Bin = i;
                 float segLo = max(accumW, loCut);
                 float segHi = min(nextW, hiCut);
                 if (segHi > segLo)
@@ -193,7 +222,15 @@ void main(uint gIdx : SV_GroupIndex)
                 float geoAvg = exp2(keptLogSum / keptW);
                 avgLum = lerp(geoAvg, linAvg, 0.85f);
             }
+            if (p95Bin > 0u)
+            {
+                float p95Log = HIST_MIN_LOG + ((float(p95Bin) - 0.5f) / 255.0f) * (HIST_MAX_LOG - HIST_MIN_LOG);
+                p95Lum = exp2(p95Log);
+            }
         }
+
+        g_Histogram.Store(256u * 4u, asuint(p95Lum));
+        g_Histogram.Store(257u * 4u, asuint(avgLum));
 
         // Exact X-Ray MiddleGray blend formula from bloom_luminance_3.ps:
         // _result = lerp((1, 0, 1), (middleGray, 1, lowLum), tmAmount)

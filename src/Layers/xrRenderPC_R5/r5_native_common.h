@@ -54,3 +54,12 @@ struct SR5ViewContext
 
 	void Capture(u32 w, u32 h, bool svp, bool sunEnabled);
 };
+
+// 32-byte discrete world thermal emitter for 3DSS-safe phase_heat_emitters (matches native_heat_emitters.hlsl)
+static constexpr u32 kMaxThermalEmitters = 32u;
+struct alignas(16) SThermalEmitterGPU
+{
+	Fvector4 posRadius;    // xyz = world position, w = hot physical radius (m)
+	Fvector4 heatParams;   // x = coreHeat (0..1), y = falloffPower, z = verticalStretch (>= 1), w = flickerPhase
+};
+static_assert(sizeof(SThermalEmitterGPU) == 32, "SThermalEmitterGPU must match native_heat_emitters.hlsl");

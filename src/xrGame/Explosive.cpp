@@ -85,6 +85,7 @@ void CExplosive::LightCreate()
 {
 	m_pLight = ::Render->light_create();
 	m_pLight->set_shadow(true);
+	m_pLight->set_vfx_tag(IRender_Light::VFX_TAG_EXPLOSION);
 }
 
 void CExplosive::LightDestroy()

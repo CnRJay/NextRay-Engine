@@ -372,6 +372,7 @@ int ps_r4_reflex = 1;
 int ps_r4_low_latency = 1;
 int ps_r4_native_preset = 0;
 int ps_r4_native_exposure = 1;
+int ps_r5_nvg_autogate = 1;
 float ps_r4_native_interior_darkness = 0.0f; // dims rooms that see little sky, 0 = off
 int ps_r4_native_shadow_stab = 1;
 int ps_r__anim_lod = 1;
@@ -1891,6 +1892,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r4_native_bloom_intensity", &ps_r4_native_bloom_intensity, 0.0f, 2.5f);
 	CMD4(CCC_Float, "r4_native_bloom_threshold", &ps_r4_native_bloom_threshold, 0.2f, 4.0f);
 	CMD4(CCC_Integer, "r4_native_exposure", &ps_r4_native_exposure, 0, 1);
+	CMD4(CCC_Integer, "r5_nvg_autogate", &ps_r5_nvg_autogate, 0, 1);
 	CMD4(CCC_Float, "r4_native_interior_darkness", &ps_r4_native_interior_darkness, 0.0f, 1.0f);
 	CMD4(CCC_Integer, "r4_native_shadow_stab", &ps_r4_native_shadow_stab, 0, 1);
 	CMD4(CCC_Integer, "r__anim_lod", &ps_r__anim_lod, 0, 1);

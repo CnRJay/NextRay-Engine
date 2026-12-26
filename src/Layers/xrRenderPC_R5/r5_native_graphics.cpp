@@ -279,6 +279,14 @@ void CNativeGraphics::Destroy()
 
 	m_histBuf.Destroy();
 	m_exposureOutTex.Destroy();
+	for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+	{
+		m_histReadback[i].Reset();
+		m_histReadbackSubmitted[i] = false;
+	}
+	m_lastHistP95Lum = 0.0f;
+	m_lastHistAvgLum = 0.0f;
+	m_histLumValid = false;
 
 	ReleaseUpscaleScratch();
 	m_upscaleOutTex.Destroy();
@@ -343,16 +351,14 @@ bool CNativeGraphics::EnsureSTBN(SSharedState& st)
 
 bool CNativeGraphics::EnsureExposureResources()
 {
-	if (m_histBuf.IsValid() && m_exposureOutTex.IsValid())
-		return true;
-
 	auto& dev = CDx12Device::Instance();
 	if (!dev.IsFrameActive())
 		return false;
 
 	if (!m_histBuf.IsValid())
 	{
-		if (!m_histBuf.CreateRaw("NativeExposureHist", 256u * sizeof(u32), true))
+		// 256 histogram bins + 4 trailing telemetry words (256=p95Lum, 257=avgLum for NVG autogating)
+		if (!m_histBuf.CreateRaw("NativeExposureHist", 260u * sizeof(u32), true))
 			return false;
 		m_histBuf.ClearUavUint(dev.GetCommandList(), 0u);
 	}
@@ -362,6 +368,32 @@ bool CNativeGraphics::EnsureExposureResources()
 		if (!m_exposureOutTex.Create("NativeExposureOut", 1u, 1u, DXGI_FORMAT_R32_FLOAT, 1, true, false, false))
 			return false;
 		m_exposureOutTex.ClearUavFloat(dev.GetCommandList(), 1.0f, 1.0f, 1.0f, 1.0f);
+	}
+
+	if (ID3D12Device* d3dDev = dev.GetDevice())
+	{
+		for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+		{
+			if (!m_histReadback[i])
+			{
+				D3D12_HEAP_PROPERTIES hp{};
+				hp.Type = D3D12_HEAP_TYPE_READBACK;
+				D3D12_RESOURCE_DESC rd{};
+				rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+				rd.Width = 256ull;
+				rd.Height = 1u;
+				rd.DepthOrArraySize = 1u;
+				rd.MipLevels = 1u;
+				rd.SampleDesc.Count = 1u;
+				rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+				if (SUCCEEDED(d3dDev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+					D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(m_histReadback[i].GetAddressOf()))))
+				{
+					m_histReadback[i]->SetName(L"NativeExposureHistReadback");
+					m_histReadbackSubmitted[i] = false;
+				}
+			}
+		}
 	}
 
 	return true;
@@ -770,6 +802,14 @@ void CNativeGraphics::BuildHiZPyramid(CDx12RenderTarget* posRt, CDx12RenderTarge
 
 	if (!ps_r4_native_graphics || !posRt || !posRt->IsValid())
 		return;
+	if (!ps_r4_native_exposure)
+	{
+		m_histLumValid = false;
+		m_lastHistP95Lum = 0.0f;
+		m_lastHistAvgLum = 0.0f;
+		for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+			m_histReadbackSubmitted[i] = false;
+	}
 	if (!EnsureShaders() || !EnsureSizeResources(width, height))
 		return;
 
@@ -1400,6 +1440,19 @@ void CNativeGraphics::ApplyInteriorDarkness(CDx12RenderTarget* sceneRt, CDx12Ren
 		width, height, 7, EBlendMode::Multiply);
 }
 
+void CNativeGraphics::ApplyNvgAutogateScale(CDx12RenderTarget* sceneRt, u32 width, u32 height, float gain)
+{
+	PIX_EVENT(NATIVE_NVG_AUTOGATE_SCALE);
+	if (!m_shadersReady || !sceneRt || !m_exposureOutTex.IsValid())
+		return;
+	const float g = clampr(gain, 0.10f, 1.0f);
+	if (g >= 0.995f)
+		return;
+	m_cbData.vSsrExtra.z = g;
+	DrawFullscreenApply(sceneRt, SSrvBind::FromTex2D(m_exposureOutTex),
+		SSrvBind::Null(), SSrvBind::Null(), SSrvBind::Null(), width, height, 8, EBlendMode::Multiply);
+}
+
 void CNativeGraphics::DispatchSSR(CDx12RenderTarget* posRt, CDx12RenderTarget* diffuseRt,
 	CDx12RenderTarget* sceneRt, CDx12RenderTarget* mvRt,
 	const SSrvBind& env0Bind, const SSrvBind& env1Bind,
@@ -1732,6 +1785,41 @@ bool CNativeGraphics::DispatchAndExportHistogramExposure(CDx12RenderTarget* bloo
 		SSrvBind srvs[1] = { SSrvBind::FromRT(prevLumRt) };
 		SUavBind uavs[2] = { SUavBind::FromBuffer(m_histBuf), SUavBind::FromTex2D(m_exposureOutTex) };
 		DispatchCS(m_shared->csHistAdapt.get(), cb, {}, srvs, 1, uavs, 2, nullptr, 0, 1u, 1u, 1u);
+	}
+
+	// Non-blocking 1-frame-ring readback of P95 & trimmed avg linear luminance for NVG autogating
+	if (ps_r5_nvg_autogate != 0)
+	{
+		auto& dev = CDx12Device::Instance();
+		const u32 slot = dev.GetFrameIndex() % xrDX12::kMaxFramesInFlight;
+		if (m_histReadbackSubmitted[slot] && m_histReadback[slot])
+		{
+			void* mapped = nullptr;
+			D3D12_RANGE readRange{ 0, 2ull * sizeof(u32) };
+			if (SUCCEEDED(m_histReadback[slot]->Map(0, &readRange, &mapped)) && mapped)
+			{
+				float vals[2]{};
+				std::memcpy(vals, mapped, sizeof(vals));
+				D3D12_RANGE writeRange{ 0, 0 };
+				m_histReadback[slot]->Unmap(0, &writeRange);
+				if (std::isfinite(vals[0]) && vals[0] >= 0.0f)
+				{
+					m_lastHistP95Lum = clampr(vals[0], 0.0f, 64.0f);
+					m_lastHistAvgLum = (std::isfinite(vals[1]) && vals[1] >= 0.0f) ? clampr(vals[1], 0.0f, 64.0f) : 0.0f;
+					m_histLumValid = true;
+				}
+			}
+		}
+		if (m_histReadback[slot])
+		{
+			if (ID3D12GraphicsCommandList* cmd = dev.GetCommandList())
+			{
+				m_histBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				dev.FlushBarriers(cmd);
+				cmd->CopyBufferRegion(m_histReadback[slot].Get(), 0, m_histBuf.GetResource(), 256ull * sizeof(u32), 2ull * sizeof(u32));
+				m_histReadbackSubmitted[slot] = true;
+			}
+		}
 	}
 
 	// Pass 3: 1-pixel export directly into rt_LUM_pool[1]

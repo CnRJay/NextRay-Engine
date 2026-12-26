@@ -18,6 +18,8 @@ class CNativeLighting;
 class CNativeWorldGI;
 class CVolumetricFroxels;
 class CNativeWindField;
+struct SR5ViewContext;
+struct SThermalEmitterGPU;
 namespace xrDX12 { class CDx12ShaderModule; class CDx12NativeTexture2D; }
 
 u32 svp_render_extent();
@@ -554,6 +556,7 @@ public:
 	bool svp_nvg_pass();
 	void phase_fakescope();
 	void phase_heatvision();
+	void phase_heat_emitters(const SR5ViewContext& vc, const SThermalEmitterGPU* emitters, u32 count);
 	void phase_lut();
 	void phase_pp();
 	void phase_hdr10_bloom();

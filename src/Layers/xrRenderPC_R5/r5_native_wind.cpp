@@ -20,14 +20,26 @@ void SR5ViewContext::Capture(u32 w, u32 h, bool svp, bool sunEnabled)
 	fDeltaTime = onRT ? Device.m_rt_view.fTimeDelta : Device.fTimeDelta;
 	fTimeSec   = onRT ? Device.m_rt_view.fTimeGlobal : Device.fTimeGlobal;
 
-	mView        = onRT ? Device.m_rt_view.mView : Device.mView;
-	mInvView     = onRT ? Device.m_rt_view.mInvView : Device.mInvView;
-	mProj        = onRT ? Device.m_rt_view.mProject : Device.mProject;
+	if (svp)
+	{
+		const auto& svpMat = onRT ? Device.m_rt_view.matrices[1] : Device.matrices[1];
+		mView = svpMat.mView;
+		mProj = svpMat.mProject;
+		mInvView.invert(mView);
+		vCameraPos = mInvView.c;
+		vCameraDir = mInvView.k;
+		vCameraDir.normalize_safe();
+	}
+	else
+	{
+		mView      = onRT ? Device.m_rt_view.mView : Device.mView;
+		mInvView   = onRT ? Device.m_rt_view.mInvView : Device.mInvView;
+		mProj      = onRT ? Device.m_rt_view.mProject : Device.mProject;
+		vCameraPos = onRT ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
+		vCameraDir = onRT ? Device.m_rt_view.vCameraDirection : Device.vCameraDirection;
+	}
 	mViewProj.mul(mProj, mView);
 	D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&mInvViewProj), nullptr, reinterpret_cast<const D3DXMATRIX*>(&mViewProj));
-
-	vCameraPos = onRT ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
-	vCameraDir = onRT ? Device.m_rt_view.vCameraDirection : Device.vCameraDirection;
 
 	sunActive = false;
 	fSunIntensity = 0.0f;

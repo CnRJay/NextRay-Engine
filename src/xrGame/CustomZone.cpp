@@ -374,6 +374,13 @@ void CCustomZone::Load(LPCSTR section)
 	m_zone_flags.set(eAffectPickDOF, pSettings->r_bool(section, "pick_dof_effector"));
 }
 
+u32 CCustomZone::GetZoneLightVfxTag() const
+{
+	if (m_eHitTypeBlowout == ALife::eHitTypeBurn || m_eHitTypeBlowout == ALife::eHitTypeLightBurn)
+		return IRender_Light::VFX_TAG_BURNER;
+	return IRender_Light::VFX_TAG_NONE;
+}
+
 BOOL CCustomZone::net_Spawn(CSE_Abstract* DC)
 {
 	if (!inherited::net_Spawn(DC))
@@ -403,10 +410,13 @@ BOOL CCustomZone::net_Spawn(CSE_Abstract* DC)
 
 	bool render_ver_allowed = !br1 || (br1 && m_zone_flags.test(eIdleLightR1));
 
+	const u32 lightVfxTag = GetZoneLightVfxTag();
+
 	if (m_zone_flags.test(eIdleLight) && render_ver_allowed)
 	{
 		m_pIdleLight = ::Render->light_create();
 		m_pIdleLight->set_shadow(!!m_zone_flags.test(eIdleLightShadow));
+		m_pIdleLight->set_vfx_tag(lightVfxTag);
 
 		if (m_zone_flags.test(eIdleLightVolumetric))
 		{
@@ -424,6 +434,7 @@ BOOL CCustomZone::net_Spawn(CSE_Abstract* DC)
 	{
 		m_pLight = ::Render->light_create();
 		m_pLight->set_shadow(true);
+		m_pLight->set_vfx_tag(lightVfxTag);
 	}
 	else
 		m_pLight = NULL;

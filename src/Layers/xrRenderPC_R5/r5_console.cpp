@@ -79,6 +79,8 @@ int ps_r5_rt_rain_runoff = 1;
 int ps_r5_rt_rain_ripples = 1;
 int ps_r5_rt_rain_shelter_dxr = 1;
 int ps_r5_rt_rain_visor_sim = 0;
+int ps_r5_froxel_rt_shadows = 1;
+int ps_r5_world_thermals = 1;
 
 namespace
 {
@@ -356,4 +358,6 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_rt_rain_ripples", &ps_r5_rt_rain_ripples, 0, 1);
 	CMD4(CCC_Integer, "r5_rt_rain_shelter_dxr", &ps_r5_rt_rain_shelter_dxr, 0, 1);
 	CMD4(CCC_Integer, "r5_rt_rain_visor_sim", &ps_r5_rt_rain_visor_sim, 0, 1);
+	CMD4(CCC_Integer, "r5_froxel_rt_shadows", &ps_r5_froxel_rt_shadows, 0, 1);
+	CMD4(CCC_Integer, "r5_world_thermals", &ps_r5_world_thermals, 0, 1);
 }

@@ -1310,6 +1310,19 @@ void CRenderTarget::phase_combine()
 
 		if (ps_r2_nightvision > 0)
 		{
+			if (ps_r5_nvg_autogate != 0 && ps_r4_native_graphics != 0 && m_native_gfx && !RImplementation.o.dx10_msaa)
+			{
+				extern Fvector4 ComputeNvgAutogateParams(bool isSvp);
+				const Fvector4 ag = ComputeNvgAutogateParams(false);
+				if (ag.x < 0.995f)
+				{
+					ref_rt& preNvgRt = (isScaledMain && rt_scene_aa) ? rt_scene_aa : rt_Generic_0;
+					const u32 preNvgW = (isScaledMain && rt_scene_aa) ? DisplayWidth : Device.m_rt_view.dwWidth;
+					const u32 preNvgH = (isScaledMain && rt_scene_aa) ? DisplayHeight : Device.m_rt_view.dwHeight;
+					if (preNvgRt && preNvgRt->pRT)
+						m_native_gfx->ApplyNvgAutogateScale(preNvgRt->pRT, preNvgW, preNvgH, ag.x);
+				}
+			}
 			if (isScaledMain && !displayDepthCopied && Device.true_pip_on && Device.IsRenderSVPActive()
 				&& !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
 			{

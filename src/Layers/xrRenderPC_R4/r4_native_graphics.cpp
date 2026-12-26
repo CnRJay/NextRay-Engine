@@ -333,6 +333,15 @@ void CNativeGraphics::Destroy()
 
 	_RELEASE(m_histUav);
 	_RELEASE(m_histBuf);
+	for (u32 i = 0; i < 2; ++i)
+	{
+		_RELEASE(m_histReadback[i]);
+		m_histReadbackSubmitted[i] = false;
+	}
+	m_histReadbackIdx = 0;
+	m_lastHistP95Lum = 0.0f;
+	m_lastHistAvgLum = 0.0f;
+	m_histLumValid = false;
 	_RELEASE(m_exposureOutUav);
 	_RELEASE(m_exposureOutSrv);
 	_RELEASE(m_exposureOutTex);
@@ -1101,6 +1110,14 @@ void CNativeGraphics::BuildHiZPyramid(ID3D11ShaderResourceView* posSrv, ID3D11Sh
 
 	if (!ps_r4_native_graphics || !posSrv || !HW.pDevice || !HW.pContext)
 		return;
+	if (!ps_r4_native_exposure)
+	{
+		m_histLumValid = false;
+		m_lastHistP95Lum = 0.0f;
+		m_lastHistAvgLum = 0.0f;
+		m_histReadbackSubmitted[0] = false;
+		m_histReadbackSubmitted[1] = false;
+	}
 	if (!EnsureShaders() || !EnsureSizeResources(width, height))
 		return;
 
@@ -2068,16 +2085,15 @@ void CNativeGraphics::DispatchAndExportBloom(ID3D11ShaderResourceView* sceneSrv,
 
 bool CNativeGraphics::EnsureExposureResources()
 {
-	if (m_histUav && m_exposureOutSrv)
-		return true;
 	if (!HW.pDevice || !HW.pContext)
 		return false;
 
 	if (!m_histBuf)
 	{
-		u32 initZeros[256]{};
+		// 256 histogram bins + 4 trailing telemetry words (256=p95Lum, 257=avgLum for NVG autogating)
+		u32 initZeros[260]{};
 		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = 256u * sizeof(u32);
+		bd.ByteWidth = 260u * sizeof(u32);
 		bd.Usage = D3D11_USAGE_DEFAULT;
 		bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
 		bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -2090,10 +2106,23 @@ bool CNativeGraphics::EnsureExposureResources()
 		ud.Format = DXGI_FORMAT_R32_TYPELESS;
 		ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
 		ud.Buffer.FirstElement = 0;
-		ud.Buffer.NumElements = 256u;
+		ud.Buffer.NumElements = 260u;
 		ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
 		if (FAILED(HW.pDevice->CreateUnorderedAccessView(m_histBuf, &ud, &m_histUav)))
 			return false;
+	}
+
+	for (u32 i = 0; i < 2; ++i)
+	{
+		if (!m_histReadback[i])
+		{
+			D3D11_BUFFER_DESC sbd{};
+			sbd.ByteWidth = 16u;
+			sbd.Usage = D3D11_USAGE_STAGING;
+			sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			if (SUCCEEDED(HW.pDevice->CreateBuffer(&sbd, nullptr, &m_histReadback[i])))
+				m_histReadbackSubmitted[i] = false;
+		}
 	}
 
 	if (!m_exposureOutTex)
@@ -2105,6 +2134,18 @@ bool CNativeGraphics::EnsureExposureResources()
 	}
 
 	return true;
+}
+
+void CNativeGraphics::ApplyNvgAutogateScale(ID3D11RenderTargetView* sceneRtv, u32 width, u32 height, float gain)
+{
+	if (!m_shadersReady || !sceneRtv || !m_exposureOutSrv)
+		return;
+	const float g = clampr(gain, 0.10f, 1.0f);
+	if (g >= 0.995f)
+		return;
+	PIX_EVENT(NATIVE_NVG_AUTOGATE_SCALE);
+	m_cbData.vSsrExtra.z = g;
+	DrawFullscreenApply(sceneRtv, m_exposureOutSrv, nullptr, nullptr, nullptr, width, height, 8, 1, false);
 }
 
 bool CNativeGraphics::DispatchAndExportHistogramExposure(ID3D11ShaderResourceView* bloomLumSrv,
@@ -2150,6 +2191,39 @@ bool CNativeGraphics::DispatchAndExportHistogramExposure(ID3D11ShaderResourceVie
 		HW.pContext->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		HW.pContext->Dispatch(1u, 1u, 1u);
 		UnbindComputeSlots();
+	}
+
+	// Non-blocking 2-slot staging readback of P95 & trimmed avg linear luminance for NVG autogating
+	if (ps_r5_nvg_autogate != 0 && m_histReadback[0] && m_histReadback[1])
+	{
+		const u32 cur = m_histReadbackIdx & 1u;
+		const u32 prev = cur ^ 1u;
+		if (m_histReadbackSubmitted[prev])
+		{
+			D3D11_MAPPED_SUBRESOURCE ms{};
+			if (SUCCEEDED(HW.pContext->Map(m_histReadback[prev], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms)) && ms.pData)
+			{
+				float vals[2]{};
+				std::memcpy(vals, ms.pData, sizeof(vals));
+				HW.pContext->Unmap(m_histReadback[prev], 0);
+				if (std::isfinite(vals[0]) && vals[0] >= 0.0f)
+				{
+					m_lastHistP95Lum = clampr(vals[0], 0.0f, 64.0f);
+					m_lastHistAvgLum = (std::isfinite(vals[1]) && vals[1] >= 0.0f) ? clampr(vals[1], 0.0f, 64.0f) : 0.0f;
+					m_histLumValid = true;
+				}
+			}
+		}
+		D3D11_BOX box{};
+		box.left = 256u * sizeof(u32);
+		box.right = 258u * sizeof(u32);
+		box.top = 0u;
+		box.bottom = 1u;
+		box.front = 0u;
+		box.back = 1u;
+		HW.pContext->CopySubresourceRegion(m_histReadback[cur], 0, 0, 0, 0, m_histBuf, 0, &box);
+		m_histReadbackSubmitted[cur] = true;
+		++m_histReadbackIdx;
 	}
 
 	// Pass 3: 1-pixel export directly into rt_LUM_pool[1]

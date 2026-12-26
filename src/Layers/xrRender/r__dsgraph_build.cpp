@@ -274,6 +274,10 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 
 	if (0==sh)
 		return;
+#if RENDER == R_R4 || RENDER == R_R5
+	if (sh->flags.bIrOnly && ps_r2_nightvision == 0)
+		return;
+#endif
 	u32 shader_priority = sh->flags.iPriority/2;
 	if (!i_mask[shader_priority])
 		return;
@@ -652,6 +656,10 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 
 	if (0 == sh)
 		return;
+#if RENDER == R_R4 || RENDER == R_R5
+	if (sh->flags.bIrOnly && ps_r2_nightvision == 0)
+		return;
+#endif
 	u32 shader_priority = sh->flags.iPriority / 2;
 	if (!i_mask[shader_priority])
 		return;

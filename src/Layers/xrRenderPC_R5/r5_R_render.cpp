@@ -122,7 +122,8 @@ static void SyncS3DSFromShaderBus()
 extern float OLES_SUN_LIMIT_27_01_07;
 extern int   ps_r4_parallel_cull;
 extern int   ps_r4_sun_cascade_cache;
-extern int   ps_r2_shadow_omnipart_vischeck;
+extern int      ps_r2_shadow_omnipart_vischeck;
+extern Fvector4 ps_s3ds_param_3;
 
 namespace
 {
@@ -146,6 +147,119 @@ namespace
 	std::vector<CDxrManagerDX12::SDxrWorldLightGPU>  s_frameDxrRtLights;
 	std::vector<u32>                                 s_frameDxrRtLightUids;
 	std::vector<CDxrManagerDX12::SDxrDynamicInstance> s_frameDxrDynInsts;
+	std::vector<SThermalEmitterGPU>                  s_frameThermalEmitters;
+
+	void CollectThermalEmitters_R5(
+		const light_Package& lpNormal,
+		const light_Package& lpPending,
+		const Fvector& camPos,
+		std::vector<SThermalEmitterGPU>& out)
+	{
+		out.clear();
+		const bool thermalOpticActive = (ps_r2_heatvision > 0 || ps_s3ds_param_3.x >= 1.5f);
+		if (!ps_r4_native_graphics || !ps_r5_world_thermals || !thermalOpticActive)
+			return;
+
+		struct ScoredEmitter { float score; SThermalEmitterGPU gpu; };
+		xr_vector<ScoredEmitter> candidates;
+		xr_unordered_flat_set<u32> seenUids;
+		constexpr float kMaxDistSq = 80.0f * 80.0f;
+
+		auto considerList = [&](const xr_vector<light*>& list)
+		{
+			for (light* L : list)
+			{
+				if (!L || L->flags.bHudMode || !L->rt_active())
+					continue;
+				const u32 uid = L->get_uid();
+				if (uid != 0u && !seenUids.insert(uid).second)
+					continue;
+
+				const Fvector& pos = L->rt_position();
+				const float distSq = camPos.distance_to_sqr(pos);
+				if (distSq > kMaxDistSq)
+					continue;
+
+				const Fcolor& col = L->rt_color();
+				const float lum = col.r * 0.2126f + col.g * 0.7152f + col.b * 0.0722f;
+				if (lum <= 0.02f)
+					continue;
+
+				const float range = L->rt_range();
+				const u32 vfx = L->rt_vfx_tags();
+				float hotRadius = 0.0f;
+				float coreHeat = 0.0f;
+				float falloff = 1.6f;
+				float stretch = 1.0f;
+				float flicker = 0.0f;
+				float priority = 1.0f;
+
+				if (vfx & IRender_Light::VFX_TAG_EXPLOSION)
+				{
+					hotRadius = clampr(0.90f + range * 0.14f, 1.00f, 2.40f);
+					coreHeat = 1.0f;
+					falloff = 1.3f;
+					stretch = 1.25f;
+					priority = 4.0f;
+				}
+				else if (vfx & IRender_Light::VFX_TAG_BURNER)
+				{
+					hotRadius = clampr(0.85f + range * 0.10f, 0.90f, 1.50f);
+					coreHeat = 1.0f;
+					falloff = 1.4f;
+					stretch = 1.60f;
+					flicker = float(uid & 255u) * 0.17f + 0.1f;
+					priority = 3.0f;
+				}
+				else if (vfx & IRender_Light::VFX_TAG_CAMPFIRE)
+				{
+					hotRadius = clampr(0.65f + range * 0.08f, 0.70f, 1.45f);
+					coreHeat = 1.0f;
+					falloff = 1.6f;
+					stretch = 1.35f;
+					flicker = float(uid & 255u) * 0.13f + 0.1f;
+					priority = 3.0f;
+				}
+				else if ((L->flags.type == IRender_Light::POINT || L->flags.type == IRender_Light::OMNIPART) &&
+					range >= 1.5f && col.r > col.b * 1.15f && col.r > 0.15f)
+				{
+					// Warm incandescent lamp bulb / untagged barrel fire: tight physical bulb radius only
+					hotRadius = 0.28f;
+					coreHeat = clampr(lum * 0.55f, 0.35f, 0.75f);
+					falloff = 2.0f;
+					stretch = 1.0f;
+					priority = 1.0f;
+				}
+				else
+				{
+					continue;
+				}
+
+				ScoredEmitter item{};
+				item.score = (priority * coreHeat) / (1.0f + distSq * 0.01f);
+				item.gpu.posRadius.set(pos.x, pos.y, pos.z, hotRadius);
+				item.gpu.heatParams.set(coreHeat, falloff, stretch, flicker);
+				candidates.push_back(item);
+			}
+		};
+
+		considerList(lpNormal.v_shadowed);
+		considerList(lpNormal.v_point);
+		considerList(lpNormal.v_spot);
+		considerList(lpPending.v_shadowed);
+		considerList(lpPending.v_point);
+		considerList(lpPending.v_spot);
+
+		if (candidates.size() > kMaxThermalEmitters)
+		{
+			std::nth_element(candidates.begin(), candidates.begin() + kMaxThermalEmitters, candidates.end(),
+				[](const ScoredEmitter& a, const ScoredEmitter& b) { return a.score > b.score; });
+			candidates.resize(kMaxThermalEmitters);
+		}
+		out.reserve(candidates.size());
+		for (const auto& c : candidates)
+			out.push_back(c.gpu);
+	}
 
 	bool LightHasDecorObjectR5(const light* L);
 
@@ -1045,6 +1159,18 @@ void CRender::RenderSubmit()
 	svp_stats::section_end(svp_stats::SEC_MAIN_GBUFFER);
 	dxDev.WriteGpuTimestamp(TS_GBuf1End);
 
+	// Wave 5.2b: 3DSS-Safe World Thermals (Main viewport — right after G-Buffer, before combine / upscaling)
+	CollectThermalEmitters_R5(LP_normal, LP_pending, Device.m_rt_view.vCameraPosition, s_frameThermalEmitters);
+	if (!s_frameThermalEmitters.empty())
+	{
+		SR5ViewContext mainHeatVc;
+		if (TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame())
+			mainHeatVc = TargetMain->m_native_gfx->GetViewContext();
+		else
+			mainHeatVc.Capture(TargetMain->Width, TargetMain->Height, false, bSUN != 0);
+		TargetMain->phase_heat_emitters(mainHeatVc, s_frameThermalEmitters.data(), static_cast<u32>(s_frameThermalEmitters.size()));
+	}
+
 	// 3. Optional True PIP SVP G-Buffer Replay
 	if (svp && TargetSVP)
 	{
@@ -1054,9 +1180,20 @@ void CRender::RenderSubmit()
 		TargetMain->svp_objective_hud_report();
 		if (ps_r__svp_corner_mask && !o.dx10_msaa)
 			TargetSVP->stamp_svp_corner_mask();
+		// Wave 5.2b: 3DSS-Safe World Thermals on SVP viewport BEFORE phase_combine / t_svp_heat binding
+		if (!s_frameThermalEmitters.empty())
+		{
+			SR5ViewContext svpHeatVc;
+			if (TargetSVP->m_native_gfx && TargetSVP->m_native_gfx->HasHiZThisFrame())
+				svpHeatVc = TargetSVP->m_native_gfx->GetViewContext();
+			else
+				svpHeatVc.Capture(TargetSVP->Width, TargetSVP->Height, true, bSUN != 0);
+			TargetSVP->phase_heat_emitters(svpHeatVc, s_frameThermalEmitters.data(), static_cast<u32>(s_frameThermalEmitters.size()));
+		}
 		svp_stats::section_end(svp_stats::SEC_SVP_GBUFFER);
 		TargetMain->SetActive(true);
 	}
+	s_frameThermalEmitters.clear();
 
 	// 4. Deferred Lighting (Sun Shadow Cascades + Dynamic Lights)
 	Device.m_SecondViewport.dual_accum = nullptr;
@@ -1289,6 +1426,10 @@ void CRender::RenderSubmit()
 	// combine_1, SSR, Water, Rain, and Forward!).
 	const bool wantSharc = (dxrBaseReady && (ps_r5_dxr_reflections || ps_r5_dxr_gi));
 	const bool native_froxels_active = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels);
+	const bool froxelRtShadowsActive = (native_froxels_active &&
+		ps_r5_froxel_rt_shadows != 0 && ps_r5_dxr != 0 &&
+		CDxrManagerDX12::Instance().IsAccelerationStructureReady() &&
+		TargetMain->m_froxels->HasRtShadowedLights());
 
 	const auto windSrv = (native_froxels_active && TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
 		? TargetMain->m_native_wind->GetWindFieldSrvBind()
@@ -1303,14 +1444,14 @@ void CRender::RenderSubmit()
 	bool asyncSharcReady = false;
 	bool asyncFroxelsReady = false;
 	if (ps_r5_async_compute != 0 && dxDev.IsAsyncComputeAvailable() &&
-		(wantSharc || native_froxels_active))
+		(wantSharc || (native_froxels_active && !froxelRtShadowsActive)))
 	{
 		if (ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList())
 		{
 			if (wantSharc)
 				asyncSharcReady = CDxrManagerDX12::Instance().PrepareAsyncSharcUpdate(
 					directCmd, posRt, colRt, accRt, mvRt, stbnTex, TargetMain->m_native_gfx->GetViewContext());
-			if (native_froxels_active)
+			if (native_froxels_active && !froxelRtShadowsActive)
 				asyncFroxelsReady = TargetMain->m_froxels->PrepareAsyncVolumePasses(directCmd, windSrv);
 		}
 	}
@@ -1392,7 +1533,9 @@ void CRender::RenderSubmit()
 			RCache.MarkRTDirty();
 		}
 		TargetMain->m_asyncFroxelFence = TargetMain->m_froxels->DispatchVolumePasses(
-			windSrv, windOrigin, false, nullptr);
+			windSrv, windOrigin, false, nullptr,
+			froxelRtShadowsActive,
+			TargetMain->m_native_gfx ? &TargetMain->m_native_gfx->GetViewContext() : nullptr);
 		RCache.MarkRTDirty();
 	}
 	else if (!native_froxels_active && o.ssfx_volumetric)
@@ -3978,7 +4121,7 @@ void CRender::render_lights(light_Package& LP)
 		}
 
 		if (ps_r4_volumetric_froxels && TargetMain->m_froxels && (!froxelRtPts.empty() || !froxelRtSpots.empty()))
-			TargetMain->m_froxels->CollectDynamicLights(froxelRtPts, froxelRtSpots);
+			TargetMain->m_froxels->CollectDynamicLights(froxelRtPts, froxelRtSpots, true);
 	}
 
 	// 1. Shadowed dynamic lights (multi-batch atlas: every visible shadowed light gets a real shadow map)
