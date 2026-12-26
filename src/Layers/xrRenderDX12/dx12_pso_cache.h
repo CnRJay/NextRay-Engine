@@ -116,7 +116,7 @@ namespace xrDX12
 		void SaveLibraryToDisk();
 
 		// Builds every pipeline seen in earlier sessions, in parallel. Call it behind the loading screen.
-		void Prewarm(const std::vector<std::vector<uint8_t>>& shaders);
+		void Prewarm(const std::vector<std::vector<uint8_t>>& shaders, uint64_t activeShaderSetHash = 0);
 
 		ID3D12RootSignature* GetModCompatRootSig() const { return m_modCompatRootSig.Get(); }
 		ID3D12RootSignature* GetModCompatComputeRootSig() const { return m_modCompatComputeRootSig.Get(); }
@@ -150,21 +150,67 @@ namespace xrDX12
 			size_t operator()(const SMeshShaderPsoKey& k) const;
 		};
 
-		// All that is needed to build a ModCompat draw pipeline before its first draw (pointers are not saved)
+		struct SCachedPso
+		{
+			Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+			std::wstring                                libName;
+		};
+
+		struct SGraphicsInputElem
+		{
+			std::string                semanticName;
+			UINT                       semanticIndex = 0;
+			DXGI_FORMAT                format = DXGI_FORMAT_UNKNOWN;
+			UINT                       inputSlot = 0;
+			UINT                       alignedByteOffset = 0;
+			D3D12_INPUT_CLASSIFICATION inputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+			UINT                       instanceDataStepRate = 0;
+		};
+
+		// Variable-length graphics PSO recipe (supports rootSigKind 0/1/2 and arbitrary InputLayout sizes)
 		struct SGraphicsRecipe
 		{
-			SGraphicsPsoKey                    key;
+			SGraphicsPsoKey                    key{};
 			D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-			D3D12_INPUT_ELEMENT_DESC           elems[16]{};
-			char                               semantics[16][16]{};
+			std::vector<SGraphicsInputElem>    elems;
+			uint64_t                           shaderSetHash = 0;
+			uint32_t                           lastUsedSessionId = 0;
+		};
+
+		struct SComputeRecipe
+		{
+			SComputePsoKey key{};
+			uint64_t       shaderSetHash = 0;
+			uint32_t       lastUsedSessionId = 0;
+		};
+
+		struct SMeshRecipe
+		{
+			SMeshShaderPsoKey        key{};
+			uint8_t                  rootSigKind = 1; // 0 = ModCompat, 1 = Bindless, 2 = UI
+			D3D12_BLEND_DESC         blendState{};
+			UINT                     sampleMask = UINT_MAX;
+			D3D12_RASTERIZER_DESC    rasterizerState{};
+			D3D12_DEPTH_STENCIL_DESC depthStencilState{};
+			D3D12_RT_FORMAT_ARRAY    rtvFormats{};
+			DXGI_FORMAT              dsvFormat = DXGI_FORMAT_UNKNOWN;
+			DXGI_SAMPLE_DESC         sampleDesc{ 1, 0 };
+			uint64_t                 shaderSetHash = 0;
+			uint32_t                 lastUsedSessionId = 0;
 		};
 
 		bool CreateRootSignatures(bool supportsSm66Bindless);
+		ID3D12RootSignature* ResolveGraphicsRootSig(uint8_t rootSigKind) const;
+		uint8_t IdentifyRootSigKind(ID3D12RootSignature* rs) const;
 		static bool FillRecipe(SGraphicsRecipe& r, const SGraphicsPsoKey& key, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc);
 		void BuildRecipe(SGraphicsRecipe& r, const D3D12_SHADER_BYTECODE (&code)[5]);
 		void RecordRecipe(const SGraphicsPsoKey& key, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc);
+		void RecordComputeRecipe(const SComputePsoKey& key);
+		void RecordMeshRecipe(const SMeshShaderPsoKey& key, const SMeshShaderPsoDesc& desc);
+		void CompactRecipesLocked();
 		void LoadRecipes();
-		void SaveRecipes();
+		bool SerializeRecipesLocked(std::vector<uint8_t>& outBytes, std::string& outPath, uint64_t& outGen);
+		static bool AtomicWriteBytes(const std::string& finalPath, const void* data, size_t size);
 
 		ID3D12Device*                                m_device = nullptr;
 		Microsoft::WRL::ComPtr<ID3D12RootSignature>  m_modCompatRootSig;
@@ -177,15 +223,21 @@ namespace xrDX12
 
 		std::mutex m_mutex;
 		std::mutex m_pipelineLibMutex;
-		std::unordered_map<SGraphicsPsoKey, Microsoft::WRL::ComPtr<ID3D12PipelineState>, SGraphicsKeyHash> m_graphicsPsos;
-		std::unordered_map<SComputePsoKey, Microsoft::WRL::ComPtr<ID3D12PipelineState>, SComputeKeyHash>   m_computePsos;
-		std::unordered_map<SMeshShaderPsoKey, Microsoft::WRL::ComPtr<ID3D12PipelineState>, SMeshKeyHash>   m_meshPsos;
+		std::unordered_map<SGraphicsPsoKey, SCachedPso, SGraphicsKeyHash> m_graphicsPsos;
+		std::unordered_map<SComputePsoKey, SCachedPso, SComputeKeyHash>   m_computePsos;
+		std::unordered_map<SMeshShaderPsoKey, SCachedPso, SMeshKeyHash>   m_meshPsos;
 
 		std::unordered_map<SGraphicsPsoKey, SGraphicsRecipe, SGraphicsKeyHash> m_graphicsRecipes;
+		std::unordered_map<SComputePsoKey, SComputeRecipe, SComputeKeyHash>    m_computeRecipes;
+		std::unordered_map<SMeshShaderPsoKey, SMeshRecipe, SMeshKeyHash>       m_meshRecipes;
 		std::unordered_set<SGraphicsPsoKey, SGraphicsKeyHash>                  m_building;
 		std::atomic<int> m_backgroundBuilds{ 0 };
-		bool     m_recipesDirty    = false;
-		uint32_t m_builtAtFirstUse = 0;
+		bool     m_recipesDirty        = false;
+		uint64_t m_recipesGen          = 0;
+		uint64_t m_libStoreGen         = 0;
+		uint32_t m_builtAtFirstUse     = 0;
+		uint32_t m_sessionId           = 1;
+		uint64_t m_activeShaderSetHash = 0;
 
 		uint32_t m_graphicsPsoCount = 0;
 		uint32_t m_computePsoCount  = 0;

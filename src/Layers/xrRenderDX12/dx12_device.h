@@ -104,15 +104,9 @@ namespace xrDX12
 		// Hardware & state getters
 		bool IsCreated() const { return m_device != nullptr; }
 		bool IsFrameActive() const { return m_frameActive.load(std::memory_order_acquire); }
-		bool IsDeviceRemoved() const { return m_deviceRemoved; }
-		void MarkDeviceRemoved(HRESULT reason)
-		{
-			if (!m_deviceRemoved)
-			{
-				m_deviceRemoved = true;
-				Msg("! [DX12] Device marked REMOVED (reason=0x%08X) — suppressing further PSO retries.", reason);
-			}
-		}
+		bool IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire); }
+		bool IsDredEnabled() const { return m_dredEnabled; }
+		void MarkDeviceRemoved(HRESULT reason);
 		bool IsFullscreen() const { return !m_windowed; }
 
 		ID3D12Device*               GetDevice() const { return m_device.Get(); }
@@ -214,6 +208,7 @@ namespace xrDX12
 		bool CreateCommandContexts();
 		void CreateTimestampProfiler();
 		void DrainDebugInfoQueue();
+		void DumpDredReport();
 		void FlushUploadBatchLocked(bool waitForCpu);
 		uint64_t ExecuteAndSignalQueue(EQueueType queue, ID3D12CommandList* const* lists, uint32_t count);
 
@@ -296,8 +291,9 @@ namespace xrDX12
 		uint32_t                                            m_height = 0;
 		bool                                                m_windowed = true;
 		bool                                                m_debugLayerEnabled = false;
+		bool                                                m_dredEnabled = false;
 		std::atomic<bool>                                   m_frameActive{ false };
-		bool                                                m_deviceRemoved = false;
+		std::atomic<bool>                                   m_deviceRemoved{ false };
 		DXGI_FORMAT                                         m_backBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		DXGI_FORMAT                                         m_depthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 		bool                                                m_hdr10Supported = false;

@@ -2125,7 +2125,7 @@ void CDX11ShaderCache::CleanupLegacyCacheDir()
 	string_path dx12Dir;
 	FS.update_path(dx12Dir, "$app_data_root$", "shaders_cache_dx12");
 	u32 removed = 0;
-	const char* patterns[] = { "\\fxbc_*.bin", "\\native_*.bin", "\\pso_lib_v5.bin" };
+	const char* patterns[] = { "\\fxbc_*.bin", "\\native_*.bin", "\\pso_lib_v5.bin", "\\pso_lib_v5.bin.recipes", "\\pso_lib_v6.bin", "\\pso_lib_v6.bin.recipes" };
 	for (const char* pat : patterns)
 	{
 		std::string pattern = std::string(dx12Dir) + pat;
@@ -2336,11 +2336,19 @@ void CDX11ShaderCache::LoadCacheFromDisk()
 #if defined(USE_DX12)
 std::vector<std::vector<u8>> CDX11ShaderCache::CopyBytecodes()
 {
-	std::shared_lock<std::shared_mutex> lock(m_cacheMutex);
 	std::vector<std::vector<u8>> out;
-	out.reserve(m_entries.size());
-	for (const auto& kv : m_entries)
-		out.push_back(kv.second.bytecode);
+	{
+		std::shared_lock<std::shared_mutex> lock(m_cacheMutex);
+		out.reserve(m_entries.size());
+		for (const auto& kv : m_entries)
+			out.push_back(kv.second.bytecode);
+	}
+	{
+		std::shared_lock<std::shared_mutex> dxilLock(m_dxilCacheMutex);
+		out.reserve(out.size() + m_dxilEntries.size());
+		for (const auto& kv : m_dxilEntries)
+			out.push_back(kv.second.bytecode);
+	}
 	return out;
 }
 #endif

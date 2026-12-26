@@ -7,6 +7,7 @@
 #include "../xrRender/xrRender_console.h"
 
 extern int ps_r5_debug_layer;
+extern int ps_r5_dred;
 extern int ps_r5_async_compute;
 extern int ps_r5_async_ao_gi;
 extern int ps_r5_mesh_shaders;

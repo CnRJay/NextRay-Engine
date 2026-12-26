@@ -33,6 +33,7 @@ bool             g_svp_defer_detail_clear = false;
 
 // DX12-specific cvars (Master r5_dxr defaults OFF for public release; core RT sub-toggles are pre-armed so enabling r5_dxr works in 1 click)
 int ps_r5_debug_layer = 0;
+int ps_r5_dred = 0;
 int ps_r5_async_compute = 1;
 int ps_r5_async_ao_gi = 1;
 int ps_r5_mesh_shaders = 1;
@@ -309,6 +310,7 @@ void xrRenderR5_initconsole()
 	CMD1(CCC_R5DxcTest, "r5_dxc_test");
 	CMD1(CCC_R5GpuParticlesTest, "r5_gpu_particles_test");
 	CMD1(CCC_R5RtRainRebake, "r5_rt_rain_rebake");
+	CMD4(CCC_Integer, "r5_dred", &ps_r5_dred, 0, 1);
 	CMD4(CCC_Integer, "r5_async_compute", &ps_r5_async_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_async_ao_gi", &ps_r5_async_ao_gi, 0, 1);
 	CMD4(CCC_Integer, "r5_mesh_shaders", &ps_r5_mesh_shaders, 0, 1);

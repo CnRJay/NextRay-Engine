@@ -837,46 +837,222 @@ namespace xrDX12
 		return true;
 	}
 
+	ID3D12RootSignature* CDx12PsoCache::ResolveGraphicsRootSig(uint8_t rootSigKind) const
+	{
+		switch (rootSigKind)
+		{
+		case 0: return m_modCompatRootSig.Get();
+		case 1: return m_bindlessRootSig.Get();
+		case 2: return m_uiRootSig.Get();
+		default: return nullptr;
+		}
+	}
+
+	uint8_t CDx12PsoCache::IdentifyRootSigKind(ID3D12RootSignature* rs) const
+	{
+		if (rs == m_modCompatRootSig.Get())
+			return 0;
+		if (rs == m_bindlessRootSig.Get())
+			return 1;
+		if (rs == m_uiRootSig.Get())
+			return 2;
+		return 1;
+	}
+
+	bool CDx12PsoCache::AtomicWriteBytes(const std::string& finalPath, const void* data, size_t size)
+	{
+		if (finalPath.empty())
+			return false;
+
+		const size_t slash = finalPath.find_last_of("\\/");
+		if (slash != std::string::npos)
+		{
+			std::string dir = finalPath.substr(0, slash);
+			CreateDirectoryA(dir.c_str(), nullptr);
+		}
+
+		const std::string tmpPath = finalPath + ".tmp";
+		FILE* f = nullptr;
+		if (fopen_s(&f, tmpPath.c_str(), "wb") != 0 || !f)
+			return false;
+
+		const bool writeOk = (size == 0 || fwrite(data, 1, size, f) == size) && (fflush(f) == 0);
+		const bool closeOk = (fclose(f) == 0);
+		if (!writeOk || !closeOk)
+		{
+			DeleteFileA(tmpPath.c_str());
+			return false;
+		}
+
+		auto toWide = [](const std::string& s) -> std::wstring
+		{
+			if (s.empty())
+				return {};
+			const int len = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
+			if (len <= 0)
+				return {};
+			std::wstring w(static_cast<size_t>(len), L'\0');
+			MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, w.data(), len);
+			if (!w.empty() && w.back() == L'\0')
+				w.pop_back();
+			return w;
+		};
+
+		const std::wstring wTmp = toWide(tmpPath);
+		const std::wstring wFinal = toWide(finalPath);
+		if (wTmp.empty() || wFinal.empty() ||
+			!MoveFileExW(wTmp.c_str(), wFinal.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			DeleteFileA(tmpPath.c_str());
+			return false;
+		}
+		return true;
+	}
+
+	namespace
+	{
+		thread_local bool t_inPsoPrewarm = false;
+
+		struct SPrewarmScope
+		{
+			bool prev;
+			SPrewarmScope() : prev(t_inPsoPrewarm) { t_inPsoPrewarm = true; }
+			~SPrewarmScope() { t_inPsoPrewarm = prev; }
+		};
+	}
+
 	void CDx12PsoCache::SaveLibraryToDisk()
 	{
-		std::vector<uint8_t> blob;
+		if (CDx12Device::Instance().IsDeviceRemoved())
+			return;
+
+		std::vector<uint8_t> recipeBytes;
+		std::string recipePath;
+		uint64_t savedRecipesGen = 0;
+		bool hasRecipesToWrite = false;
 		std::string cachePath;
+		bool libDirty = false;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			SaveRecipes();
-			if (!m_libDirty || m_cachePath.empty())
-				return;
+			hasRecipesToWrite = SerializeRecipesLocked(recipeBytes, recipePath, savedRecipesGen);
+			libDirty = m_libDirty.load(std::memory_order_acquire);
 			cachePath = m_cachePath;
 		}
 
+		// Perform recipe atomic disk I/O outside m_mutex so draw threads never block on storage/USVFS.
+		if (hasRecipesToWrite)
+		{
+			if (AtomicWriteBytes(recipePath, recipeBytes.data(), recipeBytes.size()))
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				if (m_recipesGen == savedRecipesGen)
+					m_recipesDirty = false;
+			}
+			else
+			{
+				Msg("! [DX12] Failed to atomically write PSO recipes to %s", recipePath.c_str());
+			}
+		}
+
+		if (!libDirty || cachePath.empty())
+			return;
+
+		static constexpr SIZE_T kCompactionThresholdBytes = 96ull * 1024ull * 1024ull;
+		static constexpr SIZE_T kMaxDiskLibraryBytes = 128ull * 1024ull * 1024ull;
+
+		SIZE_T currentSz = 0;
 		{
 			std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
-			if (!m_pipelineLib || !m_libDirty)
+			if (!m_pipelineLib || !m_libDirty.load(std::memory_order_acquire))
+				return;
+			currentSz = m_pipelineLib->GetSerializedSize();
+			if (currentSz == 0)
+				return;
+		}
+
+		// MO2 96 MiB compaction: rebuild a fresh library containing only currently live PSOs
+		// so the disk cache stays safely below the 128 MiB load cliff across mod/preset churn.
+		// Skip compaction while async background PSO builds are still in flight (compacts cleanly at idle/shutdown).
+		if (currentSz >= kCompactionThresholdBytes && m_device && m_backgroundBuilds.load(std::memory_order_acquire) == 0)
+		{
+			Msg("* [DX12] Pipeline library reached %.1f MiB (>= 96 MiB) — compacting to live PSOs...",
+				double(currentSz) / (1024.0 * 1024.0));
+
+			struct SLiveEntry
+			{
+				std::wstring                 name;
+				ComPtr<ID3D12PipelineState>  pso;
+			};
+			std::vector<SLiveEntry> liveEntries;
+			{
+				// Strict lock order: acquire m_mutex without holding m_pipelineLibMutex.
+				std::lock_guard<std::mutex> lock(m_mutex);
+				liveEntries.reserve(m_graphicsPsos.size() + m_computePsos.size() + m_meshPsos.size());
+				for (const auto& kv : m_graphicsPsos)
+					if (kv.second.pso && !kv.second.libName.empty())
+						liveEntries.push_back({ kv.second.libName, kv.second.pso });
+				for (const auto& kv : m_computePsos)
+					if (kv.second.pso && !kv.second.libName.empty())
+						liveEntries.push_back({ kv.second.libName, kv.second.pso });
+				for (const auto& kv : m_meshPsos)
+					if (kv.second.pso && !kv.second.libName.empty())
+						liveEntries.push_back({ kv.second.libName, kv.second.pso });
+			}
+
+			ComPtr<ID3D12Device1> device1;
+			if (SUCCEEDED(m_device->QueryInterface(IID_PPV_ARGS(&device1))) && device1)
+			{
+				ComPtr<ID3D12PipelineLibrary1> freshLib;
+				if (SUCCEEDED(device1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&freshLib))) && freshLib)
+				{
+					uint32_t stored = 0;
+					for (const auto& e : liveEntries)
+					{
+						if (SUCCEEDED(freshLib->StorePipeline(e.name.c_str(), e.pso.Get())))
+							++stored;
+					}
+					std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
+					m_pipelineLib = std::move(freshLib);
+					m_loadedLibBlob.clear();
+					++m_libStoreGen;
+					currentSz = m_pipelineLib->GetSerializedSize();
+					Msg("* [DX12] Pipeline library compacted to %.1f MiB (%u live PSOs).",
+						double(currentSz) / (1024.0 * 1024.0), stored);
+				}
+			}
+		}
+
+		std::vector<uint8_t> blob;
+		uint64_t savedLibGen = 0;
+		{
+			std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
+			if (!m_pipelineLib || !m_libDirty.load(std::memory_order_acquire))
 				return;
 
 			const SIZE_T sz = m_pipelineLib->GetSerializedSize();
-			if (sz == 0)
+			if (sz == 0 || sz >= kMaxDiskLibraryBytes)
+			{
+				if (sz >= kMaxDiskLibraryBytes)
+					Msg("! [DX12] Pipeline library still %.1f MiB (>= 128 MiB limit) after compaction; skipping disk save.",
+						double(sz) / (1024.0 * 1024.0));
 				return;
+			}
 
 			blob.resize(sz);
 			if (FAILED(m_pipelineLib->Serialize(blob.data(), blob.size())))
 				return;
+			savedLibGen = m_libStoreGen;
 		}
 
-		// Ensure parent directory exists
-		const size_t slash = cachePath.find_last_of("\\/");
-		if (slash != std::string::npos)
+		if (AtomicWriteBytes(cachePath, blob.data(), blob.size()))
 		{
-			std::string dir = cachePath.substr(0, slash);
-			CreateDirectoryA(dir.c_str(), nullptr);
+			std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
+			if (m_libStoreGen == savedLibGen)
+				m_libDirty.store(false, std::memory_order_release);
 		}
-
-		FILE* f = nullptr;
-		if (fopen_s(&f, cachePath.c_str(), "wb") == 0 && f)
+		else
 		{
-			fwrite(blob.data(), 1, blob.size(), f);
-			fclose(f);
-			m_libDirty = false;
+			Msg("! [DX12] Failed to atomically write pipeline library to %s", cachePath.c_str());
 		}
 	}
 
@@ -892,6 +1068,8 @@ namespace xrDX12
 		m_computePsos.clear();
 		m_meshPsos.clear();
 		m_graphicsRecipes.clear();
+		m_computeRecipes.clear();
+		m_meshRecipes.clear();
 		m_pipelineLib.Reset();
 		m_loadedLibBlob.clear();
 		m_uiRootSig.Reset();
@@ -902,86 +1080,482 @@ namespace xrDX12
 		m_graphicsPsoCount = 0;
 		m_computePsoCount = 0;
 		m_meshPsoCount = 0;
+		m_sessionId = 1;
+		m_activeShaderSetHash = 0;
+		m_recipesDirty = false;
+		m_recipesGen = 0;
+		m_libStoreGen = 0;
 		m_libDirty = false;
 	}
 
-	static constexpr uint32_t kRecipeVersion = 2; // bump when a PSO key is hashed differently
+	static constexpr uint32_t kRecipeMagic   = 0x334F5350u; // 'PSO3'
+	static constexpr uint32_t kRecipeVersion = 3u;
+	static constexpr uint32_t kRecipeEvictSessions = 3u;
+
+	namespace
+	{
+		template <typename T>
+		void AppendPod(std::vector<uint8_t>& out, const T& v)
+		{
+			const uint8_t* p = reinterpret_cast<const uint8_t*>(&v);
+			out.insert(out.end(), p, p + sizeof(T));
+		}
+
+		template <typename T>
+		bool ReadPod(const uint8_t*& cur, const uint8_t* end, T& out)
+		{
+			if (static_cast<size_t>(end - cur) < sizeof(T))
+				return false;
+			memcpy(&out, cur, sizeof(T));
+			cur += sizeof(T);
+			return true;
+		}
+	}
 
 	void CDx12PsoCache::LoadRecipes()
 	{
+		m_sessionId = 1;
 		FILE* f = nullptr;
 		if (m_cachePath.empty() || fopen_s(&f, (m_cachePath + ".recipes").c_str(), "rb") != 0 || !f)
 			return;
-		uint32_t head[3]{}; // version, recipe size, count
-		if (fread(head, sizeof(head), 1, f) == 1 && head[0] == kRecipeVersion && head[1] == sizeof(SGraphicsRecipe))
+
+		fseek(f, 0, SEEK_END);
+		const long sz = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		if (sz <= 0 || sz > (64 * 1024 * 1024))
 		{
-			SGraphicsRecipe r;
-			for (uint32_t i = 0; i < head[2] && fread(&r, sizeof(r), 1, f) == 1; ++i)
-				m_graphicsRecipes.emplace(r.key, r);
+			fclose(f);
+			return;
 		}
+
+		std::vector<uint8_t> buf(static_cast<size_t>(sz));
+		const bool readOk = (fread(buf.data(), 1, buf.size(), f) == buf.size());
 		fclose(f);
+		if (!readOk)
+			return;
+
+		const uint8_t* cur = buf.data();
+		const uint8_t* end = buf.data() + buf.size();
+
+		uint32_t magic = 0, version = 0, lastSessionId = 0;
+		uint32_t graphicsCount = 0, computeCount = 0, meshCount = 0;
+		if (!ReadPod(cur, end, magic) || magic != kRecipeMagic ||
+			!ReadPod(cur, end, version) || version != kRecipeVersion ||
+			!ReadPod(cur, end, lastSessionId) ||
+			!ReadPod(cur, end, graphicsCount) ||
+			!ReadPod(cur, end, computeCount) ||
+			!ReadPod(cur, end, meshCount))
+		{
+			return;
+		}
+
+		uint32_t parsedSessionId = lastSessionId + 1u;
+		if (parsedSessionId == 0)
+			parsedSessionId = 1;
+
+		std::unordered_map<SGraphicsPsoKey, SGraphicsRecipe, SGraphicsKeyHash> tmpGraphics;
+		std::unordered_map<SComputePsoKey, SComputeRecipe, SComputeKeyHash> tmpCompute;
+		std::unordered_map<SMeshShaderPsoKey, SMeshRecipe, SMeshKeyHash> tmpMesh;
+
+		for (uint32_t i = 0; i < graphicsCount; ++i)
+		{
+			SGraphicsRecipe r{};
+			uint32_t numElems = 0;
+			if (!ReadPod(cur, end, r.key.vsHash) ||
+				!ReadPod(cur, end, r.key.psHash) ||
+				!ReadPod(cur, end, r.key.gsHash) ||
+				!ReadPod(cur, end, r.key.hsHash) ||
+				!ReadPod(cur, end, r.key.dsHash) ||
+				!ReadPod(cur, end, r.key.inputLayoutHash) ||
+				!ReadPod(cur, end, r.key.renderStateHash) ||
+				!ReadPod(cur, end, r.key.rootSigKind) ||
+				!ReadPod(cur, end, r.shaderSetHash) ||
+				!ReadPod(cur, end, r.lastUsedSessionId) ||
+				!ReadPod(cur, end, r.desc.BlendState) ||
+				!ReadPod(cur, end, r.desc.SampleMask) ||
+				!ReadPod(cur, end, r.desc.RasterizerState) ||
+				!ReadPod(cur, end, r.desc.DepthStencilState) ||
+				!ReadPod(cur, end, r.desc.IBStripCutValue) ||
+				!ReadPod(cur, end, r.desc.PrimitiveTopologyType) ||
+				!ReadPod(cur, end, r.desc.NumRenderTargets) ||
+				!ReadPod(cur, end, r.desc.RTVFormats) ||
+				!ReadPod(cur, end, r.desc.DSVFormat) ||
+				!ReadPod(cur, end, r.desc.SampleDesc) ||
+				!ReadPod(cur, end, r.desc.NodeMask) ||
+				!ReadPod(cur, end, r.desc.Flags) ||
+				!ReadPod(cur, end, numElems) ||
+				numElems > 64u || r.key.rootSigKind > 2u)
+			{
+				Msg("! [DX12] Corrupt/truncated PSO v3 recipes file (graphics %u/%u); resetting cleanly.", i, graphicsCount);
+				return;
+			}
+			r.elems.resize(numElems);
+			for (uint32_t e = 0; e < numElems; ++e)
+			{
+				uint16_t semLen = 0;
+				if (!ReadPod(cur, end, semLen) || semLen > 256u || static_cast<size_t>(end - cur) < semLen)
+				{
+					Msg("! [DX12] Corrupt/truncated PSO v3 recipes file (input elem %u); resetting cleanly.", e);
+					return;
+				}
+				r.elems[e].semanticName.assign(reinterpret_cast<const char*>(cur), semLen);
+				cur += semLen;
+				if (!ReadPod(cur, end, r.elems[e].semanticIndex) ||
+					!ReadPod(cur, end, r.elems[e].format) ||
+					!ReadPod(cur, end, r.elems[e].inputSlot) ||
+					!ReadPod(cur, end, r.elems[e].alignedByteOffset) ||
+					!ReadPod(cur, end, r.elems[e].inputSlotClass) ||
+					!ReadPod(cur, end, r.elems[e].instanceDataStepRate))
+				{
+					Msg("! [DX12] Corrupt/truncated PSO v3 recipes file (input elem fields); resetting cleanly.");
+					return;
+				}
+			}
+			r.desc.InputLayout.NumElements = numElems;
+			r.desc.InputLayout.pInputElementDescs = nullptr;
+			tmpGraphics.emplace(r.key, std::move(r));
+		}
+
+		for (uint32_t i = 0; i < computeCount; ++i)
+		{
+			SComputeRecipe r{};
+			uint8_t bindlessFlag = 0;
+			if (!ReadPod(cur, end, r.key.csHash) ||
+				!ReadPod(cur, end, bindlessFlag) ||
+				!ReadPod(cur, end, r.shaderSetHash) ||
+				!ReadPod(cur, end, r.lastUsedSessionId))
+			{
+				Msg("! [DX12] Corrupt/truncated PSO v3 recipes file (compute %u/%u); resetting cleanly.", i, computeCount);
+				return;
+			}
+			r.key.usesBindlessRootSig = (bindlessFlag != 0);
+			tmpCompute.emplace(r.key, std::move(r));
+		}
+
+		for (uint32_t i = 0; i < meshCount; ++i)
+		{
+			SMeshRecipe r{};
+			if (!ReadPod(cur, end, r.key.asHash) ||
+				!ReadPod(cur, end, r.key.msHash) ||
+				!ReadPod(cur, end, r.key.psHash) ||
+				!ReadPod(cur, end, r.key.renderStateHash) ||
+				!ReadPod(cur, end, r.rootSigKind) ||
+				!ReadPod(cur, end, r.shaderSetHash) ||
+				!ReadPod(cur, end, r.lastUsedSessionId) ||
+				!ReadPod(cur, end, r.blendState) ||
+				!ReadPod(cur, end, r.sampleMask) ||
+				!ReadPod(cur, end, r.rasterizerState) ||
+				!ReadPod(cur, end, r.depthStencilState) ||
+				!ReadPod(cur, end, r.rtvFormats) ||
+				!ReadPod(cur, end, r.dsvFormat) ||
+				!ReadPod(cur, end, r.sampleDesc) ||
+				r.rootSigKind > 2u)
+			{
+				Msg("! [DX12] Corrupt/truncated PSO v3 recipes file (mesh %u/%u); resetting cleanly.", i, meshCount);
+				return;
+			}
+			tmpMesh.emplace(r.key, std::move(r));
+		}
+
+		if (cur != end)
+		{
+			Msg("! [DX12] Trailing bytes (%zu) in PSO v3 recipes file; ignoring corrupt file.", static_cast<size_t>(end - cur));
+			return;
+		}
+
+		m_sessionId = parsedSessionId;
+		m_graphicsRecipes = std::move(tmpGraphics);
+		m_computeRecipes = std::move(tmpCompute);
+		m_meshRecipes = std::move(tmpMesh);
 	}
 
-	void CDx12PsoCache::SaveRecipes()
+	void CDx12PsoCache::CompactRecipesLocked()
+	{
+		if (m_sessionId < kRecipeEvictSessions)
+			return;
+		const uint32_t minKeepSession = m_sessionId - kRecipeEvictSessions + 1u;
+		uint32_t evicted = 0;
+
+		for (auto it = m_graphicsRecipes.begin(); it != m_graphicsRecipes.end();)
+		{
+			if (it->second.lastUsedSessionId < minKeepSession)
+			{
+				it = m_graphicsRecipes.erase(it);
+				++evicted;
+			}
+			else
+				++it;
+		}
+		for (auto it = m_computeRecipes.begin(); it != m_computeRecipes.end();)
+		{
+			if (it->second.lastUsedSessionId < minKeepSession)
+			{
+				it = m_computeRecipes.erase(it);
+				++evicted;
+			}
+			else
+				++it;
+		}
+		for (auto it = m_meshRecipes.begin(); it != m_meshRecipes.end();)
+		{
+			if (it->second.lastUsedSessionId < minKeepSession)
+			{
+				it = m_meshRecipes.erase(it);
+				++evicted;
+			}
+			else
+				++it;
+		}
+		if (evicted > 0)
+		{
+			m_recipesDirty = true;
+			++m_recipesGen;
+			Msg("* [DX12] Evicted %u stale PSO recipes unused for >= %u sessions.", evicted, kRecipeEvictSessions);
+		}
+	}
+
+	bool CDx12PsoCache::SerializeRecipesLocked(std::vector<uint8_t>& out, std::string& outPath, uint64_t& outGen)
 	{
 		if (m_builtAtFirstUse)
 			Msg("* [DX12] Pipelines built at first use since the last save: %u", m_builtAtFirstUse);
 		m_builtAtFirstUse = 0;
 
+		CompactRecipesLocked();
+
 		if (!m_recipesDirty || m_cachePath.empty())
-			return;
-		CreateDirectoryA(m_cachePath.substr(0, m_cachePath.find_last_of("\\/")).c_str(), nullptr);
-		FILE* f = nullptr;
-		if (fopen_s(&f, (m_cachePath + ".recipes").c_str(), "wb") != 0 || !f)
-			return;
-		const uint32_t head[3] = { kRecipeVersion, sizeof(SGraphicsRecipe), uint32_t(m_graphicsRecipes.size()) };
-		fwrite(head, sizeof(head), 1, f);
+			return false;
+
+		out.clear();
+		out.reserve(64u + m_graphicsRecipes.size() * 384u + m_computeRecipes.size() * 32u + m_meshRecipes.size() * 320u);
+
+		AppendPod(out, kRecipeMagic);
+		AppendPod(out, kRecipeVersion);
+		AppendPod(out, m_sessionId);
+		AppendPod(out, uint32_t(m_graphicsRecipes.size()));
+		AppendPod(out, uint32_t(m_computeRecipes.size()));
+		AppendPod(out, uint32_t(m_meshRecipes.size()));
+
 		for (const auto& kv : m_graphicsRecipes)
-			fwrite(&kv.second, sizeof(kv.second), 1, f);
-		fclose(f);
-		m_recipesDirty = false;
+		{
+			const SGraphicsRecipe& r = kv.second;
+			AppendPod(out, r.key.vsHash);
+			AppendPod(out, r.key.psHash);
+			AppendPod(out, r.key.gsHash);
+			AppendPod(out, r.key.hsHash);
+			AppendPod(out, r.key.dsHash);
+			AppendPod(out, r.key.inputLayoutHash);
+			AppendPod(out, r.key.renderStateHash);
+			AppendPod(out, r.key.rootSigKind);
+			AppendPod(out, r.shaderSetHash);
+			AppendPod(out, r.lastUsedSessionId);
+			AppendPod(out, r.desc.BlendState);
+			AppendPod(out, r.desc.SampleMask);
+			AppendPod(out, r.desc.RasterizerState);
+			AppendPod(out, r.desc.DepthStencilState);
+			AppendPod(out, r.desc.IBStripCutValue);
+			AppendPod(out, r.desc.PrimitiveTopologyType);
+			AppendPod(out, r.desc.NumRenderTargets);
+			AppendPod(out, r.desc.RTVFormats);
+			AppendPod(out, r.desc.DSVFormat);
+			AppendPod(out, r.desc.SampleDesc);
+			AppendPod(out, r.desc.NodeMask);
+			AppendPod(out, r.desc.Flags);
+			const uint32_t numElems = uint32_t(r.elems.size());
+			AppendPod(out, numElems);
+			for (const auto& e : r.elems)
+			{
+				const uint16_t semLen = uint16_t(std::min<size_t>(e.semanticName.size(), 256u));
+				AppendPod(out, semLen);
+				if (semLen > 0)
+					out.insert(out.end(), reinterpret_cast<const uint8_t*>(e.semanticName.data()),
+						reinterpret_cast<const uint8_t*>(e.semanticName.data()) + semLen);
+				AppendPod(out, e.semanticIndex);
+				AppendPod(out, e.format);
+				AppendPod(out, e.inputSlot);
+				AppendPod(out, e.alignedByteOffset);
+				AppendPod(out, e.inputSlotClass);
+				AppendPod(out, e.instanceDataStepRate);
+			}
+		}
+
+		for (const auto& kv : m_computeRecipes)
+		{
+			const SComputeRecipe& r = kv.second;
+			const uint8_t bindlessFlag = r.key.usesBindlessRootSig ? 1u : 0u;
+			AppendPod(out, r.key.csHash);
+			AppendPod(out, bindlessFlag);
+			AppendPod(out, r.shaderSetHash);
+			AppendPod(out, r.lastUsedSessionId);
+		}
+
+		for (const auto& kv : m_meshRecipes)
+		{
+			const SMeshRecipe& r = kv.second;
+			AppendPod(out, r.key.asHash);
+			AppendPod(out, r.key.msHash);
+			AppendPod(out, r.key.psHash);
+			AppendPod(out, r.key.renderStateHash);
+			AppendPod(out, r.rootSigKind);
+			AppendPod(out, r.shaderSetHash);
+			AppendPod(out, r.lastUsedSessionId);
+			AppendPod(out, r.blendState);
+			AppendPod(out, r.sampleMask);
+			AppendPod(out, r.rasterizerState);
+			AppendPod(out, r.depthStencilState);
+			AppendPod(out, r.rtvFormats);
+			AppendPod(out, r.dsvFormat);
+			AppendPod(out, r.sampleDesc);
+		}
+
+		outPath = m_cachePath + ".recipes";
+		outGen = m_recipesGen;
+		return true;
 	}
 
 	bool CDx12PsoCache::FillRecipe(SGraphicsRecipe& r, const SGraphicsPsoKey& key, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc)
 	{
-		if (key.rootSigKind != 0 || desc.InputLayout.NumElements > 16)
+		if (key.rootSigKind > 2u || desc.InputLayout.NumElements > 64u)
+			return false;
+		if (desc.InputLayout.NumElements > 0 && !desc.InputLayout.pInputElementDescs)
 			return false;
 		r.key = key;
 		r.desc = desc;
 		r.desc.pRootSignature = nullptr;
 		r.desc.VS = r.desc.PS = r.desc.GS = r.desc.HS = r.desc.DS = {};
+		r.desc.StreamOutput = {};
+		r.desc.CachedPSO = {};
 		r.desc.InputLayout.pInputElementDescs = nullptr;
+		r.elems.resize(desc.InputLayout.NumElements);
 		for (UINT i = 0; i < desc.InputLayout.NumElements; ++i)
 		{
-			r.elems[i] = desc.InputLayout.pInputElementDescs[i];
-			strncpy_s(r.semantics[i], r.elems[i].SemanticName, _TRUNCATE);
-			r.elems[i].SemanticName = nullptr;
+			const D3D12_INPUT_ELEMENT_DESC& src = desc.InputLayout.pInputElementDescs[i];
+			r.elems[i].semanticName = src.SemanticName ? src.SemanticName : "";
+			r.elems[i].semanticIndex = src.SemanticIndex;
+			r.elems[i].format = src.Format;
+			r.elems[i].inputSlot = src.InputSlot;
+			r.elems[i].alignedByteOffset = src.AlignedByteOffset;
+			r.elems[i].inputSlotClass = src.InputSlotClass;
+			r.elems[i].instanceDataStepRate = src.InstanceDataStepRate;
 		}
 		return true;
 	}
 
 	void CDx12PsoCache::BuildRecipe(SGraphicsRecipe& r, const D3D12_SHADER_BYTECODE (&code)[5])
 	{
-		r.desc.pRootSignature = m_modCompatRootSig.Get();
+		ID3D12RootSignature* rs = ResolveGraphicsRootSig(r.key.rootSigKind);
+		if (!rs)
+			return;
+		r.desc.pRootSignature = rs;
 		r.desc.VS = code[0];
 		r.desc.PS = code[1];
 		r.desc.GS = code[2];
 		r.desc.HS = code[3];
 		r.desc.DS = code[4];
-		for (UINT e = 0; e < r.desc.InputLayout.NumElements; ++e)
-			r.elems[e].SemanticName = r.semantics[e];
-		r.desc.InputLayout.pInputElementDescs = r.desc.InputLayout.NumElements ? r.elems : nullptr;
+		std::vector<D3D12_INPUT_ELEMENT_DESC> layoutElems(r.elems.size());
+		for (size_t e = 0; e < r.elems.size(); ++e)
+		{
+			layoutElems[e].SemanticName = r.elems[e].semanticName.c_str();
+			layoutElems[e].SemanticIndex = r.elems[e].semanticIndex;
+			layoutElems[e].Format = r.elems[e].format;
+			layoutElems[e].InputSlot = r.elems[e].inputSlot;
+			layoutElems[e].AlignedByteOffset = r.elems[e].alignedByteOffset;
+			layoutElems[e].InputSlotClass = r.elems[e].inputSlotClass;
+			layoutElems[e].InstanceDataStepRate = r.elems[e].instanceDataStepRate;
+		}
+		r.desc.InputLayout.pInputElementDescs = layoutElems.empty() ? nullptr : layoutElems.data();
+		r.desc.InputLayout.NumElements = static_cast<UINT>(layoutElems.size());
 		GetOrCreateGraphicsPso(r.key, r.desc);
 	}
 
 	void CDx12PsoCache::RecordRecipe(const SGraphicsPsoKey& key, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc)
 	{
-		SGraphicsRecipe r;
-		if (!m_graphicsRecipes.count(key) && FillRecipe(r, key, desc))
+		if (t_inPsoPrewarm)
+			return;
+		auto it = m_graphicsRecipes.find(key);
+		if (it != m_graphicsRecipes.end())
 		{
-			m_graphicsRecipes.emplace(key, r);
-			m_recipesDirty = true;
+			if (it->second.lastUsedSessionId != m_sessionId ||
+				(m_activeShaderSetHash != 0 && it->second.shaderSetHash != m_activeShaderSetHash))
+			{
+				it->second.lastUsedSessionId = m_sessionId;
+				if (m_activeShaderSetHash != 0)
+					it->second.shaderSetHash = m_activeShaderSetHash;
+				m_recipesDirty = true;
+				++m_recipesGen;
+			}
+			return;
 		}
+		SGraphicsRecipe r;
+		if (FillRecipe(r, key, desc))
+		{
+			r.shaderSetHash = m_activeShaderSetHash;
+			r.lastUsedSessionId = m_sessionId;
+			m_graphicsRecipes.emplace(key, std::move(r));
+			m_recipesDirty = true;
+			++m_recipesGen;
+		}
+	}
+
+	void CDx12PsoCache::RecordComputeRecipe(const SComputePsoKey& key)
+	{
+		if (t_inPsoPrewarm)
+			return;
+		auto it = m_computeRecipes.find(key);
+		if (it != m_computeRecipes.end())
+		{
+			if (it->second.lastUsedSessionId != m_sessionId ||
+				(m_activeShaderSetHash != 0 && it->second.shaderSetHash != m_activeShaderSetHash))
+			{
+				it->second.lastUsedSessionId = m_sessionId;
+				if (m_activeShaderSetHash != 0)
+					it->second.shaderSetHash = m_activeShaderSetHash;
+				m_recipesDirty = true;
+				++m_recipesGen;
+			}
+			return;
+		}
+		SComputeRecipe r{};
+		r.key = key;
+		r.shaderSetHash = m_activeShaderSetHash;
+		r.lastUsedSessionId = m_sessionId;
+		m_computeRecipes.emplace(key, std::move(r));
+		m_recipesDirty = true;
+		++m_recipesGen;
+	}
+
+	void CDx12PsoCache::RecordMeshRecipe(const SMeshShaderPsoKey& key, const SMeshShaderPsoDesc& desc)
+	{
+		if (t_inPsoPrewarm)
+			return;
+		auto it = m_meshRecipes.find(key);
+		if (it != m_meshRecipes.end())
+		{
+			if (it->second.lastUsedSessionId != m_sessionId ||
+				(m_activeShaderSetHash != 0 && it->second.shaderSetHash != m_activeShaderSetHash))
+			{
+				it->second.lastUsedSessionId = m_sessionId;
+				if (m_activeShaderSetHash != 0)
+					it->second.shaderSetHash = m_activeShaderSetHash;
+				m_recipesDirty = true;
+				++m_recipesGen;
+			}
+			return;
+		}
+		SMeshRecipe r{};
+		r.key = key;
+		r.rootSigKind = IdentifyRootSigKind(desc.pRootSignature);
+		r.blendState = desc.BlendState;
+		r.sampleMask = desc.SampleMask;
+		r.rasterizerState = desc.RasterizerState;
+		r.depthStencilState = desc.DepthStencilState;
+		r.rtvFormats = desc.RTVFormats;
+		r.dsvFormat = desc.DSVFormat;
+		r.sampleDesc = desc.SampleDesc;
+		r.shaderSetHash = m_activeShaderSetHash;
+		r.lastUsedSessionId = m_sessionId;
+		m_meshRecipes.emplace(key, std::move(r));
+		m_recipesDirty = true;
+		++m_recipesGen;
 	}
 
 	// Program type from the version token of a DXBC shader (5 = compute)
@@ -997,62 +1571,128 @@ namespace xrDX12
 		return false;
 	}
 
-	void CDx12PsoCache::Prewarm(const std::vector<std::vector<uint8_t>>& shaders)
+	void CDx12PsoCache::Prewarm(const std::vector<std::vector<uint8_t>>& shaders, uint64_t activeShaderSetHash)
 	{
 		const auto t0 = std::chrono::steady_clock::now();
 		std::unordered_map<uint64_t, D3D12_SHADER_BYTECODE> byHash;
-		std::vector<uint64_t> compute; // these need nothing but the shader, so all of them can be built
+		std::vector<uint64_t> legacyDxbcCompute;
+		uint64_t derivedSetHash = 0;
 		for (const auto& s : shaders)
 		{
+			if (s.empty())
+				continue;
 			const uint64_t hash = HashBytes(s.data(), s.size());
-			if (byHash.emplace(hash, D3D12_SHADER_BYTECODE{ s.data(), s.size() }).second && IsComputeDxbc(s))
-				compute.push_back(hash);
+			if (byHash.emplace(hash, D3D12_SHADER_BYTECODE{ s.data(), s.size() }).second)
+			{
+				derivedSetHash ^= hash * 0x9E3779B97F4A7C15ull;
+				if (IsComputeDxbc(s))
+					legacyDxbcCompute.push_back(hash);
+			}
 		}
 
+		if (activeShaderSetHash == 0)
+			activeShaderSetHash = derivedSetHash;
+
 		std::vector<SGraphicsRecipe> graphics;
+		std::vector<SComputePsoKey> compute;
+		std::vector<SMeshRecipe> mesh;
 		uint32_t builtBefore = 0;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
+			m_activeShaderSetHash = activeShaderSetHash;
 			builtBefore = m_builtAtFirstUse;
-			// Recipes of shaders that are gone (changed mods or settings) are dropped
-			for (auto it = m_graphicsRecipes.begin(); it != m_graphicsRecipes.end();)
+
+			for (const auto& kv : m_graphicsRecipes)
 			{
-				const SGraphicsPsoKey& k = it->first;
+				const SGraphicsPsoKey& k = kv.first;
+				if (m_graphicsPsos.count(k) || !ResolveGraphicsRootSig(k.rootSigKind))
+					continue;
 				bool known = true;
 				for (const uint64_t h : { k.vsHash, k.psHash, k.gsHash, k.hsHash, k.dsHash })
 					known = known && (h == 0 || byHash.count(h));
-				if (known && !m_graphicsPsos.count(k))
-					graphics.push_back(it->second);
-				if (known || m_graphicsPsos.count(k))
-					++it;
-				else
-				{
-					it = m_graphicsRecipes.erase(it);
-					m_recipesDirty = true;
-				}
+				if (known)
+					graphics.push_back(kv.second);
+			}
+
+			std::unordered_set<SComputePsoKey, SComputeKeyHash> queuedCompute;
+			for (const auto& kv : m_computeRecipes)
+			{
+				const SComputePsoKey& k = kv.first;
+				if (m_computePsos.count(k) || !byHash.count(k.csHash))
+					continue;
+				ID3D12RootSignature* rs = k.usesBindlessRootSig ? m_bindlessRootSig.Get() : m_modCompatComputeRootSig.Get();
+				if (!rs)
+					continue;
+				if (queuedCompute.insert(k).second)
+					compute.push_back(k);
+			}
+			for (const uint64_t cs : legacyDxbcCompute)
+			{
+				const SComputePsoKey k{ cs, false };
+				if (m_computePsos.count(k) || !m_modCompatComputeRootSig)
+					continue;
+				if (queuedCompute.insert(k).second)
+					compute.push_back(k);
+			}
+
+			for (const auto& kv : m_meshRecipes)
+			{
+				const SMeshRecipe& r = kv.second;
+				if (m_meshPsos.count(kv.first) || !ResolveGraphicsRootSig(r.rootSigKind))
+					continue;
+				if (r.key.msHash == 0 || !byHash.count(r.key.msHash))
+					continue;
+				if (r.key.asHash != 0 && !byHash.count(r.key.asHash))
+					continue;
+				if (r.key.psHash != 0 && !byHash.count(r.key.psHash))
+					continue;
+				mesh.push_back(r);
 			}
 		}
 
-		tbb::parallel_for(size_t(0), graphics.size() + compute.size(), [&](size_t i)
+		const size_t totalJobs = graphics.size() + compute.size() + mesh.size();
+		tbb::parallel_for(size_t(0), totalJobs, [&](size_t i)
 		{
-			if (i >= graphics.size())
+			SPrewarmScope prewarmGuard;
+			if (i < graphics.size())
 			{
-				const uint64_t cs = compute[i - graphics.size()];
-				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-				desc.pRootSignature = m_modCompatComputeRootSig.Get();
-				desc.CS = byHash.at(cs);
-				GetOrCreateComputePso({ cs, false }, desc);
-				return;
+				SGraphicsRecipe& r = graphics[i];
+				const auto code = [&](uint64_t h) { return h ? byHash.at(h) : D3D12_SHADER_BYTECODE{}; };
+				BuildRecipe(r, { code(r.key.vsHash), code(r.key.psHash), code(r.key.gsHash), code(r.key.hsHash), code(r.key.dsHash) });
 			}
-			SGraphicsRecipe& r = graphics[i];
-			const auto code = [&](uint64_t h) { return h ? byHash.at(h) : D3D12_SHADER_BYTECODE{}; };
-			BuildRecipe(r, { code(r.key.vsHash), code(r.key.psHash), code(r.key.gsHash), code(r.key.hsHash), code(r.key.dsHash) });
+			else if (i < graphics.size() + compute.size())
+			{
+				const SComputePsoKey& ck = compute[i - graphics.size()];
+				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+				desc.pRootSignature = ck.usesBindlessRootSig ? m_bindlessRootSig.Get() : m_modCompatComputeRootSig.Get();
+				desc.CS = byHash.at(ck.csHash);
+				GetOrCreateComputePso(ck, desc);
+			}
+			else
+			{
+				const SMeshRecipe& mr = mesh[i - graphics.size() - compute.size()];
+				SMeshShaderPsoDesc desc{};
+				desc.pRootSignature = ResolveGraphicsRootSig(mr.rootSigKind);
+				if (!desc.pRootSignature)
+					return;
+				if (mr.key.asHash) desc.AS = byHash.at(mr.key.asHash);
+				desc.MS = byHash.at(mr.key.msHash);
+				if (mr.key.psHash) desc.PS = byHash.at(mr.key.psHash);
+				desc.BlendState = mr.blendState;
+				desc.SampleMask = mr.sampleMask;
+				desc.RasterizerState = mr.rasterizerState;
+				desc.DepthStencilState = mr.depthStencilState;
+				desc.RTVFormats = mr.rtvFormats;
+				desc.DSVFormat = mr.dsvFormat;
+				desc.SampleDesc = mr.sampleDesc;
+				GetOrCreateMeshShaderPso(mr.key, desc);
+			}
 		});
 
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_builtAtFirstUse = builtBefore;
-		Msg("* [DX12] Pipelines built behind the loading screen: %u draw, %u compute in %.0f ms",
-			uint32_t(graphics.size()), uint32_t(compute.size()),
+		Msg("* [DX12] Pipelines built behind the loading screen: %u draw, %u compute, %u mesh in %.0f ms",
+			uint32_t(graphics.size()), uint32_t(compute.size()), uint32_t(mesh.size()),
 			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 	}
 
@@ -1066,7 +1706,21 @@ namespace xrDX12
 			std::lock_guard<std::mutex> lock(m_mutex);
 			auto it = m_graphicsPsos.find(key);
 			if (it != m_graphicsPsos.end())
-				return it->second.Get();
+			{
+				if (!t_inPsoPrewarm)
+				{
+					auto rit = m_graphicsRecipes.find(key);
+					if (rit != m_graphicsRecipes.end() && rit->second.lastUsedSessionId != m_sessionId)
+					{
+						rit->second.lastUsedSessionId = m_sessionId;
+						if (m_activeShaderSetHash != 0)
+							rit->second.shaderSetHash = m_activeShaderSetHash;
+						m_recipesDirty = true;
+						++m_recipesGen;
+					}
+				}
+				return it->second.pso.Get();
+			}
 		}
 		if (building)
 		{
@@ -1088,13 +1742,20 @@ namespace xrDX12
 				for (int i = 0; i < 5; ++i)
 				{
 					const uint8_t* p = static_cast<const uint8_t*>(stages[i]->pShaderBytecode);
-					job->code[i].assign(p, p + stages[i]->BytecodeLength); // the shader may be freed meanwhile
+					if (p && stages[i]->BytecodeLength > 0)
+						job->code[i].assign(p, p + stages[i]->BytecodeLength); // the shader may be freed meanwhile
 				}
 				++m_backgroundBuilds;
 				static tbb::task_arena s_arena(4, 0); // own arena, so the game's threads never pick these up while they wait
 				s_arena.enqueue([this, job]
 				{
-					const auto code = [&](int i) { return D3D12_SHADER_BYTECODE{ job->code[i].data(), job->code[i].size() }; };
+					const auto code = [&](int i)
+					{
+						return D3D12_SHADER_BYTECODE{
+							job->code[i].empty() ? nullptr : job->code[i].data(),
+							job->code[i].size()
+						};
+					};
 					BuildRecipe(job->recipe, { code(0), code(1), code(2), code(3), code(4) });
 					{
 						std::lock_guard<std::mutex> lock(m_mutex);
@@ -1107,128 +1768,153 @@ namespace xrDX12
 		}
 		// Built without the lock, so many can be built at once
 
+		// Perform InputLayout padding and PS input register remapping BEFORE computing libName and
+		// calling LoadGraphicsPipeline / StorePipeline so the pipeline library always matches effectiveDesc.
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC effectiveDesc = desc;
+		std::vector<D3D12_INPUT_ELEMENT_DESC> paddedElems;
+		std::vector<std::string> ownedSemanticNames;
+		if (desc.VS.pShaderBytecode && desc.VS.BytecodeLength > 0 && desc.InputLayout.NumElements > 0)
+		{
+			ComPtr<ID3D12ShaderReflection> vsRefl;
+			if (SUCCEEDED(D3DReflect(desc.VS.pShaderBytecode, desc.VS.BytecodeLength, IID_PPV_ARGS(&vsRefl))) && vsRefl)
+			{
+				D3D12_SHADER_DESC sd{};
+				if (SUCCEEDED(vsRefl->GetDesc(&sd)) && sd.InputParameters > 0)
+				{
+					for (UINT p = 0; p < sd.InputParameters; ++p)
+					{
+						D3D12_SIGNATURE_PARAMETER_DESC param{};
+						if (FAILED(vsRefl->GetInputParameterDesc(p, &param)) || !param.SemanticName)
+							continue;
+						if (_strnicmp(param.SemanticName, "SV_", 3) == 0)
+							continue;
+						bool found = false;
+						for (UINT e = 0; e < desc.InputLayout.NumElements; ++e)
+						{
+							const auto& ie = desc.InputLayout.pInputElementDescs[e];
+							if (ie.SemanticName && _stricmp(ie.SemanticName, param.SemanticName) == 0 &&
+								ie.SemanticIndex == param.SemanticIndex)
+							{
+								found = true;
+								break;
+							}
+						}
+						if (!found)
+						{
+							if (paddedElems.empty())
+							{
+								paddedElems.assign(desc.InputLayout.pInputElementDescs,
+									desc.InputLayout.pInputElementDescs + desc.InputLayout.NumElements);
+								ownedSemanticNames.reserve(8);
+							}
+							ownedSemanticNames.emplace_back(param.SemanticName);
+							D3D12_INPUT_ELEMENT_DESC synth{};
+							synth.SemanticName = ownedSemanticNames.back().c_str();
+							synth.SemanticIndex = param.SemanticIndex;
+							synth.InputSlot = 0;
+							synth.AlignedByteOffset = 0;
+							synth.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+							synth.InstanceDataStepRate = 0;
+
+							// Packed SHORT4 TEXCOORD0 (.xy = base UV, .zw = lightmap UV) -> alias TEXCOORD1 to +4 bytes
+							bool aliasedPackedTc = false;
+							if (_stricmp(param.SemanticName, "TEXCOORD") == 0 && param.SemanticIndex == 1)
+							{
+								for (UINT e = 0; e < desc.InputLayout.NumElements; ++e)
+								{
+									const auto& ie = desc.InputLayout.pInputElementDescs[e];
+									if (ie.SemanticName && _stricmp(ie.SemanticName, "TEXCOORD") == 0 &&
+										ie.SemanticIndex == 0 &&
+										(ie.Format == DXGI_FORMAT_R16G16B16A16_SINT || ie.Format == DXGI_FORMAT_R16G16B16A16_SNORM))
+									{
+										synth.InputSlot = ie.InputSlot;
+										synth.AlignedByteOffset = ie.AlignedByteOffset + 4;
+										synth.Format = (ie.Format == DXGI_FORMAT_R16G16B16A16_SINT)
+											? DXGI_FORMAT_R16G16_SINT : DXGI_FORMAT_R16G16_SNORM;
+										aliasedPackedTc = true;
+										break;
+									}
+								}
+							}
+							if (!aliasedPackedTc)
+							{
+								if (param.ComponentType == D3D_REGISTER_COMPONENT_SINT32)
+									synth.Format = DXGI_FORMAT_R16G16_SINT;
+								else if (param.ComponentType == D3D_REGISTER_COMPONENT_UINT32)
+									synth.Format = DXGI_FORMAT_R8G8B8A8_UINT;
+								else
+									synth.Format = DXGI_FORMAT_R32G32B32_FLOAT;
+							}
+							paddedElems.push_back(synth);
+						}
+					}
+					if (!paddedElems.empty())
+					{
+						// Re-anchor semantic pointers in case vector reallocated
+						const size_t baseCount = desc.InputLayout.NumElements;
+						for (size_t i = 0; i < ownedSemanticNames.size(); ++i)
+							paddedElems[baseCount + i].SemanticName = ownedSemanticNames[i].c_str();
+						effectiveDesc.InputLayout.pInputElementDescs = paddedElems.data();
+						effectiveDesc.InputLayout.NumElements = static_cast<UINT>(paddedElems.size());
+					}
+				}
+			}
+		}
+
+		// DX12 strict VS/GS/DS -> PS signature linkage: remap legacy DX11 PS input registers
+		// (e.g. models_scope_zwrite declaring only SV_Position at v0 while deffer_model_flat outputs it at o3).
+		std::vector<uint8_t> patchedPsBytecode;
+		if (effectiveDesc.PS.pShaderBytecode && effectiveDesc.PS.BytecodeLength >= 32)
+		{
+			const D3D12_SHADER_BYTECODE& upstreamBc =
+				effectiveDesc.DS.BytecodeLength ? effectiveDesc.DS :
+				(effectiveDesc.GS.BytecodeLength ? effectiveDesc.GS : effectiveDesc.VS);
+			if (RemapDxbcPsInputRegisters(upstreamBc, effectiveDesc.PS, patchedPsBytecode) && !patchedPsBytecode.empty())
+			{
+				effectiveDesc.PS.pShaderBytecode = patchedPsBytecode.data();
+				effectiveDesc.PS.BytecodeLength = patchedPsBytecode.size();
+			}
+		}
+
+		uint64_t libHash = SGraphicsKeyHash{}(key);
+		if (!paddedElems.empty())
+		{
+			for (const auto& ie : paddedElems)
+			{
+				libHash ^= HashBytes(&ie.SemanticIndex, sizeof(ie.SemanticIndex));
+				libHash *= 1099511628211ull;
+				libHash ^= HashBytes(&ie.Format, sizeof(ie.Format));
+				libHash *= 1099511628211ull;
+				libHash ^= HashBytes(&ie.InputSlot, sizeof(ie.InputSlot));
+				libHash *= 1099511628211ull;
+				libHash ^= HashBytes(&ie.AlignedByteOffset, sizeof(ie.AlignedByteOffset));
+				libHash *= 1099511628211ull;
+				if (ie.SemanticName)
+				{
+					libHash ^= HashBytes(ie.SemanticName, strlen(ie.SemanticName));
+					libHash *= 1099511628211ull;
+				}
+			}
+		}
+		if (!patchedPsBytecode.empty())
+		{
+			libHash ^= HashBytes(patchedPsBytecode.data(), patchedPsBytecode.size());
+			libHash *= 1099511628211ull;
+		}
+
 		ComPtr<ID3D12PipelineState> pso;
 		wchar_t libName[64];
-		swprintf_s(libName, L"G_%016llX", static_cast<unsigned long long>(SGraphicsKeyHash{}(key)));
+		swprintf_s(libName, L"G_%016llX", static_cast<unsigned long long>(libHash));
 
 		if (m_pipelineLib)
 		{
 			std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
 			if (m_pipelineLib)
-				m_pipelineLib->LoadGraphicsPipeline(libName, &desc, IID_PPV_ARGS(&pso));
+				m_pipelineLib->LoadGraphicsPipeline(libName, &effectiveDesc, IID_PPV_ARGS(&pso));
 		}
 
 		if (!pso)
 		{
-			// DX12 strict InputLayout validation: ensure every non-system VS input semantic is present
-			// in desc.InputLayout (e.g. legacy packed SHORT4 TEXCOORD0 carrying lightmap UV in .zw
-			// while the shader declares separate TEXCOORD0 + TEXCOORD1).
-			D3D12_GRAPHICS_PIPELINE_STATE_DESC effectiveDesc = desc;
-			std::vector<D3D12_INPUT_ELEMENT_DESC> paddedElems;
-			std::vector<std::string> ownedSemanticNames;
-			if (desc.VS.pShaderBytecode && desc.VS.BytecodeLength > 0 && desc.InputLayout.NumElements > 0)
-			{
-				ComPtr<ID3D12ShaderReflection> vsRefl;
-				if (SUCCEEDED(D3DReflect(desc.VS.pShaderBytecode, desc.VS.BytecodeLength, IID_PPV_ARGS(&vsRefl))) && vsRefl)
-				{
-					D3D12_SHADER_DESC sd{};
-					if (SUCCEEDED(vsRefl->GetDesc(&sd)) && sd.InputParameters > 0)
-					{
-						for (UINT p = 0; p < sd.InputParameters; ++p)
-						{
-							D3D12_SIGNATURE_PARAMETER_DESC param{};
-							if (FAILED(vsRefl->GetInputParameterDesc(p, &param)) || !param.SemanticName)
-								continue;
-							if (_strnicmp(param.SemanticName, "SV_", 3) == 0)
-								continue;
-							bool found = false;
-							for (UINT e = 0; e < desc.InputLayout.NumElements; ++e)
-							{
-								const auto& ie = desc.InputLayout.pInputElementDescs[e];
-								if (ie.SemanticName && _stricmp(ie.SemanticName, param.SemanticName) == 0 &&
-									ie.SemanticIndex == param.SemanticIndex)
-								{
-									found = true;
-									break;
-								}
-							}
-							if (!found)
-							{
-								if (paddedElems.empty())
-								{
-									paddedElems.assign(desc.InputLayout.pInputElementDescs,
-										desc.InputLayout.pInputElementDescs + desc.InputLayout.NumElements);
-									ownedSemanticNames.reserve(8);
-								}
-								ownedSemanticNames.emplace_back(param.SemanticName);
-								D3D12_INPUT_ELEMENT_DESC synth{};
-								synth.SemanticName = ownedSemanticNames.back().c_str();
-								synth.SemanticIndex = param.SemanticIndex;
-								synth.InputSlot = 0;
-								synth.AlignedByteOffset = 0;
-								synth.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
-								synth.InstanceDataStepRate = 0;
-
-								// Packed SHORT4 TEXCOORD0 (.xy = base UV, .zw = lightmap UV) -> alias TEXCOORD1 to +4 bytes
-								bool aliasedPackedTc = false;
-								if (_stricmp(param.SemanticName, "TEXCOORD") == 0 && param.SemanticIndex == 1)
-								{
-									for (UINT e = 0; e < desc.InputLayout.NumElements; ++e)
-									{
-										const auto& ie = desc.InputLayout.pInputElementDescs[e];
-										if (ie.SemanticName && _stricmp(ie.SemanticName, "TEXCOORD") == 0 &&
-											ie.SemanticIndex == 0 &&
-											(ie.Format == DXGI_FORMAT_R16G16B16A16_SINT || ie.Format == DXGI_FORMAT_R16G16B16A16_SNORM))
-										{
-											synth.InputSlot = ie.InputSlot;
-											synth.AlignedByteOffset = ie.AlignedByteOffset + 4;
-											synth.Format = (ie.Format == DXGI_FORMAT_R16G16B16A16_SINT)
-												? DXGI_FORMAT_R16G16_SINT : DXGI_FORMAT_R16G16_SNORM;
-											aliasedPackedTc = true;
-											break;
-										}
-									}
-								}
-								if (!aliasedPackedTc)
-								{
-									if (param.ComponentType == D3D_REGISTER_COMPONENT_SINT32)
-										synth.Format = DXGI_FORMAT_R16G16_SINT;
-									else if (param.ComponentType == D3D_REGISTER_COMPONENT_UINT32)
-										synth.Format = DXGI_FORMAT_R8G8B8A8_UINT;
-									else
-										synth.Format = DXGI_FORMAT_R32G32B32_FLOAT;
-								}
-								paddedElems.push_back(synth);
-							}
-						}
-						if (!paddedElems.empty())
-						{
-							// Re-anchor semantic pointers in case vector reallocated
-							const size_t baseCount = desc.InputLayout.NumElements;
-							for (size_t i = 0; i < ownedSemanticNames.size(); ++i)
-								paddedElems[baseCount + i].SemanticName = ownedSemanticNames[i].c_str();
-							effectiveDesc.InputLayout.pInputElementDescs = paddedElems.data();
-							effectiveDesc.InputLayout.NumElements = static_cast<UINT>(paddedElems.size());
-						}
-					}
-				}
-			}
-
-			// DX12 strict VS/GS/DS -> PS signature linkage: remap legacy DX11 PS input registers
-			// (e.g. models_scope_zwrite declaring only SV_Position at v0 while deffer_model_flat outputs it at o3).
-			std::vector<uint8_t> patchedPsBytecode;
-			if (effectiveDesc.PS.pShaderBytecode && effectiveDesc.PS.BytecodeLength >= 32)
-			{
-				const D3D12_SHADER_BYTECODE& upstreamBc =
-					effectiveDesc.DS.BytecodeLength ? effectiveDesc.DS :
-					(effectiveDesc.GS.BytecodeLength ? effectiveDesc.GS : effectiveDesc.VS);
-				if (RemapDxbcPsInputRegisters(upstreamBc, effectiveDesc.PS, patchedPsBytecode) && !patchedPsBytecode.empty())
-				{
-					effectiveDesc.PS.pShaderBytecode = patchedPsBytecode.data();
-					effectiveDesc.PS.BytecodeLength = patchedPsBytecode.size();
-				}
-			}
-
 			HRESULT hr = m_device->CreateGraphicsPipelineState(&effectiveDesc, IID_PPV_ARGS(&pso));
 			if (FAILED(hr) || !pso)
 			{
@@ -1271,7 +1957,7 @@ namespace xrDX12
 				if (!devRemoved)
 				{
 					std::lock_guard<std::mutex> lock(m_mutex);
-					m_graphicsPsos.emplace(key, nullptr);
+					m_graphicsPsos.emplace(key, SCachedPso{});
 				}
 				return nullptr;
 			}
@@ -1279,15 +1965,22 @@ namespace xrDX12
 			{
 				std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
 				if (m_pipelineLib && SUCCEEDED(m_pipelineLib->StorePipeline(libName, pso.Get())))
-					m_libDirty = true;
+				{
+					++m_libStoreGen;
+					m_libDirty.store(true, std::memory_order_release);
+				}
 			}
 		}
 
 		std::lock_guard<std::mutex> lock(m_mutex);
 		RecordRecipe(key, desc);
-		++m_builtAtFirstUse;
-		++m_graphicsPsoCount;
-		return m_graphicsPsos.emplace(key, std::move(pso)).first->second.Get();
+		auto [it, inserted] = m_graphicsPsos.emplace(key, SCachedPso{ std::move(pso), libName });
+		if (inserted)
+		{
+			++m_builtAtFirstUse;
+			++m_graphicsPsoCount;
+		}
+		return it->second.pso.Get();
 	}
 
 	ID3D12PipelineState* CDx12PsoCache::GetOrCreateComputePso(const SComputePsoKey& key, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc)
@@ -1299,7 +1992,21 @@ namespace xrDX12
 			std::lock_guard<std::mutex> lock(m_mutex);
 			auto it = m_computePsos.find(key);
 			if (it != m_computePsos.end())
-				return it->second.Get();
+			{
+				if (!t_inPsoPrewarm)
+				{
+					auto rit = m_computeRecipes.find(key);
+					if (rit != m_computeRecipes.end() && rit->second.lastUsedSessionId != m_sessionId)
+					{
+						rit->second.lastUsedSessionId = m_sessionId;
+						if (m_activeShaderSetHash != 0)
+							rit->second.shaderSetHash = m_activeShaderSetHash;
+						m_recipesDirty = true;
+						++m_recipesGen;
+					}
+				}
+				return it->second.pso.Get();
+			}
 		}
 
 		ComPtr<ID3D12PipelineState> pso;
@@ -1327,34 +2034,52 @@ namespace xrDX12
 			{
 				std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
 				if (m_pipelineLib && SUCCEEDED(m_pipelineLib->StorePipeline(libName, pso.Get())))
-					m_libDirty = true;
+				{
+					++m_libStoreGen;
+					m_libDirty.store(true, std::memory_order_release);
+				}
 			}
 		}
 
 		std::lock_guard<std::mutex> lock(m_mutex);
-		++m_builtAtFirstUse;
-		++m_computePsoCount;
-		return m_computePsos.emplace(key, std::move(pso)).first->second.Get();
+		RecordComputeRecipe(key);
+		auto [it, inserted] = m_computePsos.emplace(key, SCachedPso{ std::move(pso), libName });
+		if (inserted)
+		{
+			++m_builtAtFirstUse;
+			++m_computePsoCount;
+		}
+		return it->second.pso.Get();
 	}
 
 	ID3D12PipelineState* CDx12PsoCache::GetOrCreateMeshShaderPso(const SMeshShaderPsoKey& key, const SMeshShaderPsoDesc& desc)
 	{
-		if (!m_device || !desc.pRootSignature || !desc.MS.pShaderBytecode || desc.MS.BytecodeLength == 0)
+		if (!m_device || CDx12Device::Instance().IsDeviceRemoved() ||
+			!desc.pRootSignature || !desc.MS.pShaderBytecode || desc.MS.BytecodeLength == 0)
 			return nullptr;
 
-		std::lock_guard<std::mutex> lock(m_mutex);
-		auto it = m_meshPsos.find(key);
-		if (it != m_meshPsos.end())
-			return it->second.Get();
-
-		ComPtr<ID3D12Device2> dev2;
-		if (FAILED(m_device->QueryInterface(IID_PPV_ARGS(&dev2))) || !dev2)
 		{
-			m_meshPsos.emplace(key, nullptr);
-			return nullptr;
+			std::lock_guard<std::mutex> lock(m_mutex);
+			auto it = m_meshPsos.find(key);
+			if (it != m_meshPsos.end())
+			{
+				if (!t_inPsoPrewarm)
+				{
+					auto rit = m_meshRecipes.find(key);
+					if (rit != m_meshRecipes.end() && rit->second.lastUsedSessionId != m_sessionId)
+					{
+						rit->second.lastUsedSessionId = m_sessionId;
+						if (m_activeShaderSetHash != 0)
+							rit->second.shaderSetHash = m_activeShaderSetHash;
+						m_recipesDirty = true;
+						++m_recipesGen;
+					}
+				}
+				return it->second.pso.Get();
+			}
 		}
 
-		// Build standard 8-byte-aligned D3D12_PIPELINE_STATE_STREAM_DESC for AS + MS + PS
+		// Build standard 8-byte-aligned D3D12_PIPELINE_STATE_STREAM_DESC for AS + MS + PS (unlocked)
 		struct alignas(void*) SSubRootSig     { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE t = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE; ID3D12RootSignature* v = nullptr; };
 		struct alignas(void*) SSubAS          { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE t = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS; D3D12_SHADER_BYTECODE v{}; };
 		struct alignas(void*) SSubMS          { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE t = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS; D3D12_SHADER_BYTECODE v{}; };
@@ -1399,17 +2124,62 @@ namespace xrDX12
 		streamDesc.pPipelineStateSubobjectStream = &stream;
 
 		ComPtr<ID3D12PipelineState> pso;
-		const HRESULT hr = dev2->CreatePipelineState(&streamDesc, IID_PPV_ARGS(&pso));
-		if (FAILED(hr) || !pso)
+		wchar_t libName[64];
+		swprintf_s(libName, L"M_%016llX_%016llX",
+			static_cast<unsigned long long>(SMeshKeyHash{}(key)),
+			static_cast<unsigned long long>(key.renderStateHash));
+
+		if (m_pipelineLib)
 		{
-			Msg("! [DX12] CreatePipelineState(MeshShader AS/MS) failed: hr=0x%08X", hr);
-			m_meshPsos.emplace(key, nullptr);
-			return nullptr;
+			std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
+			if (m_pipelineLib)
+				m_pipelineLib->LoadPipeline(libName, &streamDesc, IID_PPV_ARGS(&pso));
 		}
 
-		ID3D12PipelineState* raw = pso.Get();
-		m_meshPsos.emplace(key, std::move(pso));
-		++m_meshPsoCount;
-		return raw;
+		if (!pso)
+		{
+			ComPtr<ID3D12Device2> dev2;
+			if (FAILED(m_device->QueryInterface(IID_PPV_ARGS(&dev2))) || !dev2)
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_meshPsos.emplace(key, SCachedPso{});
+				return nullptr;
+			}
+
+			const HRESULT hr = dev2->CreatePipelineState(&streamDesc, IID_PPV_ARGS(&pso));
+			if (FAILED(hr) || !pso)
+			{
+				const bool devRemoved = (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET);
+				if (devRemoved && m_device)
+					CDx12Device::Instance().MarkDeviceRemoved(m_device->GetDeviceRemovedReason());
+				Msg("! [DX12] CreatePipelineState(MeshShader AS/MS) failed: hr=0x%08X", hr);
+				if (!devRemoved)
+				{
+					std::lock_guard<std::mutex> lock(m_mutex);
+					m_meshPsos.emplace(key, SCachedPso{});
+				}
+				return nullptr;
+			}
+
+			if (m_pipelineLib)
+			{
+				std::lock_guard<std::mutex> libLock(m_pipelineLibMutex);
+				if (m_pipelineLib && SUCCEEDED(m_pipelineLib->StorePipeline(libName, pso.Get())))
+				{
+					++m_libStoreGen;
+					m_libDirty.store(true, std::memory_order_release);
+				}
+			}
+		}
+
+		std::lock_guard<std::mutex> lock(m_mutex);
+		RecordMeshRecipe(key, desc);
+		auto [it, inserted] = m_meshPsos.emplace(key, SCachedPso{ std::move(pso), libName });
+		if (inserted)
+		{
+			++m_builtAtFirstUse;
+			++m_meshPsoCount;
+		}
+		return it->second.pso.Get();
 	}
 }

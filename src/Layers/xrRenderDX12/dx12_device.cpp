@@ -550,7 +550,8 @@ namespace xrDX12
 		m_height = std::max(height, 1u);
 		m_windowed = windowed;
 		m_debugLayerEnabled = enableDebugLayer;
-		m_deviceRemoved = false;
+		m_dredEnabled = false;
+		m_deviceRemoved.store(false, std::memory_order_release);
 		m_frameActive = false;
 		m_hasPresented.store(false, std::memory_order_release);
 
@@ -583,6 +584,27 @@ namespace xrDX12
 		// Pre-initialize NVIDIA Streamline interposer on NVIDIA GPUs before creating D3D12 device/swapchain
 		if (m_caps.vendorId == 0x10DEu)
 			CStreamlineManager::Instance().InitInterposer(m_adapterDesc);
+
+		// Opt-in D3D12 DRED (Device Removed Extended Data) must be enabled BEFORE D3D12CreateDevice
+		const bool enableDred = (strstr(Core.Params, "-dred") != nullptr) || (ps_r5_dred != 0);
+		if (enableDred)
+		{
+			ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dredSettings;
+			if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dredSettings))) && dredSettings)
+			{
+				dredSettings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+				dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+				ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> dredSettings1;
+				if (SUCCEEDED(dredSettings.As(&dredSettings1)) && dredSettings1)
+					dredSettings1->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+				m_dredEnabled = true;
+				Msg("* [DX12] DRED enabled (-dred / r5_dred): AutoBreadcrumbs + PageFault diagnostics active.");
+			}
+			else
+			{
+				Msg("! [DX12] DRED requested (-dred / r5_dred), but ID3D12DeviceRemovedExtendedDataSettings is unavailable.");
+			}
+		}
 
 		hr = D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&m_device));
 		if (FAILED(hr))
@@ -1196,9 +1218,9 @@ namespace xrDX12
 		m_waitableTokenHeld.store(false, std::memory_order_release);
 		if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
 		{
-			m_deviceRemoved = true;
-			HRESULT reason = m_device ? m_device->GetDeviceRemovedReason() : E_FAIL;
+			const HRESULT reason = m_device ? m_device->GetDeviceRemovedReason() : E_FAIL;
 			Msg("! [DX12] SwapChain::Present returned 0x%08X (DeviceRemovedReason=0x%08X)", hr, reason);
+			MarkDeviceRemoved(reason);
 		}
 
 		const uint64_t signaled = SignalQueue(EQueueType::Direct);
@@ -2160,5 +2182,220 @@ namespace xrDX12
 		}
 		vid_mode_token[cnt - 1].id = -1;
 		vid_mode_token[cnt - 1].name = nullptr;
+	}
+
+	namespace
+	{
+		const char* DredBreadcrumbOpName(D3D12_AUTO_BREADCRUMB_OP op)
+		{
+			switch (op)
+			{
+			case D3D12_AUTO_BREADCRUMB_OP_SETMARKER: return "SetMarker";
+			case D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT: return "BeginEvent";
+			case D3D12_AUTO_BREADCRUMB_OP_ENDEVENT: return "EndEvent";
+			case D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED: return "DrawInstanced";
+			case D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED: return "DrawIndexedInstanced";
+			case D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT: return "ExecuteIndirect";
+			case D3D12_AUTO_BREADCRUMB_OP_DISPATCH: return "Dispatch";
+			case D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION: return "CopyBufferRegion";
+			case D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION: return "CopyTextureRegion";
+			case D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE: return "CopyResource";
+			case D3D12_AUTO_BREADCRUMB_OP_RESOLVESUBRESOURCE: return "ResolveSubresource";
+			case D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW: return "ClearRenderTargetView";
+			case D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW: return "ClearDepthStencilView";
+			case D3D12_AUTO_BREADCRUMB_OP_CLEARUNORDEREDACCESSVIEW: return "ClearUnorderedAccessView";
+			case D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER: return "ResourceBarrier";
+			case D3D12_AUTO_BREADCRUMB_OP_EXECUTEBUNDLE: return "ExecuteBundle";
+			case D3D12_AUTO_BREADCRUMB_OP_RESOLVEQUERYDATA: return "ResolveQueryData";
+			case D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE: return "BuildRTAS";
+			case D3D12_AUTO_BREADCRUMB_OP_COPYRAYTRACINGACCELERATIONSTRUCTURE: return "CopyRTAS";
+			case D3D12_AUTO_BREADCRUMB_OP_DISPATCHRAYS: return "DispatchRays";
+			case D3D12_AUTO_BREADCRUMB_OP_DISPATCHMESH: return "DispatchMesh";
+			case D3D12_AUTO_BREADCRUMB_OP_BARRIER: return "EnhancedBarrier";
+			default: return "Op";
+			}
+		}
+
+		const char* DredAllocTypeName(D3D12_DRED_ALLOCATION_TYPE t)
+		{
+			switch (t)
+			{
+			case D3D12_DRED_ALLOCATION_TYPE_COMMAND_QUEUE: return "CommandQueue";
+			case D3D12_DRED_ALLOCATION_TYPE_COMMAND_ALLOCATOR: return "CommandAllocator";
+			case D3D12_DRED_ALLOCATION_TYPE_PIPELINE_STATE: return "PipelineState";
+			case D3D12_DRED_ALLOCATION_TYPE_COMMAND_LIST: return "CommandList";
+			case D3D12_DRED_ALLOCATION_TYPE_FENCE: return "Fence";
+			case D3D12_DRED_ALLOCATION_TYPE_DESCRIPTOR_HEAP: return "DescriptorHeap";
+			case D3D12_DRED_ALLOCATION_TYPE_HEAP: return "Heap";
+			case D3D12_DRED_ALLOCATION_TYPE_QUERY_HEAP: return "QueryHeap";
+			case D3D12_DRED_ALLOCATION_TYPE_COMMAND_SIGNATURE: return "CommandSignature";
+			case D3D12_DRED_ALLOCATION_TYPE_PIPELINE_LIBRARY: return "PipelineLibrary";
+			case D3D12_DRED_ALLOCATION_TYPE_RESOURCE: return "Resource";
+			case D3D12_DRED_ALLOCATION_TYPE_PASS: return "Pass";
+			default: return "Unknown";
+			}
+		}
+
+		std::string FormatDredName(const char* nameA, const wchar_t* nameW)
+		{
+			if (nameA && nameA[0])
+				return nameA;
+			if (nameW && nameW[0])
+			{
+				const int len = WideCharToMultiByte(CP_UTF8, 0, nameW, -1, nullptr, 0, nullptr, nullptr);
+				if (len > 1)
+				{
+					std::string out(static_cast<size_t>(len), '\0');
+					WideCharToMultiByte(CP_UTF8, 0, nameW, -1, out.data(), len, nullptr, nullptr);
+					if (!out.empty() && out.back() == '\0')
+						out.pop_back();
+					return out;
+				}
+			}
+			return "<unnamed>";
+		}
+	}
+
+	void CDx12Device::MarkDeviceRemoved(HRESULT reason)
+	{
+		if (m_deviceRemoved.exchange(true, std::memory_order_acq_rel))
+			return;
+
+		Msg("! [DX12] Device marked REMOVED (reason=0x%08X) — suppressing further PSO retries.", reason);
+		if (!m_dredEnabled)
+		{
+			Msg("! [DX12] Tip: relaunch with -dred (or set r5_dred 1) to capture GPU DRED breadcrumbs and page-fault diagnostics.");
+			xrLogger::FlushLog();
+			return;
+		}
+
+		DumpDredReport();
+		xrLogger::FlushLog();
+	}
+
+	void CDx12Device::DumpDredReport()
+	{
+		if (!m_device)
+			return;
+
+		Msg("! [DX12-DRED] ==== GPU Device Removed Extended Data Report ====");
+
+		auto dumpBreadcrumbs = [](const auto* headNode, bool hasContexts)
+		{
+			uint32_t nodeIdx = 0;
+			for (const auto* node = headNode; node && nodeIdx < 32u; node = node->pNext, ++nodeIdx)
+			{
+				const uint32_t totalOps = node->BreadcrumbCount;
+				const uint32_t lastCompleted = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0u;
+				const std::string cmdName = FormatDredName(node->pCommandListDebugNameA, node->pCommandListDebugNameW);
+				const std::string queueName = FormatDredName(node->pCommandQueueDebugNameA, node->pCommandQueueDebugNameW);
+
+				Msg("! [DX12-DRED] Breadcrumb[%u] CmdList='%s' Queue='%s' completed=%u/%u%s",
+					nodeIdx, cmdName.c_str(), queueName.c_str(), lastCompleted, totalOps,
+					(lastCompleted < totalOps) ? " <-- IN-FLIGHT/HUNG" : "");
+
+				if (node->pCommandHistory && totalOps > 0)
+				{
+					const uint32_t startOp = (lastCompleted > 4u) ? (lastCompleted - 4u) : 0u;
+					const uint32_t endOp = std::min<uint32_t>(totalOps, lastCompleted + 4u);
+					for (uint32_t opIdx = startOp; opIdx < endOp; ++opIdx)
+					{
+						const D3D12_AUTO_BREADCRUMB_OP op = node->pCommandHistory[opIdx];
+						const char* marker = (opIdx == lastCompleted) ? ">>>" : (opIdx < lastCompleted ? "ok " : "   ");
+						Msg("! [DX12-DRED]   %s [%u] %s (%u)", marker, opIdx, DredBreadcrumbOpName(op), unsigned(op));
+					}
+				}
+				(void)hasContexts;
+			}
+			if (nodeIdx == 0)
+				Msg("! [DX12-DRED] AutoBreadcrumbs: no active breadcrumb nodes reported.");
+		};
+
+		auto dumpAllocList = [](const char* label, const auto* headNode)
+		{
+			uint32_t idx = 0;
+			for (const auto* node = headNode; node && idx < 16u; node = node->pNext, ++idx)
+			{
+				const std::string objName = FormatDredName(node->ObjectNameA, node->ObjectNameW);
+				Msg("! [DX12-DRED]   %s[%u]: '%s' (type=%s)",
+					label, idx, objName.c_str(), DredAllocTypeName(node->AllocationType));
+			}
+			if (idx == 0)
+				Msg("! [DX12-DRED]   %s: <none>", label);
+		};
+
+		ComPtr<ID3D12DeviceRemovedExtendedData1> dred1;
+		if (SUCCEEDED(m_device->QueryInterface(IID_PPV_ARGS(&dred1))) && dred1)
+		{
+			D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 bcOut{};
+			if (SUCCEEDED(dred1->GetAutoBreadcrumbsOutput1(&bcOut)))
+			{
+				dumpBreadcrumbs(bcOut.pHeadAutoBreadcrumbNode, true);
+				uint32_t nodeIdx = 0;
+				for (const D3D12_AUTO_BREADCRUMB_NODE1* node = bcOut.pHeadAutoBreadcrumbNode; node && nodeIdx < 32u; node = node->pNext, ++nodeIdx)
+				{
+					if (node->BreadcrumbContextsCount > 0 && node->pBreadcrumbContexts)
+					{
+						const uint32_t lastCompleted = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0u;
+						const uint32_t ctxCap = std::min<uint32_t>(node->BreadcrumbContextsCount, 8u);
+						for (uint32_t ci = 0; ci < ctxCap; ++ci)
+						{
+							const auto& ctx = node->pBreadcrumbContexts[ci];
+							if (ctx.BreadcrumbIndex + 4u >= lastCompleted && ctx.BreadcrumbIndex <= lastCompleted + 4u && ctx.pContextString)
+							{
+								const std::string ctxStr = FormatDredName(nullptr, ctx.pContextString);
+								Msg("! [DX12-DRED]   Context[%u] op=%u '%s'", nodeIdx, ctx.BreadcrumbIndex, ctxStr.c_str());
+							}
+						}
+					}
+				}
+			}
+			else
+			{
+				Msg("! [DX12-DRED] GetAutoBreadcrumbsOutput1 unavailable.");
+			}
+
+			D3D12_DRED_PAGE_FAULT_OUTPUT1 pfOut{};
+			if (SUCCEEDED(dred1->GetPageFaultAllocationOutput1(&pfOut)))
+			{
+				Msg("! [DX12-DRED] PageFault VA: 0x%016llX", static_cast<unsigned long long>(pfOut.PageFaultVA));
+				dumpAllocList("ExistingAlloc", pfOut.pHeadExistingAllocationNode);
+				dumpAllocList("RecentFreedAlloc", pfOut.pHeadRecentFreedAllocationNode);
+			}
+			else
+			{
+				Msg("! [DX12-DRED] PageFault output unavailable (no GPU page fault or unsupported).");
+			}
+		}
+		else
+		{
+			ComPtr<ID3D12DeviceRemovedExtendedData> dred0;
+			if (SUCCEEDED(m_device->QueryInterface(IID_PPV_ARGS(&dred0))) && dred0)
+			{
+				D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bcOut{};
+				if (SUCCEEDED(dred0->GetAutoBreadcrumbsOutput(&bcOut)))
+					dumpBreadcrumbs(bcOut.pHeadAutoBreadcrumbNode, false);
+				else
+					Msg("! [DX12-DRED] GetAutoBreadcrumbsOutput unavailable.");
+
+				D3D12_DRED_PAGE_FAULT_OUTPUT pfOut{};
+				if (SUCCEEDED(dred0->GetPageFaultAllocationOutput(&pfOut)))
+				{
+					Msg("! [DX12-DRED] PageFault VA: 0x%016llX", static_cast<unsigned long long>(pfOut.PageFaultVA));
+					dumpAllocList("ExistingAlloc", pfOut.pHeadExistingAllocationNode);
+					dumpAllocList("RecentFreedAlloc", pfOut.pHeadRecentFreedAllocationNode);
+				}
+				else
+				{
+					Msg("! [DX12-DRED] PageFault output unavailable (no GPU page fault or unsupported).");
+				}
+			}
+			else
+			{
+				Msg("! [DX12-DRED] Failed to query ID3D12DeviceRemovedExtendedData on removed device.");
+			}
+		}
+
+		Msg("! [DX12-DRED] =================================================");
 	}
 }
