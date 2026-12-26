@@ -36,6 +36,7 @@ extern int ps_r5_unified_skin;
 extern int ps_r5_dlss_rr;
 extern int ps_r5_dlss_fg;
 extern int ps_r5_fsr_fg;
+extern int ps_r5_fg_pip_mode;
 extern int ps_r5_transient_aliasing;
 extern int ps_r5_dxc_compute;
 extern int ps_r5_clustered_deferred;

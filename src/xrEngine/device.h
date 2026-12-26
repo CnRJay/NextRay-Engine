@@ -727,6 +727,7 @@ public:
 	bool m_decoupled_ui_recording = false;
 	bool m_decoupled_pda_pending = false;
 	bool m_pda_3d_active = false;
+	double m_vrr_monitor_hz = 0.0;
 	std::atomic<bool> m_rt_needs_reset{ false };
 
 	ICF void remove_from_seq_parallel(const xr_delegate<void()>& delegate)
@@ -821,6 +822,8 @@ inline bool svp_clear_shared_list(bool svp_first)
 #ifdef ECO_RENDER
 extern ENGINE_API float refresh_rate;
 #endif // ECO_RENDER
+
+extern ENGINE_API BOOL ps_framelimiter_vrr;
 
 extern ENGINE_API bool g_bBenchmark;
 

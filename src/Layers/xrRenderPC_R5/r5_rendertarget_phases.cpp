@@ -3055,14 +3055,48 @@ void CRenderTarget::phase_combine()
 		auto& slMgr = CStreamlineManager::Instance();
 		auto& fsrMgr = CFsr3Manager::Instance();
 
+		// 8-frame PiP FG hysteresis latch: enters immediately when SVP activates, holds for 8 frames
+		// after deactivation so quick ADS taps never flap DLSS-G / FSR FG contexts.
+		const bool svpActiveNow = Device.IsRenderSVPActive();
+		if (svpActiveNow)
+			m_fg_pip_hold_frames = 8;
+		const bool scopedForFg = svpActiveNow || (m_fg_pip_hold_frames > 0);
+		if (!svpActiveNow && m_fg_pip_hold_frames > 0)
+			--m_fg_pip_hold_frames;
+
+		int effectiveDlssFg = slMgr.IsFgDisableRequested() ? 0 : ps_r5_dlss_fg;
+		bool effectiveFsrFg = !fsrMgr.IsFgDisableRequested() && (ps_r5_fsr_fg > 0);
+		if (scopedForFg)
+		{
+			const int pipFgMode = clampr(ps_r5_fg_pip_mode, 0, 4);
+			if (pipFgMode == 1)
+			{
+				effectiveDlssFg = 0;
+				effectiveFsrFg = false;
+			}
+			else if (pipFgMode >= 2)
+			{
+				// Cap semantics: never raise a user's 2x setting up to 3x/4x while scoped,
+				// and preserve eAuto (mode 2, already 2x) when pipFgMode >= 2.
+				if (effectiveDlssFg > 0 && effectiveDlssFg != 2)
+				{
+					const u32 userMult = (effectiveDlssFg >= 3) ? u32(effectiveDlssFg) : 2u;
+					const u32 capMult = std::min(u32(pipFgMode), slMgr.GetMaxDlssGMultiplier());
+					const u32 clampedMult = std::min(userMult, capMult);
+					effectiveDlssFg = (clampedMult <= 2u) ? 1 : int(clampedMult);
+				}
+				// FSR FG is 2x-only; pipFgMode >= 2 keeps FSR FG enabled when ps_r5_fsr_fg > 0.
+			}
+		}
+
 		// Hoist motion vector preparation once for Frame Generation (DLSS-G / FSR FG), then patch
 		// True PIP scope lens pixels with exact Jacobian-inverted SVP world motion vectors so
 		// neither deferred True PIP (ps_r4_upscaler >= 2) nor masked Native/SSFX TAA (<= 1) feeds
 		// unmagnified background or zeroed MVs into Frame Generation.
 		xrDX12::CDx12NativeTexture2D* fgMvTex = nullptr;
 		const bool fgRequested = !_menu_pp && m_native_gfx != nullptr &&
-			((slMgr.IsDlssGSupported() && slMgr.IsReflexActive() && ps_r5_dlss_fg > 0) ||
-			 (fsrMgr.IsFrameGenSupported() && ps_r5_fsr_fg > 0));
+			((slMgr.IsDlssGSupported() && slMgr.IsReflexActive() && effectiveDlssFg > 0) ||
+			 (fsrMgr.IsFrameGenSupported() && effectiveFsrFg));
 		if (fgRequested)
 		{
 			fgMvTex = CNativeUpscalerManager::Instance().GetLastPreparedMvTex();
@@ -3081,7 +3115,7 @@ void CRenderTarget::phase_combine()
 		// 5b. NVIDIA Streamline DX12 DLSS-G Frame Generation (2x/3x/4x MFG, HUD-less backbuffer snapshot before 2D UI)
 		if (slMgr.IsDlssGSupported())
 		{
-			if (ps_r5_dlss_fg > 0 && !_menu_pp && m_native_gfx)
+			if (effectiveDlssFg > 0 && !_menu_pp && m_native_gfx)
 			{
 				auto& dev = xrDX12::CDx12Device::Instance();
 				ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
@@ -3126,7 +3160,7 @@ void CRenderTarget::phase_combine()
 					slConsts.camFwd = RV.vCameraDirection;
 					slConsts.resetHistory = m_taa_seed_history || cameraCutThisFrame;
 
-					slMgr.UpdateFrameGeneration(cmd, ps_r5_dlss_fg,
+					slMgr.UpdateFrameGeneration(cmd, effectiveDlssFg,
 						hudLessRes, D3D12_RESOURCE_STATE_COMMON,
 						depthRes, D3D12_RESOURCE_STATE_COMMON,
 						mvTex->GetResource(), D3D12_RESOURCE_STATE_COMMON,
@@ -3156,7 +3190,7 @@ void CRenderTarget::phase_combine()
 		// 5c. AMD FidelityFX FSR SDK v2.4.0 Frame Generation (mutually exclusive with DLSS-G)
 		if (fsrMgr.IsFrameGenSupported())
 		{
-			const bool wantFsrFg = (ps_r5_fsr_fg > 0 && !slMgr.IsDlssGActive() && !_menu_pp && m_native_gfx != nullptr);
+			const bool wantFsrFg = (effectiveFsrFg && !slMgr.IsDlssGActive() && !_menu_pp && m_native_gfx != nullptr);
 			if (wantFsrFg)
 			{
 				auto& dev = xrDX12::CDx12Device::Instance();

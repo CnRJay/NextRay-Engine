@@ -367,12 +367,18 @@ IRenderDeviceRender::DeviceState dxRenderDeviceRender::GetDeviceState()
 
 void dxRenderDeviceRender::LowLatencyFrameBegin(u32 frameIndex, u32 frameLimitFps)
 {
+	auto& slMgr = CStreamlineManager::Instance();
+	if (slMgr.ConsumeFgDisableRequest())
+		ps_r5_dlss_fg = 0;
+	if (CFsr3Manager::Instance().ConsumeFgDisableRequest())
+		ps_r5_fsr_fg = 0;
+
 	auto& dev = xrDX12::CDx12Device::Instance();
 	if (!dev.IsCreated())
 		return;
 
 	int reflexMode = ps_r4_low_latency;
-	if (ps_r5_dlss_fg > 0 && CStreamlineManager::Instance().IsDlssGSupported() && reflexMode < 1)
+	if (ps_r5_dlss_fg > 0 && slMgr.IsDlssGSupported() && reflexMode < 1)
 		reflexMode = 1;
 
 	const u32 limitUs = (frameLimitFps > 0 && !psDeviceFlags.test(rsVSync)) ? (1000000u / frameLimitFps) : 0u;

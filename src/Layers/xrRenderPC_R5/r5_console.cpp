@@ -59,6 +59,7 @@ int ps_r5_unified_skin = 1;
 int ps_r5_dlss_rr = 0;
 int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
+int ps_r5_fg_pip_mode = 0;
 int ps_r5_transient_aliasing = 1;
 int ps_r5_dxc_compute = 1;
 int ps_r5_clustered_deferred = 1;
@@ -293,6 +294,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_dlss_rr", &ps_r5_dlss_rr, 0, 2);
 	CMD4(CCC_Integer, "r5_dlss_fg", &ps_r5_dlss_fg, 0, 4);
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);
+	CMD4(CCC_Integer, "r5_fg_pip_mode", &ps_r5_fg_pip_mode, 0, 4);
 	CMD4(CCC_Integer, "r5_transient_aliasing", &ps_r5_transient_aliasing, 0, 1);
 	CMD4(CCC_Integer, "r5_dxc_compute", &ps_r5_dxc_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_clustered_deferred", &ps_r5_clustered_deferred, 0, 1);
