@@ -19,7 +19,8 @@ public:
 
 	void Destroy();
 	void PushShockwave(const Fvector& worldPos, float maxRadius, float strength);
-	void Update(const SR5ViewContext& vc, bool allowAsyncCompute = false, ID3D12GraphicsCommandList* overrideCmdList = nullptr);
+	// Returns the async compute fence value if an internal async batch was opened, else 0
+	uint64_t Update(const SR5ViewContext& vc, bool allowAsyncCompute = false, ID3D12GraphicsCommandList* overrideCmdList = nullptr);
 
 	// Hands both field textures over between queues
 	void TransitionToCommon(ID3D12GraphicsCommandList* cmd)

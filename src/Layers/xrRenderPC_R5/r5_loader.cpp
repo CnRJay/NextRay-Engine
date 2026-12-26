@@ -4,6 +4,7 @@
 #include "r5_gpu_tree_cull.h"
 #include "r5_unified_skin.h"
 #include "r5_deferred_decals.h"
+#include "r5_gpu_particles.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -496,6 +497,7 @@ void CRender::level_Unload()
 	CGpuTreeCuller::Instance().UnloadLevel();
 	CUnifiedSkinManager::Instance().UnloadLevel();
 	CDeferredDecalsDX12::Instance().Clear();
+	CGpuParticlesDX12::Instance().Clear();
 
 	GMBase.clear();
 	GMBaseSVP.clear();

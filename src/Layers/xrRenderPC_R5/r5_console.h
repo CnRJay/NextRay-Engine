@@ -40,5 +40,8 @@ extern int ps_r5_transient_aliasing;
 extern int ps_r5_dxc_compute;
 extern int ps_r5_clustered_deferred;
 extern int ps_r5_deferred_decals;
+extern int ps_r5_gpu_particles;
+extern int ps_r5_gpu_particles_max;
+extern int ps_r5_gpu_particles_collide;
 
 void xrRenderR5_initconsole();

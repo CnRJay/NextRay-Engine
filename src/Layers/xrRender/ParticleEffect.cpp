@@ -6,6 +6,9 @@
 #include <tbb/parallel_for.h>
 #include <tbb/blocked_range.h>
 #include "../../xrEngine/IRenderable.h"
+#if defined(USE_DX12)
+#include "../xrRenderPC_R5/r5_gpu_particles.h"
+#endif
 
 #ifndef _EDITOR
 #include <xmmintrin.h>
@@ -205,6 +208,23 @@ void CParticleEffect::OnFrame(u32 frame_dt)
 					break;
 				}
 			}
+#if defined(USE_DX12)
+			if (frame_dt > 0 && m_Def && m_RT_Flags.is(flRT_Playing) && !m_RT_Flags.is(flRT_DefferedStop) &&
+				!m_RT_Flags.is(flRT_HUDmode) && !m_RT_Flags.is(flRT_WeaponFX) &&
+				!(m_Def->m_Flags.is(CPEDef::dfCollision) && m_CollisionCallback != nullptr) &&
+				m_Def->m_Name.size())
+			{
+				const Fvector emitPos = m_RT_Flags.is(flRT_XFORM) ? m_XFORM.c : m_InitialPosition;
+				if (emitPos.distance_to_sqr(RDEVICE.vCameraPosition) <= (65.0f * 65.0f))
+				{
+					CGpuParticlesDX12::Instance().EmitCompanionForPAPI(
+						m_Def->m_Name.c_str(),
+						emitPos,
+						float(frame_dt) * 0.001f,
+						static_cast<u32>(reinterpret_cast<uintptr_t>(this) >> 4));
+				}
+			}
+#endif
 		}
 		else
 		{
@@ -259,6 +279,23 @@ void CParticleEffect::OnFrame(u32 frame_dt)
 			}
 			if (deffered_stop && m_RT_Flags.is(flRT_DefferedStop) && (0 == p_cnt))
 				m_RT_Flags.set(flRT_Playing | flRT_DefferedStop, FALSE);
+#if defined(USE_DX12)
+			if (Device.fTimeDelta > 0.0f && m_Def && m_RT_Flags.is(flRT_Playing) && !m_RT_Flags.is(flRT_DefferedStop) &&
+				!m_RT_Flags.is(flRT_HUDmode) && !m_RT_Flags.is(flRT_WeaponFX) &&
+				!(m_Def->m_Flags.is(CPEDef::dfCollision) && m_CollisionCallback != nullptr) &&
+				m_Def->m_Name.size())
+			{
+				const Fvector emitPos = m_RT_Flags.is(flRT_XFORM) ? m_XFORM.c : m_InitialPosition;
+				if (emitPos.distance_to_sqr(RDEVICE.vCameraPosition) <= (65.0f * 65.0f))
+				{
+					CGpuParticlesDX12::Instance().EmitCompanionForPAPI(
+						m_Def->m_Name.c_str(),
+						emitPos,
+						Device.fTimeDelta,
+						static_cast<u32>(reinterpret_cast<uintptr_t>(this) >> 4));
+				}
+			}
+#endif
 		}
 		else
 		{

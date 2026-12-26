@@ -2089,7 +2089,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		}
 
 		if (!windDone && !svp_pass && Target->m_native_wind && Target->m_native_gfx->HasHiZThisFrame())
-			Target->m_native_wind->Update(Target->m_native_gfx->GetViewContext(), ps_r5_async_compute != 0 && !dxDev.HasPendingAsyncCompute());
+		{
+			const uint64_t windFence = Target->m_native_wind->Update(
+				Target->m_native_gfx->GetViewContext(),
+				ps_r5_async_compute != 0 && !dxDev.HasPendingAsyncCompute());
+			if (windFence != 0)
+				Target->m_asyncAoGiFence = std::max(Target->m_asyncAoGiFence, windFence);
+		}
 
 		const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
 		const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&

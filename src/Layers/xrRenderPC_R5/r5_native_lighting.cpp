@@ -304,3 +304,49 @@ void CNativeLighting::ApplyForwardParticleLighting(
 	DrawFullscreenPS(m_vsFullscreen.get(), m_psForwardLights.get(), cbSlice, {}, rts, 1, nullptr,
 		width, height, srvs, 6, smps, 1, EBlendMode::Additive);
 }
+
+bool CNativeLighting::GetClusterBindings(
+	xrDX12::NativePass::SSrvBind& outLights,
+	xrDX12::NativePass::SSrvBind& outGrid,
+	xrDX12::NativePass::SSrvBind& outIndices,
+	Fvector4& outClusterParams,
+	Fvector4& outClusterDepth) const
+{
+	outClusterParams.set(float(CLUSTER_GRID_X), float(CLUSTER_GRID_Y), float(CLUSTER_GRID_Z), 0.0f);
+	outClusterDepth.set(m_zNear, m_zFar, m_logScale, m_logBias);
+
+	if (!HasClustersThisFrame() ||
+		!m_clusterLightsBuf.IsValid() || !m_clusterGridBuf.IsValid() || !m_clusterIndicesBuf.IsValid())
+	{
+		outLights  = xrDX12::NativePass::SSrvBind::Null();
+		outGrid    = xrDX12::NativePass::SSrvBind::Null();
+		outIndices = xrDX12::NativePass::SSrvBind::Null();
+		return false;
+	}
+
+	outLights = xrDX12::NativePass::SSrvBind::FromSrvOnly(m_clusterLightsBuf.GetSrv());
+	outLights.res = m_clusterLightsBuf.GetResource();
+	outLights.isBuffer = true;
+
+	outGrid = xrDX12::NativePass::SSrvBind::FromSrvOnly(m_clusterGridBuf.GetSrv());
+	outGrid.res = m_clusterGridBuf.GetResource();
+	outGrid.isBuffer = true;
+
+	outIndices = xrDX12::NativePass::SSrvBind::FromSrvOnly(m_clusterIndicesBuf.GetSrv());
+	outIndices.res = m_clusterIndicesBuf.GetResource();
+	outIndices.isBuffer = true;
+
+	outClusterParams.w = float(m_clusterLightCount);
+	return true;
+}
+
+void CNativeLighting::TransitionClustersToSrv(ID3D12GraphicsCommandList* cmd)
+{
+	if (!cmd)
+		return;
+	const D3D12_RESOURCE_STATES srvAll =
+		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	m_clusterLightsBuf.TransitionTo(cmd, srvAll);
+	m_clusterGridBuf.TransitionTo(cmd, srvAll);
+	m_clusterIndicesBuf.TransitionTo(cmd, srvAll);
+}

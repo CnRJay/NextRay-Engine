@@ -10,6 +10,7 @@
 #include "r5_gpu_tree_cull.h"
 #include "r5_unified_skin.h"
 #include "r5_deferred_decals.h"
+#include "r5_gpu_particles.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -62,6 +63,9 @@ int ps_r5_transient_aliasing = 1;
 int ps_r5_dxc_compute = 1;
 int ps_r5_clustered_deferred = 1;
 int ps_r5_deferred_decals = 1;
+int ps_r5_gpu_particles = 1;
+int ps_r5_gpu_particles_max = 65536;
+int ps_r5_gpu_particles_collide = 1;
 
 namespace
 {
@@ -186,6 +190,13 @@ namespace
 			Msg("* [DX12 R5] DeferredDecals: %s (active=%u/%u, typedUAV=%d, shader=%s, dispatches=%u)",
 				ddEnabled ? "ON" : "OFF", ddActive, CDeferredDecalsDX12::MAX_DEFERRED_DECALS,
 				int(ddTypedUav), ddReady ? "READY" : "LAZY", ddDispatches);
+			bool gpEnabled = false, gpReady = false, gpCollide = false;
+			u32 gpCap = 0, gpLast = 0, gpSim = 0, gpDraws = 0;
+			u64 gpTotal = 0;
+			CGpuParticlesDX12::Instance().GetTelemetry(gpEnabled, gpReady, gpCap, gpCollide, gpLast, gpTotal, gpSim, gpDraws);
+			Msg("* [DX12 R5] GpuParticles: %s (cap=%u, collide=%s, shader=%s, spawnedLast=%u, spawnedTotal=%llu, sim=%u, draws=%u)",
+				gpEnabled ? "ON" : "OFF", gpCap, gpCollide ? "ON" : "OFF",
+				gpReady ? "READY" : "LAZY", gpLast, gpTotal, gpSim, gpDraws);
 		}
 	};
 
@@ -213,6 +224,29 @@ namespace
 			xrShaderCompiler::RunValidationSuite();
 		}
 	};
+
+	class CCC_R5GpuParticlesTest final : public IConsole_Command
+	{
+	public:
+		CCC_R5GpuParticlesTest(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+		void Execute(LPCSTR args) override
+		{
+			int count = 1024;
+			int mode = 0;
+			if (args && args[0])
+				sscanf_s(args, "%d %d", &count, &mode);
+			count = std::clamp(count, 1, int(CGpuParticlesDX12::kMaxSpawnsPerFrame));
+			mode = std::clamp(mode, 0, 3);
+
+			Fvector origin;
+			origin.mad(Device.vCameraPosition, Device.vCameraDirection, 4.0f);
+			CGpuParticlesDX12::Instance().SpawnTestBurst(origin, u32(count), u32(mode));
+
+			static const char* const kModeNames[4] = { "embers", "sparks", "smoke", "vortex" };
+			Msg("* [DX12 GpuParticles] Spawned test burst: count=%d mode=%d (%s) at (%.1f, %.1f, %.1f)",
+				count, mode, kModeNames[mode], origin.x, origin.y, origin.z);
+		}
+	};
 }
 
 void xrRenderR5_initconsole()
@@ -229,6 +263,7 @@ void xrRenderR5_initconsole()
 	CMD1(CCC_R5Info, "r5_info");
 	CMD1(CCC_R5MemDump, "r5_mem_dump");
 	CMD1(CCC_R5DxcTest, "r5_dxc_test");
+	CMD1(CCC_R5GpuParticlesTest, "r5_gpu_particles_test");
 	CMD4(CCC_Integer, "r5_async_compute", &ps_r5_async_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_async_ao_gi", &ps_r5_async_ao_gi, 0, 1);
 	CMD4(CCC_Integer, "r5_mesh_shaders", &ps_r5_mesh_shaders, 0, 1);
@@ -262,4 +297,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_dxc_compute", &ps_r5_dxc_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_clustered_deferred", &ps_r5_clustered_deferred, 0, 1);
 	CMD4(CCC_Integer, "r5_deferred_decals", &ps_r5_deferred_decals, 0, 1);
+	CMD4(CCC_Integer, "r5_gpu_particles", &ps_r5_gpu_particles, 0, 1);
+	CMD4(CCC_Integer, "r5_gpu_particles_max", &ps_r5_gpu_particles_max, 16384, 131072);
+	CMD4(CCC_Integer, "r5_gpu_particles_collide", &ps_r5_gpu_particles_collide, 0, 1);
 }

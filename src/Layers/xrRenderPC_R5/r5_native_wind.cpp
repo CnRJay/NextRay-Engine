@@ -127,12 +127,12 @@ bool CNativeWindField::EnsureResources()
 	return true;
 }
 
-void CNativeWindField::Update(const SR5ViewContext& vc, bool allowAsyncCompute, ID3D12GraphicsCommandList* overrideCmdList)
+uint64_t CNativeWindField::Update(const SR5ViewContext& vc, bool allowAsyncCompute, ID3D12GraphicsCommandList* overrideCmdList)
 {
 	if (!ps_r4_native_graphics || !ps_r4_native_wind || ps_r4_native_wind_strength <= 0.001f || vc.isSVP)
-		return;
+		return 0;
 	if (!EnsureResources())
-		return;
+		return 0;
 
 	const float dt = clampr(vc.fDeltaTime, 0.001f, 0.1f);
 	const float actorSpeed = vc.vCameraPos.distance_to(m_prevActorPos) / dt;
@@ -207,12 +207,14 @@ void CNativeWindField::Update(const SR5ViewContext& vc, bool allowAsyncCompute, 
 		xrDX12::NativePass::DispatchCS(m_csWind.get(), cbSlice, {}, srvs, 1, uavs, 1, nullptr, 0, FIELD_RES / 8, FIELD_RES / 8, 1, execCmd);
 	}
 
+	uint64_t asyncFence = 0;
 	if (openedAsync)
 	{
 		m_fieldTex[prevIdx].TransitionTo(execCmd, D3D12_RESOURCE_STATE_COMMON);
 		m_fieldTex[nextIdx].TransitionTo(execCmd, D3D12_RESOURCE_STATE_COMMON);
-		dev.EndAsyncCompute();
+		asyncFence = dev.EndAsyncCompute();
 	}
 
 	m_curIdx = nextIdx;
+	return asyncFence;
 }

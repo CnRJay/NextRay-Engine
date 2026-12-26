@@ -93,6 +93,15 @@ public:
 			: xrDX12::NativePass::SSrvBind::Null();
 	}
 
+	bool GetClusterBindings(
+		xrDX12::NativePass::SSrvBind& outLights,
+		xrDX12::NativePass::SSrvBind& outGrid,
+		xrDX12::NativePass::SSrvBind& outIndices,
+		Fvector4& outClusterParams,
+		Fvector4& outClusterDepth) const;
+
+	void TransitionClustersToSrv(ID3D12GraphicsCommandList* cmd);
+
 private:
 	struct SNativeLightingCB
 	{

@@ -8,6 +8,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_native_lighting.h"
 #include "r5_native_world_gi.h"
 #include "r5_volumetric_froxels.h"
+#include "r5_gpu_particles.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -2355,6 +2356,47 @@ void CRenderTarget::phase_combine()
 		m_native_lighting->ApplyForwardParticleLighting(
 			m_native_gfx->GetViewContext(), gen0Rt, posRt, genTmp, genRt, Width, Height);
 	}
+
+	// 3b2. Native DX12 GPU Compute Particles (Main: simulate + render; SVP: render-only with SVP camera)
+	if (!_menu_pp && ps_r4_native_graphics && ps_r5_gpu_particles && gen0Rt && posRt &&
+		CGpuParticlesDX12::Instance().IsEnabled())
+	{
+		SR5ViewContext particleVc;
+		const SR5ViewContext* pVc = nullptr;
+		if (m_native_gfx && hasHiZ)
+		{
+			pVc = &m_native_gfx->GetViewContext();
+		}
+		else
+		{
+			particleVc.Capture(Width, Height, svp_pass, RImplementation.is_sun());
+			pVc = &particleVc;
+		}
+
+		if (!svp_pass)
+		{
+			if (m_native_wind && m_asyncAoGiFence != 0)
+				syncAsyncFence(m_asyncAoGiFence);
+			if (m_native_lighting && m_native_lighting->HasClustersThisFrame())
+				syncAsyncFence(m_asyncClusterFence);
+		}
+
+		if (CGpuParticlesDX12::Instance().SimulateAndRender(
+			*pVc,
+			gen0Rt,
+			posRt,
+			baseZB,
+			(!svp_pass && m_native_gfx && hasHiZ) ? m_native_gfx->GetHiZTex() : nullptr,
+			!svp_pass ? m_native_wind : nullptr,
+			!svp_pass ? m_native_lighting : nullptr,
+			Width,
+			Height,
+			svp_pass))
+		{
+			gen0_dirty = true;
+		}
+	}
+
 	if (need_upscaler_reactive_delta)
 	{
 		// Capture forward-rendered particles (fire, smoke, gunsmoke, sparks, muzzle flashes, anomalies, glass)
