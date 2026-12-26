@@ -510,6 +510,9 @@ public:
 	// Push world-space explosion / anomaly / muzzle shockwave into GPU wind & fog simulation
 	virtual void PushWindShockwave(const Fvector& worldPos, float maxRadius, float strength) {}
 
+	// Query live SM 6.6 DXR actor luminance exposure in [0, 1] when r5_stealth_dynamic_lights is active
+	virtual bool GetActorLightExposure(float& outExposure) const { return false; }
+
 	// Constructor/destructor
 	virtual ~IRender_interface();
 protected:

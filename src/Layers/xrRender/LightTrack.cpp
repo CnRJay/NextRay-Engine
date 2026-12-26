@@ -4,8 +4,10 @@
 
 #include "stdafx.h"
 #include "LightTrack.h"
+#include "xrRender_console.h"
 #include "../../include/xrRender/RenderVisual.h"
 #include "../../xrEngine/xr_object.h"
+#include <atomic>
 
 #ifdef _EDITOR
 #	include "igame_persistent.h"
@@ -35,6 +37,8 @@ CROS_impl::CROS_impl()
 	hemi_smooth = 0.5f;
 	sun_value = 0.2f;
 	sun_smooth = 0.2f;
+	m_dyn_lum_contrib = 0.0f;
+	m_is_actor = false;
 
 #if RENDER!=R_R1
 	last_position.set(0.0f, 0.0f, 0.0f);
@@ -47,6 +51,55 @@ CROS_impl::CROS_impl()
 	//#else
 	//	MODE				= IRender_ObjectSpecific::TRACE_HEMI + IRender_ObjectSpecific::TRACE_SUN	;
 	//#endif
+}
+
+namespace
+{
+	std::atomic<float> s_dxrActorLum{ 0.0f };
+	std::atomic<u32>   s_dxrActorLumFrame{ 0u };
+	std::atomic<bool>  s_dxrActorLumValid{ false };
+}
+
+void CROS_impl::SetDxrActorLuminance(float lum, u32 frame)
+{
+	s_dxrActorLum.store(clampr(lum, 0.0f, 1.0f), std::memory_order_relaxed);
+	s_dxrActorLumFrame.store(frame, std::memory_order_relaxed);
+	s_dxrActorLumValid.store(true, std::memory_order_release);
+}
+
+void CROS_impl::ResetDxrActorLuminance()
+{
+	s_dxrActorLumValid.store(false, std::memory_order_release);
+}
+
+bool CROS_impl::GetDxrActorLuminance(float& outLum)
+{
+	if (ps_r5_stealth_dynamic_lights == 0 || !s_dxrActorLumValid.load(std::memory_order_acquire))
+		return false;
+	const u32 probeFrame = s_dxrActorLumFrame.load(std::memory_order_relaxed);
+	if ((Device.dwFrame - probeFrame) > 16u)
+		return false;
+	outLum = clampr(s_dxrActorLum.load(std::memory_order_relaxed), 0.0f, 1.0f);
+	return true;
+}
+
+float CROS_impl::get_luminocity()
+{
+	if (ps_r5_stealth_dynamic_lights != 0 && m_is_actor)
+	{
+		float dxrLum = 0.0f;
+		if (GetDxrActorLuminance(dxrLum))
+			return dxrLum;
+	}
+	float result = _max(approximate.x, _max(approximate.y, approximate.z));
+	clamp(result, 0.f, 1.f);
+	if (ps_r5_stealth_dynamic_lights != 0 && m_dyn_lum_contrib > 0.f)
+	{
+		const float dynReinhard = m_dyn_lum_contrib / (1.f + m_dyn_lum_contrib);
+		result = result + (1.f - result) * dynReinhard;
+		clamp(result, 0.f, 1.f);
+	}
+	return result;
 }
 
 void CROS_impl::add(light* source)
@@ -191,6 +244,7 @@ void CROS_impl::update(IRenderable* O)
 	//float	dt			=	Device.fTimeDelta;
 	PROF_EVENT("CROS_impl::update", PROF_CAT(Rendering));
 	CObject* _object = O->dcast_CObject();
+	m_is_actor = (_object != nullptr && g_pGameLevel != nullptr && _object == g_pGameLevel->CurrentViewEntity());
 
 	// select sample, randomize position inside object
 	vis_data& vis = O->renderable.visual->getVisData();
@@ -307,6 +361,8 @@ void CROS_impl::smart_update(IRenderable* O)
 	if (0 == O->renderable.visual) return;
 
 	--ticks_to_update;
+	if (ps_r5_stealth_dynamic_lights != 0 && ticks_to_update > 8)
+		ticks_to_update = 8;
 
 	//	Acquire current position
 	Fvector position;
@@ -451,6 +507,7 @@ void CROS_impl::calc_sky_hemi_value(Fvector& position, CObject* _object)
 
 void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 {
+	m_dyn_lum_contrib = 0.0f;
 	CObject* _object = O->dcast_CObject();
 	float dt = Device.fTimeDelta;
 
@@ -554,5 +611,73 @@ void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 #endif
 		// Sort lights by importance - important for R1-shadows
 		std::sort(lights.begin(), lights.end(), [](const CROS_impl::Light & L1, const CROS_impl::Light & L2) { return L1.energy > L2.energy; });
+
+#if RENDER!=R_R1
+		// Stealth dynamic-light accumulation into a SEPARATE scalar (m_dyn_lum_contrib) so
+		// hemi_value / hemi_cube / get_luminocity_hemi() remain 100% unpolluted (preserves indoor < 0.05 check!).
+		if (ps_r5_stealth_dynamic_lights != 0)
+		{
+			g_SpatialSpaceLights->q_box(lstSpatial, 0, STYPE_LIGHTSOURCE, position, bb_size);
+			float dynAccum = 0.0f;
+			for (u32 o_it = 0; o_it < lstSpatial.size(); ++o_it)
+			{
+				ISpatialShared spatial = lstSpatial[o_it];
+				light* source = (light*)(spatial->dcast_Light());
+				if (!source || source->flags.bStatic || !source->flags.bActive || source->flags.bHudMode)
+					continue;
+				if (source->flags.type != IRender_Light::POINT && source->flags.type != IRender_Light::SPOT)
+					continue;
+
+				const float range = source->range;
+				if (range <= EPS)
+					continue;
+
+				Fvector toPos;
+				toPos.sub(position, source->position);
+				const float distSq = toPos.square_magnitude();
+				const float rangeSq = range * range;
+				if (distSq >= rangeSq)
+					continue;
+
+				const float dist = _sqrt(_max(distSq, 1e-6f));
+				float att = clampr(1.f - distSq / _max(rangeSq, 0.01f), 0.f, 1.f);
+				att *= att;
+
+				if (source->flags.type == IRender_Light::SPOT)
+				{
+					Fvector lToP = toPos;
+					lToP.div(dist);
+					Fvector lDir = source->direction;
+					lDir.normalize_safe();
+					const float halfCone = _max(source->cone * 0.5f, 0.01f);
+					const float cosOuter = _cos(halfCone);
+					const float cosInner = _cos(halfCone * 0.70f);
+					const float spotCos = lDir.dotproduct(lToP);
+					if (spotCos <= cosOuter)
+						continue;
+					const float spotAtt = clampr((spotCos - cosOuter) / _max(cosInner - cosOuter, 1e-4f), 0.f, 1.f);
+					att *= spotAtt * spotAtt;
+				}
+
+				const float colLum =
+					0.2126f * _max(source->color.r, 0.f) +
+					0.7152f * _max(source->color.g, 0.f) +
+					0.0722f * _max(source->color.b, 0.f);
+				const float contrib = colLum * att;
+				if (contrib <= 0.005f)
+					continue;
+
+				if (dist > 0.25f && g_pGameLevel)
+				{
+					Fvector rayDir = toPos;
+					rayDir.div(dist);
+					if (g_pGameLevel->ObjectSpace.RayTest(source->position, rayDir, dist - 0.15f, collide::rqtStatic, nullptr, _object))
+						continue;
+				}
+				dynAccum += contrib;
+			}
+			m_dyn_lum_contrib = dynAccum;
+		}
+#endif
 	}
 }

@@ -10,6 +10,7 @@
 #include "../xrRender/SH_Texture.h"
 
 #include <wrl/client.h>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -318,6 +319,13 @@ public:
 		u32 width,
 		u32 height);
 
+	// SM 6.6 DXR 3-point actor luminance probe (Main viewport only, zero-stall triple-buffered readback)
+	bool DispatchActorLuminanceProbe(
+		ID3D12GraphicsCommandList* cmd,
+		const SR5ViewContext& vc,
+		const Fvector& actorFeetPos);
+	bool GetActorLightExposure(float& outExposure) const;
+
 	bool IsReady() const { return m_asReady && m_shadersReady && m_activeTlasSrv.IsValid(); }
 	bool IsAccelerationStructureReady() const { return m_asReady && m_activeTlasSrv.IsValid(); }
 	bool IsReSTIRReady() const
@@ -421,6 +429,9 @@ private:
 
 	bool EnsureShaders();
 	bool EnsureGuideShader();
+	bool EnsureActorLumProbeShader();
+	bool EnsureActorLumProbeResources();
+	void ReleaseActorLumProbeResources();
 	bool EnsureSizeResources(u32 width, u32 height, bool allowAllocate = true);
 	bool EnsureGuideResources(u32 width, u32 height);
 	bool EnsureReSTIRResources(u32 width, u32 height);
@@ -467,6 +478,8 @@ private:
 	bool m_restirShadersReady = false;
 	bool m_guideShaderAttempted = false;
 	bool m_guideShaderReady = false;
+	bool m_actorLumShaderAttempted = false;
+	bool m_actorLumShaderReady = false;
 	bool m_brdfEcosystemDetected = false;
 	bool m_hasAtmosPbr = false;
 	bool m_hasLinearLights = false;
@@ -589,6 +602,7 @@ private:
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirDenoise;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirApply;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRrGuides;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csActorLumProbe;
 
 	ID3D12PipelineState* m_psoSkin = nullptr;
 	ID3D12PipelineState* m_psoShadows = nullptr;
@@ -614,6 +628,16 @@ private:
 	ID3D12PipelineState* m_psoRestirDenoise = nullptr;
 	ID3D12PipelineState* m_psoRestirApply = nullptr;
 	ID3D12PipelineState* m_psoRrGuides = nullptr;
+	ID3D12PipelineState* m_psoActorLumProbe = nullptr;
+
+	// SM 6.6 Actor Luminance Probe UAV + triple-buffered readback (r5_stealth_dynamic_lights)
+	xrDX12::CDx12NativeBuffer              m_actorLumUavBuf;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_actorLumReadback[xrDX12::kMaxFramesInFlight];
+	bool                                   m_actorLumSlotSubmitted[xrDX12::kMaxFramesInFlight]{};
+	u32                                    m_actorLumLastDispatchFrame = 0u;
+	std::atomic<float>                     m_actorLumExposure{ 0.0f };
+	std::atomic<u32>                       m_actorLumFrame{ 0u };
+	std::atomic<bool>                      m_actorLumValid{ false };
 
 	// Viewport-sized DXR outputs & SVGF ping-pong history buffers
 	std::mutex                   m_resMutex;

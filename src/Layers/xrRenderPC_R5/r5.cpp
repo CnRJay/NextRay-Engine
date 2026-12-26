@@ -1211,6 +1211,11 @@ void CRender::PushWindShockwave(const Fvector& worldPos, float maxRadius, float 
 		TargetMain->m_native_wind->PushShockwave(worldPos, maxRadius, strength);
 }
 
+bool CRender::GetActorLightExposure(float& outExposure) const
+{
+	return CDxrManagerDX12::Instance().GetActorLightExposure(outExposure);
+}
+
 float CRender::GetLiveWindGustFactor() const
 {
 	if (TargetMain && TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())

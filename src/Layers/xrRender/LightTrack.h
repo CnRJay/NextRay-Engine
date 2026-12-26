@@ -70,6 +70,8 @@ private:
 	float hemi_smooth;
 	float sun_value;
 	float sun_smooth;
+	float m_dyn_lum_contrib;
+	bool  m_is_actor;
 
 	Fvector approximate;
 
@@ -83,12 +85,11 @@ private:
 public:
 	virtual void force_mode(u32 mode) { MODE = mode; };
 
-	virtual float get_luminocity()
-	{
-		float result = _max(approximate.x, _max(approximate.y, approximate.z));
-		clamp(result, 0.f, 1.f);
-		return (result);
-	};
+	static void SetDxrActorLuminance(float lum, u32 frame);
+	static void ResetDxrActorLuminance();
+	static bool GetDxrActorLuminance(float& outLum);
+
+	virtual float get_luminocity();
 	virtual float get_luminocity_hemi() { return get_hemi(); }
 	virtual float* get_luminocity_hemi_cube() { return hemi_cube_smooth; }
 

@@ -114,6 +114,26 @@ namespace
 		Fmatrix mInvView;
 	};
 
+	struct alignas(16) SActorLumProbeCB
+	{
+		Fvector4 vSamplePos0;
+		Fvector4 vSamplePos1;
+		Fvector4 vSamplePos2;
+		Fvector4 vAmbientParams;
+	};
+	static_assert(sizeof(SActorLumProbeCB) == 64 && (sizeof(SActorLumProbeCB) % 16) == 0,
+		"SActorLumProbeCB must match HLSL layout");
+
+	struct alignas(16) SActorLumProbeResult
+	{
+		float exposure;
+		float sunVis;
+		float dynLum;
+		float pad;
+	};
+	static_assert(sizeof(SActorLumProbeResult) == 16,
+		"SActorLumProbeResult must match 16-byte HLSL ActorLumProbeOut");
+
 	constexpr D3D12_RESOURCE_STATES kSrvAll =
 		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
@@ -586,6 +606,190 @@ bool CDxrManagerDX12::EnsureGuideShader()
 		return true;
 	}
 	return false;
+}
+
+bool CDxrManagerDX12::EnsureActorLumProbeShader()
+{
+	if (m_actorLumShaderReady)
+		return true;
+	if (m_actorLumShaderAttempted)
+		return false;
+	m_actorLumShaderAttempted = true;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	const auto& caps = dev.GetCaps();
+	if (!dev.IsCreated() || !caps.supportsRaytracing11 || !caps.supportsShaderModel66 ||
+		!dev.GetDevice5() || !xrShaderCompiler::IsDxcAvailable())
+	{
+		return false;
+	}
+
+	if (CompileBindlessComputePso("native_actor_lum_probe.hlsl", "CSMain", m_csActorLumProbe, m_psoActorLumProbe))
+	{
+		m_actorLumShaderReady = true;
+		Msg("* [DX12 DXR 1.1] SM 6.6 Actor Luminance Probe compiled & READY.");
+		return true;
+	}
+
+	Msg("~ [DX12 DXR 1.1] SM 6.6 Actor Luminance Probe compile failed; falling back to CPU LightTrack.");
+	return false;
+}
+
+bool CDxrManagerDX12::EnsureActorLumProbeResources()
+{
+	bool allReady = m_actorLumUavBuf.IsValid();
+	for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+		allReady = allReady && (m_actorLumReadback[i] != nullptr);
+	if (allReady)
+		return true;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	if (!dev.IsCreated() || !dev.GetDevice())
+		return false;
+
+	if (!m_actorLumUavBuf.IsValid())
+	{
+		if (!m_actorLumUavBuf.CreateStructured("DxrActorLumProbeOut", 1u, sizeof(SActorLumProbeResult), true))
+			return false;
+	}
+
+	for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+	{
+		if (!m_actorLumReadback[i])
+		{
+			if (!CreateReadbackBuffer(dev.GetDevice(), 256ull, m_actorLumReadback[i]))
+			{
+				ReleaseActorLumProbeResources();
+				return false;
+			}
+			m_actorLumSlotSubmitted[i] = false;
+		}
+	}
+	return true;
+}
+
+void CDxrManagerDX12::ReleaseActorLumProbeResources()
+{
+	m_actorLumUavBuf.Destroy();
+	for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+	{
+		m_actorLumReadback[i].Reset();
+		m_actorLumSlotSubmitted[i] = false;
+	}
+	m_actorLumValid.store(false, std::memory_order_release);
+	CROS_impl::ResetDxrActorLuminance();
+}
+
+bool CDxrManagerDX12::DispatchActorLuminanceProbe(
+	ID3D12GraphicsCommandList* cmd,
+	const SR5ViewContext& vc,
+	const Fvector& actorFeetPos)
+{
+	if (!cmd || vc.isSVP || ps_r5_stealth_dynamic_lights == 0 || !IsAccelerationStructureReady())
+		return false;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	if (!dev.IsCreated() || !dev.IsFrameActive())
+		return false;
+
+	if (!EnsureActorLumProbeShader() || !EnsureActorLumProbeResources())
+		return false;
+
+	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+	if (!bindlessRS || !m_psoActorLumProbe)
+		return false;
+
+	PROF_EVENT("CDxrManagerDX12::DispatchActorLuminanceProbe", PROF_CAT(Rendering));
+
+	const u32 slot = dev.GetFrameIndex() % xrDX12::kMaxFramesInFlight;
+
+	// If probe was paused/toggled off for > 8 frames, discard stale pre-toggle readback slots
+	if (m_actorLumLastDispatchFrame != 0u && (vc.frameIndex - m_actorLumLastDispatchFrame) > 8u)
+	{
+		for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+			m_actorLumSlotSubmitted[i] = false;
+		m_actorLumValid.store(false, std::memory_order_release);
+		CROS_impl::ResetDxrActorLuminance();
+	}
+	m_actorLumLastDispatchFrame = vc.frameIndex;
+
+	// 1. Non-blocking readback of slot written kMaxFramesInFlight frames ago
+	//    (guaranteed completed by WaitForFrameSlot in BeginFrame -> ZERO GPU stall!)
+	if (m_actorLumSlotSubmitted[slot] && m_actorLumReadback[slot])
+	{
+		void* mapped = nullptr;
+		D3D12_RANGE readRange{ 0, sizeof(SActorLumProbeResult) };
+		if (SUCCEEDED(m_actorLumReadback[slot]->Map(0, &readRange, &mapped)) && mapped)
+		{
+			SActorLumProbeResult res{};
+			std::memcpy(&res, mapped, sizeof(res));
+			D3D12_RANGE writeRange{ 0, 0 };
+			m_actorLumReadback[slot]->Unmap(0, &writeRange);
+			if (std::isfinite(res.exposure))
+			{
+				const float clamped = clampr(res.exposure, 0.0f, 1.0f);
+				m_actorLumExposure.store(clamped, std::memory_order_release);
+				m_actorLumFrame.store(vc.frameIndex, std::memory_order_release);
+				m_actorLumValid.store(true, std::memory_order_release);
+				CROS_impl::SetDxrActorLuminance(clamped, vc.frameIndex);
+			}
+		}
+	}
+
+	// 2. Dispatch single-thread (1,1,1) SM 6.6 DXR 3-point actor probe
+	SActorLumProbeCB probeCb{};
+	probeCb.vSamplePos0.set(actorFeetPos.x, actorFeetPos.y + 0.40f, actorFeetPos.z, 1.0f / 3.0f);
+	probeCb.vSamplePos1.set(actorFeetPos.x, actorFeetPos.y + 1.00f, actorFeetPos.z, 1.0f / 3.0f);
+	probeCb.vSamplePos2.set(actorFeetPos.x, actorFeetPos.y + 1.65f, actorFeetPos.z, 1.0f / 3.0f);
+
+	const float ambLum =
+		0.2126f * _max(vc.vAmbientColor.x, 0.0f) +
+		0.7152f * _max(vc.vAmbientColor.y, 0.0f) +
+		0.0722f * _max(vc.vAmbientColor.z, 0.0f);
+	const float hemiLum =
+		0.2126f * _max(vc.vHemiColor.x, 0.0f) +
+		0.7152f * _max(vc.vHemiColor.y, 0.0f) +
+		0.0722f * _max(vc.vHemiColor.z, 0.0f);
+	probeCb.vAmbientParams.set(ambLum, hemiLum * 0.55f, 1.0f, 1.0f);
+
+	const auto probeSlice = xrDX12::NativePass::UploadCB(&probeCb, sizeof(probeCb));
+	const SDxrSceneCB sceneCb = BuildSceneCB(vc, nullptr);
+	const auto sceneSlice = xrDX12::NativePass::UploadCB(&sceneCb, sizeof(sceneCb));
+	if (!probeSlice.IsValid() || !sceneSlice.IsValid())
+		return false;
+
+	m_actorLumUavBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	dev.FlushBarriers(cmd);
+
+	uint32_t rc[16]{};
+	rc[0] = m_activeTlasSrv.index;
+	rc[1] = m_actorLumUavBuf.GetUav().index;
+	rc[2] = 3u;
+	rc[3] = 0u;
+
+	cmd->SetComputeRootSignature(bindlessRS);
+	cmd->SetPipelineState(m_psoActorLumProbe);
+	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetComputeRootConstantBufferView(1, probeSlice.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+	cmd->Dispatch(1u, 1u, 1u);
+
+	m_actorLumUavBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	dev.FlushBarriers(cmd);
+	cmd->CopyBufferRegion(m_actorLumReadback[slot].Get(), 0, m_actorLumUavBuf.GetResource(), 0, sizeof(SActorLumProbeResult));
+	m_actorLumSlotSubmitted[slot] = true;
+	return true;
+}
+
+bool CDxrManagerDX12::GetActorLightExposure(float& outExposure) const
+{
+	if (ps_r4_native_graphics == 0 || ps_r5_stealth_dynamic_lights == 0 || !m_actorLumValid.load(std::memory_order_acquire))
+		return false;
+	const u32 probeFrame = m_actorLumFrame.load(std::memory_order_acquire);
+	if ((Device.dwFrame - probeFrame) > 16u)
+		return false;
+	outExposure = clampr(m_actorLumExposure.load(std::memory_order_acquire), 0.0f, 1.0f);
+	return true;
 }
 
 bool CDxrManagerDX12::EnsureSharcResources()
@@ -1610,7 +1814,7 @@ void CDxrManagerDX12::SetLevelGeometry(SDxrLevelGeometry&& geometry)
 
 void CDxrManagerDX12::EnsureLevelAS()
 {
-	if (!ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain) || m_asReady || m_pendingGeometry.models.empty())
+	if (!ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain && !ps_r5_stealth_dynamic_lights) || m_asReady || m_pendingGeometry.models.empty())
 		return;
 
 	// Taken out first: the build unloads the old level, which also drops pending geometry
@@ -1847,7 +2051,7 @@ void CDxrManagerDX12::UpdateDynamicTLAS(std::vector<SDxrDynamicInstance>& dynIns
 	m_activeTlasSrv = m_tlasSrv;
 	m_activeAlphaTest = false;
 
-	if (!m_asReady || !ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain) || !ps_r5_dxr_dynamic_tlas)
+	if (!m_asReady || !ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain && !ps_r5_stealth_dynamic_lights) || !ps_r5_dxr_dynamic_tlas)
 		return;
 
 	auto& dev = xrDX12::CDx12Device::Instance();
@@ -3538,6 +3742,7 @@ void CDxrManagerDX12::UnloadLevel()
 	InvalidateHistory();
 	m_triCount = 0;
 	m_asTotalBytes = 0;
+	ReleaseActorLumProbeResources();
 	ReleaseSizeResources();
 	ReleaseGuideResources();
 }
@@ -3546,6 +3751,10 @@ void CDxrManagerDX12::OnDeviceResetBegin()
 {
 	InvalidateHistory();
 	m_prevCamPosValid = false;
+	for (u32 i = 0; i < xrDX12::kMaxFramesInFlight; ++i)
+		m_actorLumSlotSubmitted[i] = false;
+	m_actorLumValid.store(false, std::memory_order_release);
+	CROS_impl::ResetDxrActorLuminance();
 	ReleaseSizeResources();
 	ReleaseGuideResources();
 }
@@ -3553,6 +3762,7 @@ void CDxrManagerDX12::OnDeviceResetBegin()
 void CDxrManagerDX12::Destroy()
 {
 	UnloadLevel();
+	ReleaseActorLumProbeResources();
 	ReleaseSizeResources();
 	ReleaseGuideResources();
 	m_csSkin.reset();
@@ -3579,6 +3789,7 @@ void CDxrManagerDX12::Destroy()
 	m_csRestirDenoise.reset();
 	m_csRestirApply.reset();
 	m_csRrGuides.reset();
+	m_csActorLumProbe.reset();
 	m_psoSkin = nullptr;
 	m_psoShadows = nullptr;
 	m_psoShadowsTemporal = nullptr;
@@ -3603,12 +3814,15 @@ void CDxrManagerDX12::Destroy()
 	m_psoRestirDenoise = nullptr;
 	m_psoRestirApply = nullptr;
 	m_psoRrGuides = nullptr;
+	m_psoActorLumProbe = nullptr;
 	m_shadersAttempted = false;
 	m_shadersReady = false;
 	m_restirShadersReady = false;
 	m_brdfEcosystemDetected = false;
 	m_guideShaderAttempted = false;
 	m_guideShaderReady = false;
+	m_actorLumShaderAttempted = false;
+	m_actorLumShaderReady = false;
 }
 
 void CDxrManagerDX12::GetTelemetry(

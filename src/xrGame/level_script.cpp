@@ -40,6 +40,7 @@
 #include "alife_object_registry.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "hudmanager.h"
+#include "../Layers/xrRender/xrRender_console.h"
 #include "ui\UIMainIngameWnd.h"
 #include "ui\UIHudStatesWnd.h"
 #include "ui\UIPdaWnd.h"
@@ -414,6 +415,23 @@ float rain_hemi()
 		}
 		return 0;
 	}
+}
+
+float actor_light_exposure()
+{
+	if (ps_r5_stealth_dynamic_lights != 0 && ::Render)
+	{
+		float dxrExposure = 0.0f;
+		if (::Render->GetActorLightExposure(dxrExposure))
+			return clampr(dxrExposure, 0.0f, 1.0f);
+	}
+	if (g_pGameLevel)
+	{
+		CObject* E = g_pGameLevel->CurrentViewEntity();
+		if (E && E->renderable_ROS())
+			return clampr(E->renderable_ROS()->get_luminocity(), 0.0f, 1.0f);
+	}
+	return 0.0f;
 }
 
 u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distance)
@@ -3578,6 +3596,7 @@ void CLevel::script_register(lua_State* L)
 			def("rain_wetness", rain_wetness),
 			def("set_rain_wetness", set_rain_wetness),
 			def("rain_hemi", rain_hemi),
+			def("actor_light_exposure", actor_light_exposure),
 			def("patrol_path_exists", patrol_path_exists),
 			def("vertex_position", vertex_position),
 			def("name", get_name),

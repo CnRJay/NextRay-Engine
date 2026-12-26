@@ -572,6 +572,10 @@ extern ECORE_API int ps_r__device_state_interval;
 extern ECORE_API int ps_r__cb_dirty_list;
 // Lightweight 1 Hz CSV soak telemetry logger ($logs$\soak_{dx12|dx11}_*.csv)
 extern ECORE_API int ps_r__soak_log;
+// Stealth dynamic-light awareness & SM 6.6 DXR actor luminance probe (0 = vanilla, 1 = dynamic lights + DXR probe)
+extern ECORE_API int ps_r5_stealth_dynamic_lights;
+// Optional minimal HUD light exposure meter (0 = off, 1 = on)
+extern ECORE_API int ps_hud_light_meter;
 
 extern void xrRender_initconsole();
 extern BOOL xrRender_test_hw();

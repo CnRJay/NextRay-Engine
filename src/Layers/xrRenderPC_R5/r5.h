@@ -313,6 +313,8 @@ public:
 	bool    m_rt_svp = false;
 	bool    m_rt_rain = false;
 	bool    m_rt_defer_occq = false;
+	Fvector m_rt_actor_feet_pos{ 0.f, 0.f, 0.f };
+	bool    m_rt_has_actor_feet_pos = false;
 	xr_vector<light*> m_rt_occq_lights;
 	xr_vector<u8> m_rt_sun_needs_render;
 	xr_vector<u8> m_rt_sun_skipped_cascades;
@@ -343,6 +345,7 @@ public:
 
 	float GetLiveWindGustFactor() const;
 	void PushWindShockwave(const Fvector& worldPos, float maxRadius, float strength) override;
+	bool GetActorLightExposure(float& outExposure) const override;
 
 	// HW-occlusion culling
 	IC u32 occq_begin(u32& ID) { return HWOCC.occq_begin(ID); }

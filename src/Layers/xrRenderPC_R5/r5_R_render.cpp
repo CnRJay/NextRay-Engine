@@ -608,6 +608,15 @@ void CRender::ExtractFrame()
 	m_rt_bSUN = FALSE;
 	m_rt_svp = false;
 	m_rt_rain = false;
+	m_rt_has_actor_feet_pos = false;
+	if (g_pGameLevel)
+	{
+		if (CObject* viewEnt = g_pGameLevel->CurrentViewEntity())
+		{
+			m_rt_actor_feet_pos = viewEnt->Position();
+			m_rt_has_actor_feet_pos = true;
+		}
+	}
 
 	// Safe quiescent window: drain any deferred light/visual deletions from prior frame
 	{
@@ -2276,6 +2285,31 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				CDxrManagerDX12::Instance().UpdateWorldLights(
 					s_frameDxrWorldLights.empty() ? nullptr : s_frameDxrWorldLights.data(),
 					static_cast<u32>(s_frameDxrWorldLights.size()));
+			}
+		}
+		if (!svp_pass && ps_r5_stealth_dynamic_lights != 0 &&
+			CDxrManagerDX12::Instance().IsAccelerationStructureReady())
+		{
+			if (!dxrPrepared)
+			{
+				dxrPrepared = CDxrManagerDX12::Instance().PrepareFrame(Target->Width, Target->Height, Device.m_rt_view.dwFrame, false);
+				if (dxrPrepared)
+				{
+					CDxrManagerDX12::Instance().CheckCameraCut(Target->m_native_gfx->GetViewContext().vCameraPos);
+					CDxrManagerDX12::Instance().UpdateDynamicTLAS(s_frameDxrDynInsts, Device.m_rt_view.dwFrame);
+					CDxrManagerDX12::Instance().UpdateWorldLights(
+						s_frameDxrWorldLights.empty() ? nullptr : s_frameDxrWorldLights.data(),
+						static_cast<u32>(s_frameDxrWorldLights.size()));
+				}
+			}
+			if (dxrPrepared)
+			{
+				const SR5ViewContext& probeVc = Target->m_native_gfx->GetViewContext();
+				const Fvector actorFeetPos = m_rt_has_actor_feet_pos
+					? m_rt_actor_feet_pos
+					: Fvector().set(probeVc.vCameraPos.x, probeVc.vCameraPos.y - 1.5f, probeVc.vCameraPos.z);
+				CDxrManagerDX12::Instance().DispatchActorLuminanceProbe(
+					dxDev.GetCommandList(), probeVc, actorFeetPos);
 			}
 		}
 		const bool fullDxrReady = (anyDxrWanted && dxrPrepared);

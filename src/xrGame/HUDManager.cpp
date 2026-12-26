@@ -25,6 +25,7 @@
 #include "UI3dStatic.h"
 
 #include "GametaskManager.h"
+#include "../Layers/xrRender/xrRender_console.h"
 
 extern CUIGameCustom* CurrentGameUI()
 {
@@ -306,6 +307,34 @@ void CHUDManager::RenderUI()
 	}
 
 	m_pHUDTarget->Render();
+
+	if (ps_hud_light_meter != 0 && !Device.Paused() && psHUD_Flags.is(HUD_DRAW) && g_pGameLevel)
+	{
+		CObject* viewEnt = g_pGameLevel->CurrentViewEntity();
+		if (viewEnt && viewEnt->renderable_ROS())
+		{
+			float exposure = 0.0f;
+			const bool isDxr = (ps_r5_stealth_dynamic_lights != 0 && ::Render &&
+				::Render->GetActorLightExposure(exposure));
+			if (!isDxr)
+				exposure = clampr(viewEnt->renderable_ROS()->get_luminocity(), 0.0f, 1.0f);
+
+			CGameFont* pFont = UI().Font().pFontStat;
+			if (pFont)
+			{
+				const u32 pct = static_cast<u32>(clampr(exposure * 100.0f + 0.5f, 0.0f, 100.0f));
+				const u32 col = (exposure < 0.25f) ? 0xD078A8FFu
+					: ((exposure < 0.60f) ? 0xE0FFD066u : 0xF0FFF4CCu);
+				Fvector2 pos;
+				pos.set(16.0f, UI_BASE_HEIGHT - 44.0f);
+				UI().ClientToScreenScaled(pos);
+				pFont->SetColor(col);
+				pFont->SetAligment(CGameFont::alLeft);
+				pFont->Out(pos.x, pos.y, "LIGHT: %u%% [%s]", pct, isDxr ? "DXR" : "CPU");
+				pFont->OnRender();
+			}
+		}
+	}
 
 	if (Device.Paused() && bShowPauseString)
 	{

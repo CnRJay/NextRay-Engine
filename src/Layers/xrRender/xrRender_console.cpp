@@ -639,6 +639,8 @@ int ps_r__sun_grass_cull = 1;
 int ps_r__grass_smap_element = 1;
 int ps_r__cb_dirty_list = 1;
 int ps_r__soak_log = 0;
+int ps_r5_stealth_dynamic_lights = 0;
+int ps_hud_light_meter = 0;
 
 //AVO: detail draw radius
 Flags32 ps_common_flags = {0}; // r1-only
@@ -2627,6 +2629,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__grass_smap_element", &ps_r__grass_smap_element, 0, 1);
 	CMD4(CCC_Integer, "r__cb_dirty_list", &ps_r__cb_dirty_list, 0, 2);
 	CMD4(CCC_Integer, "r__soak_log", &ps_r__soak_log, 0, 1);
+	CMD4(CCC_Integer, "r5_stealth_dynamic_lights", &ps_r5_stealth_dynamic_lights, 0, 1);
+	CMD4(CCC_Integer, "hud_light_meter", &ps_hud_light_meter, 0, 1);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio
 	CMD3(CCC_Mask, "r__no_scale_on_fade", &psDeviceFlags2, rsNoScale); //Alundaio

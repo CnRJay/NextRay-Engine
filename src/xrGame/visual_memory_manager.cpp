@@ -27,6 +27,7 @@
 #include "client_spawn_manager.h"
 #include "memory_manager.h"
 #include "ai/monsters/basemonster/base_monster.h"
+#include "../Layers/xrRender/xrRender_console.h"
 
 float g_ai_vision_speed_boost = 1.0f;
 
@@ -345,7 +346,16 @@ float CVisualMemoryManager::object_luminocity(const CGameObject* game_object) co
 {
 	if (!smart_cast<CEntityAlive const*>(game_object)) //Alundaio
 		return (1.f);
-	float luminocity = const_cast<CGameObject*>(game_object)->ROS()->get_luminocity();
+	float luminocity = 0.f;
+	bool usedDxr = false;
+	if (ps_r5_stealth_dynamic_lights != 0 && ::Render && g_pGameLevel &&
+		game_object == g_pGameLevel->CurrentViewEntity())
+	{
+		usedDxr = ::Render->GetActorLightExposure(luminocity);
+	}
+	if (!usedDxr)
+		luminocity = const_cast<CGameObject*>(game_object)->ROS()->get_luminocity();
+	clamp(luminocity, 0.f, 1.f);
 	float power = log(luminocity > .001f ? luminocity : .001f) * current_state().m_luminocity_factor;
 	return (exp(power));
 }
