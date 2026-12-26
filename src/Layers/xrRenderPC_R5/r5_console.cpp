@@ -44,6 +44,8 @@ int ps_r5_dxr_gi_replace = 1;
 float ps_r5_dxr_gi_boost = 1.0f;
 float ps_r5_dxr_gi_bounce = 1.35f;
 int ps_r5_dxr_dyn_lights = 1;
+int ps_r5_dxr_restir_di = 1;
+int ps_r5_dxr_restir_spatial = 3;
 int ps_r5_dxr_dynamic_tlas = 1;
 int ps_r5_dxr_quality = 1;
 int ps_r5_gpu_driven_gbuf = 1;
@@ -85,11 +87,11 @@ namespace
 
 			bool dxrReady = false;
 			u32 dxrTris = 0, dxrShDisp = 0, dxrAoDisp = 0, dxrReflDisp = 0, dxrGiDisp = 0;
-			u32 dxrSharcDisp = 0, dxrDynLDisp = 0, dxrDynInsts = 0, dxrMatCount = 0;
+			u32 dxrSharcDisp = 0, dxrDynLDisp = 0, dxrRestirDisp = 0, dxrDynInsts = 0, dxrMatCount = 0;
 			uint64_t dxrBytes = 0;
 			CDxrManagerDX12::Instance().GetTelemetry(
 				dxrReady, dxrTris, dxrBytes, dxrShDisp, dxrAoDisp, &dxrReflDisp, &dxrGiDisp,
-				&dxrSharcDisp, &dxrDynLDisp, &dxrDynInsts, &dxrMatCount);
+				&dxrSharcDisp, &dxrDynLDisp, &dxrDynInsts, &dxrMatCount, &dxrRestirDisp);
 
 			u32 mCs = 0, mHw = 0, mVis = 0, mHwDisp = 0, mHwZPreDisp = 0;
 			u32 mIndBatches = 0, mIndMerged = 0;
@@ -135,9 +137,12 @@ namespace
 				dsGDeflateReqs,
 				double(dsGDeflateCompBytes) / (1024.0 * 1024.0),
 				double(dsGDeflateUncompBytes) / (1024.0 * 1024.0));
-			Msg("* [DX12 R5] DXR 1.1: %s (%u tris, %u mats, %.1f MB, sh=%u ao=%u refl=%u gi=%u sharc=%u dynL=%u dynInst=%u)",
+			const bool restirOn = (dxrReady && ps_r5_dxr && ps_r5_dxr_dyn_lights && ps_r5_dxr_restir_di &&
+				CDxrManagerDX12::Instance().IsReSTIRReady());
+			Msg("* [DX12 R5] DXR 1.1: %s (%u tris, %u mats, %.1f MB, sh=%u ao=%u refl=%u gi=%u sharc=%u dynL=%u restir=%s(%u) dynInst=%u)",
 				(dxrReady && ps_r5_dxr) ? "ACTIVE" : "OFF", dxrTris, dxrMatCount, double(dxrBytes) / (1024.0 * 1024.0),
-				dxrShDisp, dxrAoDisp, dxrReflDisp, dxrGiDisp, dxrSharcDisp, dxrDynLDisp, dxrDynInsts);
+				dxrShDisp, dxrAoDisp, dxrReflDisp, dxrGiDisp, dxrSharcDisp, dxrDynLDisp,
+				restirOn ? "ON" : "OFF", dxrRestirDisp, dxrDynInsts);
 			Msg("* [DX12 R5] Meshlets: %u CS / %u HW AS+MS (%u visuals, HW_MS=%s, shDisp=%u, zpreDisp=%u, ZPrepass=%s, GPU_MultiDraw=%s batches=%u merged=%u)",
 				mCs, mHw, mVis, mHwReady ? "READY" : "CS_FALLBACK", mHwDisp, mHwZPreDisp,
 				(ps_r4_meshlets && ps_r5_mesh_shaders && ps_r5_meshlet_zprepass && mHwReady) ? "ON" : "OFF",
@@ -218,6 +223,8 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Float, "r5_dxr_gi_boost", &ps_r5_dxr_gi_boost, 0.25f, 3.0f);
 	CMD4(CCC_Float, "r5_dxr_gi_bounce", &ps_r5_dxr_gi_bounce, 0.25f, 3.0f);
 	CMD4(CCC_Integer, "r5_dxr_dyn_lights", &ps_r5_dxr_dyn_lights, 0, 1);
+	CMD4(CCC_Integer, "r5_dxr_restir_di", &ps_r5_dxr_restir_di, 0, 1);
+	CMD4(CCC_Integer, "r5_dxr_restir_spatial", &ps_r5_dxr_restir_spatial, 0, 5);
 	CMD4(CCC_Integer, "r5_dxr_dynamic_tlas", &ps_r5_dxr_dynamic_tlas, 0, 1);
 	CMD4(CCC_Integer, "r5_dxr_quality", &ps_r5_dxr_quality, 0, 2);
 	CMD4(CCC_Integer, "r5_gpu_driven_gbuf", &ps_r5_gpu_driven_gbuf, 0, 1);

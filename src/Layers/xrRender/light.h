@@ -41,8 +41,11 @@ public:
 
 	vis_data hom;
 	u32 frame_render;
+	u32 m_uid = 0;
 	light* m_parent;
 	u8 m_moving_frames;
+
+	IC u32 get_uid() const { return m_parent ? m_parent->m_uid : m_uid; }
 
 	int omnipart_num;
 	int sss_id;

@@ -3,6 +3,7 @@
 
 #include "QueryHelper.h"
 #include "../../xrEngine/IGame_Level.h"
+#include <atomic>
 
 extern int ps_r2_shadow_omnipart_vischeck;
 
@@ -34,6 +35,13 @@ light::light()
 	m_volumetric_distance = 1;
 
 	frame_render = 0;
+	{
+		static std::atomic<u32> s_nextLightUid{ 1u };
+		u32 uid = s_nextLightUid.fetch_add(1u, std::memory_order_relaxed);
+		if (uid == 0u)
+			uid = s_nextLightUid.fetch_add(1u, std::memory_order_relaxed);
+		m_uid = uid;
+	}
 	ignore_object = nullptr;
 	for (int f=0; f<6; f++) decor_object[f] = nullptr;
 	m_parent = nullptr;

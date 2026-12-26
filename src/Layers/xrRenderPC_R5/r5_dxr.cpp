@@ -26,6 +26,8 @@
 
 using Microsoft::WRL::ComPtr;
 
+extern Fvector4 ps_ssfx_lightsetup_1;
+
 namespace
 {
 	struct alignas(16) SDxrShadowPassCB
@@ -92,6 +94,18 @@ namespace
 		Fmatrix  mPrevViewProj;
 		Fvector4 vProjParams;
 		Fvector4 vScreenInv;
+	};
+
+	struct alignas(16) SRestirDiPassCB
+	{
+		Fmatrix  mInvView;
+		Fmatrix  mPrevViewProj;
+		Fvector4 vProjParams;
+		Fvector4 vScreenParams;
+		Fvector4 vAtmosParams;
+		u32      vDims[4];
+		u32      vFlags[4];
+		int32_t  prevToCurr[CDxrManagerDX12::kMaxRtDynLights];
 	};
 
 	struct alignas(16) SDlssRRPassCB
@@ -518,7 +532,32 @@ bool CDxrManagerDX12::EnsureShaders()
 		CompileBindlessComputePso("native_dxr_dyn_lights.hlsl", "CSApply", m_csDynLightsApply, m_psoDynLightsApply))
 	{
 		m_shadersReady = true;
-		Msg("* [DX12 DXR 1.1] SM 6.6 Inline RayQuery suite (Hit-Surface + SHARC + Dynamic TLAS + RT Sun/DynLights/AO/Refl/GI + SVGF) compiled & READY.");
+
+		if (CompileBindlessComputePso("native_dxr_restir_di.hlsl", "CSInitialRIS", m_csRestirInitial, m_psoRestirInitial) &&
+			CompileBindlessComputePso("native_dxr_restir_di.hlsl", "CSTemporalReuse", m_csRestirTemporal, m_psoRestirTemporal) &&
+			CompileBindlessComputePso("native_dxr_restir_di.hlsl", "CSSpatialReuseAndShade", m_csRestirSpatial, m_psoRestirSpatial) &&
+			CompileBindlessComputePso("native_dxr_restir_di.hlsl", "CSTemporalDenoise", m_csRestirDenoise, m_psoRestirDenoise) &&
+			CompileBindlessComputePso("native_dxr_restir_di.hlsl", "CSATrousApply", m_csRestirApply, m_psoRestirApply))
+		{
+			m_restirShadersReady = true;
+		}
+		else
+		{
+			m_csRestirInitial.reset();
+			m_csRestirTemporal.reset();
+			m_csRestirSpatial.reset();
+			m_csRestirDenoise.reset();
+			m_csRestirApply.reset();
+			m_psoRestirInitial = nullptr;
+			m_psoRestirTemporal = nullptr;
+			m_psoRestirSpatial = nullptr;
+			m_psoRestirDenoise = nullptr;
+			m_psoRestirApply = nullptr;
+			Msg("~ [DX12 DXR 1.1] ReSTIR DI shader compile failed; falling back to legacy RT dynamic lights.");
+		}
+
+		Msg("* [DX12 DXR 1.1] SM 6.6 Inline RayQuery suite (Hit-Surface + SHARC + Dynamic TLAS + RT Sun/DynLights/AO/Refl/GI + SVGF, ReSTIR_DI=%s) compiled & READY.",
+			m_restirShadersReady ? "READY" : "FALLBACK");
 		return true;
 	}
 
@@ -1281,6 +1320,78 @@ bool CDxrManagerDX12::EnsureGuideResources(u32 width, u32 height)
 	return true;
 }
 
+void CDxrManagerDX12::DetectBrdfEcosystem()
+{
+	if (m_brdfEcosystemDetected)
+		return;
+	m_brdfEcosystemDetected = true;
+
+	const bool hasAtmos = (FS.exist("$game_shaders$", "r3\\atmos_shared.h") != nullptr) ||
+		CDX11ShaderCache::Instance().IsGBufferStereographic();
+	const bool hasPbrBrdf = (FS.exist("$game_shaders$", "r3\\pbr_brdf.h") != nullptr) ||
+		(FS.exist("$game_shaders$", "r3\\pbr_brdf_character.h") != nullptr);
+
+	m_hasAtmosPbr = hasAtmos;
+	m_hasLinearLights = hasAtmos || hasPbrBrdf;
+}
+
+bool CDxrManagerDX12::EnsureReSTIRResources(u32 width, u32 height)
+{
+	if (width == 0 || height == 0)
+		return false;
+	if (m_restirW == width && m_restirH == height &&
+		m_restirResBuf[0].IsValid() && m_restirResBuf[1].IsValid() &&
+		m_restirPrevGBufTex.IsValid() &&
+		m_restirMomentsTex[0].IsValid() && m_restirMomentsTex[1].IsValid())
+	{
+		return true;
+	}
+
+	ReleaseReSTIRResources();
+
+	const u32 pixelCount = width * height;
+	if (!m_restirResBuf[0].CreateStructured("DxrRestirRes0", pixelCount, 16u, true) ||
+		!m_restirResBuf[1].CreateStructured("DxrRestirRes1", pixelCount, 16u, true) ||
+		!m_restirPrevGBufTex.Create("DxrRestirPrevGBuf", width, height, DXGI_FORMAT_R32G32_UINT, 1, true) ||
+		!m_restirMomentsTex[0].Create("DxrRestirMoments0", width, height, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
+		!m_restirMomentsTex[1].Create("DxrRestirMoments1", width, height, DXGI_FORMAT_R16G16_FLOAT, 1, true))
+	{
+		ReleaseReSTIRResources();
+		return false;
+	}
+
+	m_restirW = width;
+	m_restirH = height;
+	m_restirHistoryValid = false;
+	m_prevRtLightCount = 0u;
+	return true;
+}
+
+bool CDxrManagerDX12::PrepareReSTIRForMain(u32 width, u32 height)
+{
+	if (!IsReady() || !IsReSTIRReady() || width == 0 || height == 0)
+		return false;
+	if (!EnsureSizeResources(width, height))
+		return false;
+	if (!m_rtDynLightsBuf.IsValid() || !m_dynLightRawTex.IsValid() ||
+		!m_dynLightHistTex[0].IsValid() || !m_dynLightHistTex[1].IsValid())
+		return false;
+	return EnsureReSTIRResources(width, height);
+}
+
+void CDxrManagerDX12::ReleaseReSTIRResources()
+{
+	m_restirResBuf[0].Destroy();
+	m_restirResBuf[1].Destroy();
+	m_restirPrevGBufTex.Destroy();
+	m_restirMomentsTex[0].Destroy();
+	m_restirMomentsTex[1].Destroy();
+	m_restirW = 0;
+	m_restirH = 0;
+	m_restirHistoryValid = false;
+	m_prevRtLightCount = 0u;
+}
+
 void CDxrManagerDX12::ReleaseSizeResources()
 {
 	m_shadowRawTex.Destroy();
@@ -1302,6 +1413,7 @@ void CDxrManagerDX12::ReleaseSizeResources()
 	m_dynLightSvpRawTex.Destroy();
 	m_dynLightHistTex[0].Destroy();
 	m_dynLightHistTex[1].Destroy();
+	ReleaseReSTIRResources();
 	if (RImplementation.TargetMain)
 	{
 		if (auto* pool = RImplementation.TargetMain->GetTransientPool())
@@ -1948,7 +2060,12 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	u32 width,
 	u32 height)
 {
-	m_dynLightsBuiltThisFrame = false;
+	if (!vc.isSVP)
+	{
+		m_dynLightsBuiltThisFrame = false;
+		m_restirHistoryValid = false;
+		m_prevRtLightCount = 0u;
+	}
 	if (!ps_r4_native_graphics || !ps_r5_dxr || !ps_r5_dxr_dyn_lights)
 		return false;
 	if (!rtLights || rtLightCount == 0u)
@@ -2128,6 +2245,287 @@ bool CDxrManagerDX12::DispatchRayTracedDynamicLights(
 	xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
 	m_dynLightsBuiltThisFrame = true;
 	++m_dynLightDispatches;
+	return true;
+}
+
+bool CDxrManagerDX12::DispatchReSTIRDirectLights(
+	xrDX12::CDx12RenderTarget* posRt,
+	xrDX12::CDx12RenderTarget* colRt,
+	xrDX12::CDx12RenderTarget* mvRt,
+	xrDX12::CDx12RenderTarget* accumRt,
+	xrDX12::CDx12NativeTexture3D* stbnTex,
+	const SDxrWorldLightGPU* rtLights,
+	const u32* rtLightUids,
+	u32 rtLightCount,
+	const SR5ViewContext& vc,
+	const Fmatrix& prevViewProj,
+	bool prevValid,
+	bool dlssRRActive,
+	u32 width,
+	u32 height)
+{
+	m_dynLightsBuiltThisFrame = false;
+	if (!ps_r4_native_graphics || !ps_r5_dxr || !ps_r5_dxr_dyn_lights || !ps_r5_dxr_restir_di || vc.isSVP)
+	{
+		InvalidateReSTIRHistory();
+		return false;
+	}
+	if (!rtLights || rtLightCount == 0u)
+	{
+		InvalidateReSTIRHistory();
+		return false;
+	}
+	if (!IsReady() || !IsReSTIRReady() || !m_rtDynLightsBuf.IsValid() ||
+		!posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
+		!mvRt || !mvRt->IsValid() || !accumRt || !accumRt->IsValid() || !accumRt->GetUavIndex().IsValid() ||
+		!stbnTex || !stbnTex->IsValid())
+	{
+		InvalidateReSTIRHistory();
+		return false;
+	}
+	if (!EnsureSizeResources(width, height) || !m_dynLightRawTex.IsValid() || !EnsureReSTIRResources(width, height))
+	{
+		InvalidateReSTIRHistory();
+		return false;
+	}
+
+	// Lazy-allocate dedicated temporal history ping-pong textures if not already created for this size
+	if (m_dynLightHistTex[0].GetWidth() != width || m_dynLightHistTex[0].GetHeight() != height ||
+		!m_dynLightHistTex[0].IsValid() || !m_dynLightHistTex[1].IsValid())
+	{
+		m_dynLightHistTex[0].Destroy();
+		m_dynLightHistTex[1].Destroy();
+		m_dynLightHistValid = false;
+		m_restirHistoryValid = false;
+		m_prevRtLightCount = 0u;
+		if (!m_dynLightHistTex[0].Create("DxrDynLightHist0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
+			!m_dynLightHistTex[1].Create("DxrDynLightHist1", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true))
+		{
+			m_dynLightHistTex[0].Destroy();
+			m_dynLightHistTex[1].Destroy();
+			InvalidateReSTIRHistory();
+			return false;
+		}
+	}
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+	if (!cmd || !dev.IsFrameActive() || !bindlessRS)
+	{
+		InvalidateReSTIRHistory();
+		return false;
+	}
+
+	PROF_EVENT("CDxrManagerDX12::DispatchReSTIRDirectLights", PROF_CAT(Rendering));
+	CheckCameraCut(vc.vCameraPos);
+	DetectBrdfEcosystem();
+
+	// Prevent legacy visibility denoiser from misreading ReSTIR demodulated radiance if toggled off later
+	m_dynLightHistValid = false;
+
+	const u32 count = std::min(rtLightCount, kMaxRtDynLights);
+	if (!m_rtDynLightsBuf.UploadData(cmd, dev.GetFrameIndex(), rtLights, uint64_t(count) * sizeof(SDxrWorldLightGPU)))
+	{
+		InvalidateReSTIRHistory();
+		return false;
+	}
+	m_rtDynLightsBuf.TransitionTo(cmd, kSrvAll);
+
+	const u32 prevIdx = m_dynLightCurIdx;
+	const u32 curIdx  = 1u - prevIdx;
+	const bool histValid = prevValid && m_restirHistoryValid;
+
+	// Build previous-frame -> current-frame light index remap using persistent light UIDs
+	int32_t prevToCurr[kMaxRtDynLights];
+	for (u32 i = 0u; i < kMaxRtDynLights; ++i)
+		prevToCurr[i] = -1;
+
+	if (histValid && rtLightUids && m_prevRtLightCount > 0u)
+	{
+		for (u32 p = 0u; p < m_prevRtLightCount; ++p)
+		{
+			const SPrevRtLightInfo& prev = m_prevRtLights[p];
+			if (prev.uid == 0u)
+				continue;
+			for (u32 c = 0u; c < count; ++c)
+			{
+				if (rtLightUids[c] != prev.uid)
+					continue;
+				const Fvector currPos{ rtLights[c].posRange.x, rtLights[c].posRange.y, rtLights[c].posRange.z };
+				const float currRange = rtLights[c].posRange.w;
+				if (prev.pos.distance_to_sqr(currPos) > 4.0f)
+					break; // Teleported > 2m -> evict
+				if (prev.range > 1e-4f && (currRange > prev.range * 1.5f || currRange < prev.range * 0.67f))
+					break; // Drastically resized -> evict
+				prevToCurr[p] = static_cast<int32_t>(c);
+				break;
+			}
+		}
+	}
+
+	const bool isStereo = CDX11ShaderCache::Instance().IsGBufferStereographic();
+	const u32 quality = static_cast<u32>(clampr(ps_r5_dxr_quality, 0, 2));
+	const u32 spatialCount = static_cast<u32>(clampr(ps_r5_dxr_restir_spatial, 0, 5));
+	const u32 brdfFlags =
+		(m_hasAtmosPbr ? 1u : 0u) |
+		(m_hasLinearLights ? 2u : 0u) |
+		(isStereo ? 4u : 0u);
+	const u32 flags =
+		(isStereo ? 1u : 0u) |
+		(dlssRRActive ? 2u : 0u) |
+		(histValid ? 4u : 0u);
+
+	float specInt = ps_ssfx_lightsetup_1.x;
+	float specTint = ps_ssfx_lightsetup_1.y;
+	if (std::abs(specInt) + std::abs(specTint) < 1e-5f)
+	{
+		specInt = 1.0f;
+		specTint = 1.0f;
+	}
+
+	SRestirDiPassCB cb{};
+	cb.mInvView = vc.mInvView;
+	cb.mPrevViewProj = prevViewProj;
+	cb.vProjParams.set(vc.mProj._11, vc.mProj._22, vc.mProj._31, vc.mProj._32);
+	cb.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
+	cb.vAtmosParams.set(specInt, std::clamp(specTint, 0.0f, 1.0f),
+		std::clamp(vc.fWetness, 0.0f, 1.0f), std::clamp(vc.fRainDensity, 0.0f, 1.0f));
+	cb.vDims[0] = width;
+	cb.vDims[1] = height;
+	cb.vDims[2] = count;
+	cb.vDims[3] = vc.frameIndex;
+	cb.vFlags[0] = flags;
+	cb.vFlags[1] = spatialCount;
+	cb.vFlags[2] = quality;
+	cb.vFlags[3] = brdfFlags;
+	std::memcpy(cb.prevToCurr, prevToCurr, sizeof(prevToCurr));
+
+	const auto cbSlice = xrDX12::NativePass::UploadCB(&cb, sizeof(cb));
+	const SDxrSceneCB sceneCb = BuildSceneCB(vc, nullptr);
+	const auto sceneSlice = xrDX12::NativePass::UploadCB(&sceneCb, sizeof(sceneCb));
+
+	const u32 gx = (width + 7u) / 8u;
+	const u32 gy = (height + 7u) / 8u;
+
+	uint32_t rc[16]{};
+	rc[0]  = m_activeTlasSrv.index;
+	rc[1]  = posRt->GetSrvIndex().index;
+	rc[2]  = colRt->GetSrvIndex().index;
+	rc[3]  = mvRt->GetSrvIndex().index;
+	rc[4]  = stbnTex->GetSrv().index;
+	rc[5]  = m_rtDynLightsBuf.GetSrv().index;
+	rc[6]  = m_restirResBuf[prevIdx].GetSrv().index;
+	rc[7]  = m_restirResBuf[curIdx].GetUav().index;
+	rc[8]  = m_restirPrevGBufTex.GetSrv().index;
+	rc[9]  = m_dynLightRawTex.GetMipUav(0).index;
+	rc[10] = m_dynLightHistTex[prevIdx].GetSrv().index;
+	rc[11] = m_dynLightHistTex[curIdx].GetMipUav(0).index;
+	rc[12] = m_restirMomentsTex[prevIdx].GetSrv().index;
+	rc[13] = m_restirMomentsTex[curIdx].GetMipUav(0).index;
+	rc[14] = xrDX12::NativePass::SmpLinearWrap().index;
+	rc[15] = xrDX12::NativePass::SmpLinearClamp().index;
+
+	// Pass 1: CSInitialRIS
+	posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+	colRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+	mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+	stbnTex->TransitionTo(cmd, kSrvAll);
+	m_restirResBuf[curIdx].TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	dev.FlushBarriers(cmd);
+	dev.WriteGpuTimestamp(TS_DxrLights);
+
+	cmd->SetComputeRootSignature(bindlessRS);
+	cmd->SetPipelineState(m_psoRestirInitial);
+	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+	cmd->Dispatch(gx, gy, 1u);
+
+	// Pass 2: CSTemporalReuse (reads prev reservoir + prev G-Buffer, updates cur reservoir in-place)
+	dev.QueueUavBarrier(cmd, m_restirResBuf[curIdx].GetResource());
+	m_restirResBuf[prevIdx].TransitionTo(cmd, kSrvAll);
+	m_restirPrevGBufTex.TransitionTo(cmd, kSrvAll);
+	dev.FlushBarriers(cmd);
+
+	cmd->SetPipelineState(m_psoRestirTemporal);
+	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+	cmd->Dispatch(gx, gy, 1u);
+
+	// Pass 3: CSSpatialReuseAndShade (reads cur reservoir SRV across neighbors -> writes demodulated m_dynLightRawTex)
+	m_restirResBuf[curIdx].TransitionTo(cmd, kSrvAll);
+	if (m_dynLightRawTex.IsPlaced())
+		m_dynLightRawTex.BeginAliasedUse(cmd);
+	m_dynLightRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	dev.FlushBarriers(cmd);
+
+	rc[6] = m_restirResBuf[curIdx].GetSrv().index;
+	rc[9] = m_dynLightRawTex.GetMipUav(0).index;
+	cmd->SetPipelineState(m_psoRestirSpatial);
+	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+	cmd->Dispatch(gx, gy, 1u);
+
+	// Pass 4: CSTemporalDenoise (reads m_dynLightRawTex + prev hist + prev moments + prev G-Buffer -> writes cur hist + cur moments)
+	m_dynLightRawTex.TransitionTo(cmd, kSrvAll);
+	m_dynLightHistTex[prevIdx].TransitionTo(cmd, kSrvAll);
+	m_dynLightHistTex[curIdx].TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	m_restirMomentsTex[prevIdx].TransitionTo(cmd, kSrvAll);
+	m_restirMomentsTex[curIdx].TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	dev.FlushBarriers(cmd);
+	dev.WriteGpuTimestamp(TS_DxrLights + 1);
+
+	rc[9]  = m_dynLightRawTex.GetSrv().index;
+	rc[10] = m_dynLightHistTex[prevIdx].GetSrv().index;
+	rc[11] = m_dynLightHistTex[curIdx].GetMipUav(0).index;
+	rc[12] = m_restirMomentsTex[prevIdx].GetSrv().index;
+	rc[13] = m_restirMomentsTex[curIdx].GetMipUav(0).index;
+	cmd->SetPipelineState(m_psoRestirDenoise);
+	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+	cmd->Dispatch(gx, gy, 1u);
+
+	// Pass 5: CSATrousApply (variance-guided 5x5 A-Trous [skipped under DLSS-RR] -> additive rt_Accumulator + store cur compact G-Buffer)
+	m_dynLightHistTex[curIdx].TransitionTo(cmd, kSrvAll);
+	m_restirMomentsTex[curIdx].TransitionTo(cmd, kSrvAll);
+	m_restirPrevGBufTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	accumRt->TransitionTo(cmd, xrDX12::EResourceState::UnorderedAccess);
+	dev.FlushBarriers(cmd);
+
+	rc[8]  = m_restirPrevGBufTex.GetMipUav(0).index;
+	rc[10] = m_dynLightHistTex[curIdx].GetSrv().index;
+	rc[11] = accumRt->GetUavIndex().index;
+	rc[12] = m_restirMomentsTex[curIdx].GetSrv().index;
+	cmd->SetPipelineState(m_psoRestirApply);
+	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
+	cmd->Dispatch(gx, gy, 1u);
+
+	m_restirPrevGBufTex.TransitionTo(cmd, kSrvAll);
+	accumRt->TransitionTo(cmd, xrDX12::EResourceState::RenderTarget);
+	dev.FlushBarriers(cmd);
+	dev.WriteGpuTimestamp(TS_DxrLights + 2);
+
+	xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
+
+	// Latch current lights for next frame's UID remap
+	m_prevRtLightCount = count;
+	for (u32 c = 0u; c < count; ++c)
+	{
+		m_prevRtLights[c].uid = rtLightUids ? rtLightUids[c] : 0u;
+		m_prevRtLights[c].pos.set(rtLights[c].posRange.x, rtLights[c].posRange.y, rtLights[c].posRange.z);
+		m_prevRtLights[c].range = rtLights[c].posRange.w;
+	}
+
+	m_dynLightCurIdx = curIdx;
+	m_restirHistoryValid = true;
+	m_dynLightsBuiltThisFrame = true;
+	++m_restirDispatches;
 	return true;
 }
 
@@ -2975,6 +3373,11 @@ void CDxrManagerDX12::Destroy()
 	m_csDynLights.reset();
 	m_csDynLightsDenoise.reset();
 	m_csDynLightsApply.reset();
+	m_csRestirInitial.reset();
+	m_csRestirTemporal.reset();
+	m_csRestirSpatial.reset();
+	m_csRestirDenoise.reset();
+	m_csRestirApply.reset();
 	m_csRrGuides.reset();
 	m_psoSkin = nullptr;
 	m_psoShadows = nullptr;
@@ -2994,9 +3397,16 @@ void CDxrManagerDX12::Destroy()
 	m_psoDynLights = nullptr;
 	m_psoDynLightsDenoise = nullptr;
 	m_psoDynLightsApply = nullptr;
+	m_psoRestirInitial = nullptr;
+	m_psoRestirTemporal = nullptr;
+	m_psoRestirSpatial = nullptr;
+	m_psoRestirDenoise = nullptr;
+	m_psoRestirApply = nullptr;
 	m_psoRrGuides = nullptr;
 	m_shadersAttempted = false;
 	m_shadersReady = false;
+	m_restirShadersReady = false;
+	m_brdfEcosystemDetected = false;
 	m_guideShaderAttempted = false;
 	m_guideShaderReady = false;
 }
@@ -3012,7 +3422,8 @@ void CDxrManagerDX12::GetTelemetry(
 	u32* outSharcDispatches,
 	u32* outDynLightDispatches,
 	u32* outDynInstCount,
-	u32* outMatCount) const
+	u32* outMatCount,
+	u32* outRestirDispatches) const
 {
 	outReady = IsReady();
 	outTriCount = m_triCount;
@@ -3025,6 +3436,7 @@ void CDxrManagerDX12::GetTelemetry(
 	if (outDynLightDispatches) *outDynLightDispatches = m_dynLightDispatches;
 	if (outDynInstCount) *outDynInstCount = m_lastDynInstCount;
 	if (outMatCount) *outMatCount = u32(m_materialsCpu.size());
+	if (outRestirDispatches) *outRestirDispatches = m_restirDispatches;
 }
 
 #endif // USE_DX12

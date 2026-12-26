@@ -39,7 +39,7 @@ class CDxrManagerDX12
 public:
 	static constexpr u32 kSharcCapacity    = 262144u;
 	static constexpr u32 kMaxWorldLights   = 64u;
-	static constexpr u32 kMaxRtDynLights   = 32u;
+	static constexpr u32 kMaxRtDynLights   = 64u;
 	static constexpr u32 kMaxDynInstances  = 256u; // NPCs and props, on top of the level and its trees
 	static constexpr u32 kMaxTris          = 1u << 24; // InstanceID (24 bits) is the shape's first triangle in the shared index buffer
 	// Room for posed skeletons, about 20 HD stalkers. The nearest ones win
@@ -162,7 +162,15 @@ public:
 		m_reflHistValid = false;
 		m_giHistValid = false;
 		m_dynLightHistValid = false;
+		m_restirHistoryValid = false;
+		m_prevRtLightCount = 0u;
 		m_sharcNeedsClear = true;
+	}
+
+	void InvalidateReSTIRHistory()
+	{
+		m_restirHistoryValid = false;
+		m_prevRtLightCount = 0u;
 	}
 
 	// Pre-allocates viewport-sized DXR/SVGF textures + refreshes live bindless material SRVs on the main thread
@@ -215,6 +223,23 @@ public:
 		xrDX12::CDx12RenderTarget* accumRt,
 		xrDX12::CDx12NativeTexture3D* stbnTex,
 		const SDxrWorldLightGPU* rtLights,
+		u32 rtLightCount,
+		const SR5ViewContext& vc,
+		const Fmatrix& prevViewProj,
+		bool prevValid,
+		bool dlssRRActive,
+		u32 width,
+		u32 height);
+
+	// 5-pass Spatiotemporal ReSTIR DI for shadowed dynamic point/spot lights -> additive rt_Accumulator
+	bool DispatchReSTIRDirectLights(
+		xrDX12::CDx12RenderTarget* posRt,
+		xrDX12::CDx12RenderTarget* colRt,
+		xrDX12::CDx12RenderTarget* mvRt,
+		xrDX12::CDx12RenderTarget* accumRt,
+		xrDX12::CDx12NativeTexture3D* stbnTex,
+		const SDxrWorldLightGPU* rtLights,
+		const u32* rtLightUids,
 		u32 rtLightCount,
 		const SR5ViewContext& vc,
 		const Fmatrix& prevViewProj,
@@ -294,6 +319,12 @@ public:
 		u32 height);
 
 	bool IsReady() const { return m_asReady && m_shadersReady && m_activeTlasSrv.IsValid(); }
+	bool IsReSTIRReady() const
+	{
+		return m_restirShadersReady && m_psoRestirInitial && m_psoRestirTemporal &&
+			m_psoRestirSpatial && m_psoRestirDenoise && m_psoRestirApply;
+	}
+	bool PrepareReSTIRForMain(u32 width, u32 height);
 	bool HasShadowsThisFrame() const { return m_shadowsBuiltThisFrame && m_shadowOutTex.IsValid(); }
 	bool HasAoThisFrame() const { return m_aoBuiltThisFrame && m_aoHistTex[m_aoCurIdx].IsValid(); }
 	bool HasReflectionsThisFrame() const { return m_reflBuiltThisFrame && m_reflHistTex[m_reflCurIdx].IsValid(); }
@@ -338,7 +369,8 @@ public:
 		u32* outSharcDispatches = nullptr,
 		u32* outDynLightDispatches = nullptr,
 		u32* outDynInstCount = nullptr,
-		u32* outMatCount = nullptr) const;
+		u32* outMatCount = nullptr,
+		u32* outRestirDispatches = nullptr) const;
 
 	// Helper: packs a unit world-space normal into octahedral SNORM16x2
 	static u32 PackOctNormal(const Fvector& n);
@@ -365,10 +397,20 @@ private:
 	CDxrManagerDX12() = default;
 	~CDxrManagerDX12() { Destroy(); }
 
+	struct SPrevRtLightInfo
+	{
+		u32     uid = 0u;
+		Fvector pos{ 0.f, 0.f, 0.f };
+		float   range = 0.0f;
+	};
+
 	bool EnsureShaders();
 	bool EnsureGuideShader();
 	bool EnsureSizeResources(u32 width, u32 height, bool allowAllocate = true);
 	bool EnsureGuideResources(u32 width, u32 height);
+	bool EnsureReSTIRResources(u32 width, u32 height);
+	void ReleaseReSTIRResources();
+	void DetectBrdfEcosystem();
 	bool EnsureSharcResources();
 	bool EnsureDynamicTlasResources();
 
@@ -403,8 +445,12 @@ private:
 
 	bool m_shadersAttempted = false;
 	bool m_shadersReady = false;
+	bool m_restirShadersReady = false;
 	bool m_guideShaderAttempted = false;
 	bool m_guideShaderReady = false;
+	bool m_brdfEcosystemDetected = false;
+	bool m_hasAtmosPbr = false;
+	bool m_hasLinearLights = false;
 	bool m_asReady = false;
 	bool m_sharcReady = false;
 	bool m_sharcNeedsClear = true;
@@ -426,6 +472,7 @@ private:
 	bool m_reflHistValid = false;
 	bool m_giHistValid = false;
 	bool m_dynLightHistValid = false;
+	bool m_restirHistoryValid = false;
 
 	u32 m_shadowCurIdx = 0;
 	u32 m_aoCurIdx = 0;
@@ -444,6 +491,8 @@ private:
 	u32      m_halfH = 0;
 	u32      m_guideW = 0;
 	u32      m_guideH = 0;
+	u32      m_restirW = 0;
+	u32      m_restirH = 0;
 	u32      m_triCount = 0;
 	u32      m_worldLightCount = 0;
 	u32      m_lastDynInstCount = 0;
@@ -454,6 +503,10 @@ private:
 	u32      m_giDispatches = 0;
 	u32      m_sharcDispatches = 0;
 	u32      m_dynLightDispatches = 0;
+	u32      m_restirDispatches = 0;
+
+	SPrevRtLightInfo m_prevRtLights[kMaxRtDynLights]{};
+	u32              m_prevRtLightCount = 0u;
 
 	// Acceleration structures (level + tree BLASes in one buffer, static/triple-buffered dynamic TLAS)
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_blasRes;
@@ -510,6 +563,11 @@ private:
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csDynLights;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csDynLightsDenoise;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csDynLightsApply;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirInitial;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirTemporal;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirSpatial;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirDenoise;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRestirApply;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csRrGuides;
 
 	ID3D12PipelineState* m_psoSkin = nullptr;
@@ -530,6 +588,11 @@ private:
 	ID3D12PipelineState* m_psoDynLights = nullptr;
 	ID3D12PipelineState* m_psoDynLightsDenoise = nullptr;
 	ID3D12PipelineState* m_psoDynLightsApply = nullptr;
+	ID3D12PipelineState* m_psoRestirInitial = nullptr;
+	ID3D12PipelineState* m_psoRestirTemporal = nullptr;
+	ID3D12PipelineState* m_psoRestirSpatial = nullptr;
+	ID3D12PipelineState* m_psoRestirDenoise = nullptr;
+	ID3D12PipelineState* m_psoRestirApply = nullptr;
 	ID3D12PipelineState* m_psoRrGuides = nullptr;
 
 	// Viewport-sized DXR outputs & SVGF ping-pong history buffers
@@ -552,6 +615,11 @@ private:
 	xrDX12::CDx12NativeTexture2D m_dynLightRawTex;
 	xrDX12::CDx12NativeTexture2D m_dynLightSvpRawTex; // dedicated fallback only when SVP extent exceeds Main render res
 	xrDX12::CDx12NativeTexture2D m_dynLightHistTex[2];
+
+	// Dedicated cross-frame Spatiotemporal ReSTIR DI buffers (lazy-allocated; never aliased in transient pool!)
+	xrDX12::CDx12NativeBuffer    m_restirResBuf[2];
+	xrDX12::CDx12NativeTexture2D m_restirPrevGBufTex;
+	xrDX12::CDx12NativeTexture2D m_restirMomentsTex[2];
 
 	// DLSS Ray Reconstruction guide buffers (allocated on demand even without DXR BLAS!)
 	xrDX12::CDx12NativeTexture2D m_rrDiffAlbedoTex;

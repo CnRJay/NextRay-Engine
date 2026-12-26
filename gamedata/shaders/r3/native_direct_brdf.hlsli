@@ -400,4 +400,36 @@ float3 EvalDirectPointSpotBRDF(
     return EvalDirectPointSpotBRDF(L, surf, mat, params);
 }
 
+// World-space evaluator for DXR world-space lights (SDxrWorldLightGPU):
+// Shares 100% identical Atmos v2.69 / Classic attenuation, spot cone smoothstep,
+// GGX, Charlie cloth sheen, and flora transmission with Clustered Deferred.
+float3 NDB_EvalWorldPointSpotBRDF(
+    float4 lightPosRange,
+    float4 lightColorType,
+    float4 lightDirCone,
+    float  invConeDelta,
+    float  specScale,
+    float3 worldPos,
+    float3 worldNormal,
+    float3 worldViewDir,
+    SDirectMaterial mat,
+    SDirectParams params)
+{
+    SNativeClusterLight wl;
+    wl.posRange  = lightPosRange;
+    wl.colorType = lightColorType;
+    wl.dirCone   = lightDirCone;
+    wl.spotExtra = float4(invConeDelta, 0.0f, specScale, 0.0f);
+
+    SDirectSurface ws;
+    ws.posView     = worldPos;
+    ws.normalView  = worldNormal;
+    ws.viewDir     = worldViewDir;
+    ws.albedoGloss = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    ws.mtl         = 0.0f;
+    ws.mvB         = 0.0f;
+
+    return EvalDirectPointSpotBRDF(wl, ws, mat, params);
+}
+
 #endif // NATIVE_DIRECT_BRDF_HLSLI

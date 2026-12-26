@@ -66,7 +66,7 @@ void DxrSelectTopDynLights(
     resWeightSum = 0.0f;
     float resRng = randRes;
 
-    uint count = min(lightCount, 32u);
+    uint count = min(lightCount, 64u);
     [loop]
     for (uint li = 0u; li < count; ++li)
     {

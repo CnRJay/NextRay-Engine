@@ -25,6 +25,8 @@ extern int ps_r5_dxr_gi_replace;
 extern float ps_r5_dxr_gi_boost;
 extern float ps_r5_dxr_gi_bounce;
 extern int ps_r5_dxr_dyn_lights;
+extern int ps_r5_dxr_restir_di;
+extern int ps_r5_dxr_restir_spatial;
 extern int ps_r5_dxr_dynamic_tlas;
 extern int ps_r5_dxr_quality;
 extern int ps_r5_gpu_driven_gbuf;

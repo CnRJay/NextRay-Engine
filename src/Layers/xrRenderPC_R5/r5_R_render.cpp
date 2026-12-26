@@ -124,6 +124,7 @@ namespace
 	u32 s_frameDeferredEligibleCount = 0;
 	std::vector<CDxrManagerDX12::SDxrWorldLightGPU>  s_frameDxrWorldLights;
 	std::vector<CDxrManagerDX12::SDxrWorldLightGPU>  s_frameDxrRtLights;
+	std::vector<u32>                                 s_frameDxrRtLightUids;
 	std::vector<CDxrManagerDX12::SDxrDynamicInstance> s_frameDxrDynInsts;
 
 	bool LightHasDecorObjectR5(const light* L);
@@ -1072,6 +1073,7 @@ void CRender::RenderSubmit()
 
 	// Dynamic lights + Hybrid Clustered Deferred Direct + Ray-Traced Dynamic Soft Shadows + AsyncCompute (SHARC -> Froxels)
 	s_frameDxrRtLights.clear();
+	s_frameDxrRtLightUids.clear();
 
 	auto* posRt   = (TargetMain->rt_Position && TargetMain->rt_Position->pSurface) ? TargetMain->rt_Position->pSurface->renderTarget : nullptr;
 	auto* colRt   = (TargetMain->rt_Color && TargetMain->rt_Color->pSurface) ? TargetMain->rt_Color->pSurface->renderTarget : nullptr;
@@ -1122,10 +1124,12 @@ void CRender::RenderSubmit()
 		}
 	}
 
-	// Dispatch hardware Ray-Traced Dynamic Light soft shadows on Direct BEFORE SHARC reads rt_Accumulator
+	// Dispatch hardware Ray-Traced Dynamic Lights (Spatiotemporal ReSTIR DI or legacy RT soft shadows) on Direct BEFORE SHARC reads rt_Accumulator
 	const bool dxrBaseReady = (ps_r4_native_graphics && ps_r5_dxr && TargetMain->m_native_gfx &&
 		TargetMain->m_native_gfx->HasHiZThisFrame() && CDxrManagerDX12::Instance().IsReady() &&
 		posRt && colRt && accRt && mvRt && stbnTex);
+	const bool restirDiMainActive = (dxrBaseReady && ps_r5_dxr_dyn_lights && ps_r5_dxr_restir_di &&
+		CDxrManagerDX12::Instance().IsReSTIRReady() && accRt->GetUavIndex().IsValid());
 	if (dxrBaseReady && !s_frameDxrRtLights.empty())
 	{
 		const auto& vc = TargetMain->m_native_gfx->GetViewContext();
@@ -1144,7 +1148,19 @@ void CRender::RenderSubmit()
 				view, prevVP, prevValid, dlssRRActive, T->Width, T->Height);
 			T->clear_rt_neutral(T->rt_dxr_lights, 0.0f, 0.0f, 0.0f, 0.0f);
 		};
-		shadowLights(TargetMain, vc);
+		if (restirDiMainActive)
+		{
+			CDxrManagerDX12::Instance().DispatchReSTIRDirectLights(
+				posRt, colRt, mvRt, accRt, stbnTex,
+				s_frameDxrRtLights.data(), s_frameDxrRtLightUids.data(),
+				static_cast<u32>(s_frameDxrRtLights.size()),
+				vc, prevVP, prevValid, dlssRRActive, TargetMain->Width, TargetMain->Height);
+		}
+		else
+		{
+			CDxrManagerDX12::Instance().InvalidateReSTIRHistory();
+			shadowLights(TargetMain, vc);
+		}
 		if (Device.m_SecondViewport.dual_accum)
 		{
 			SR5ViewContext scopeView = vc;
@@ -1153,6 +1169,10 @@ void CRender::RenderSubmit()
 			scopeView.isSVP = true;
 			shadowLights(TargetSVP, scopeView);
 		}
+	}
+	else
+	{
+		CDxrManagerDX12::Instance().InvalidateReSTIRHistory();
 	}
 
 	// Post-lighting compute passes: SHARC Update -> 3D Froxel Volumetrics.
@@ -1243,6 +1263,7 @@ void CRender::RenderSubmit()
 	s_frameDeferredEligibleCount = 0;
 	s_frameDxrWorldLights.clear();
 	s_frameDxrRtLights.clear();
+	s_frameDxrRtLightUids.clear();
 	Device.m_SecondViewport.dual_accum = nullptr;
 	dxDev.WriteGpuTimestamp(TS_DynLEnd);
 
@@ -3553,46 +3574,66 @@ void CRender::render_lights(light_Package& LP)
 			TargetMain->m_froxels->CollectDynamicLights(LP.v_point, LP.v_spot);
 	}
 
-	// 0. Lights with ray traced shadows skip their shadow map. They are shaded into dedicated rt_dxr_lights
-	// (avoiding rt_Generic_2 collision with legacy volumetric cones), then DispatchRayTracedDynamicLights
-	// shadows them and adds them to the accumulator.
+	// 0. Lights with ray traced shadows skip their shadow map.
+	//    - ReSTIR DI active (Main): skips rt_dxr_lights + raster accum_spot entirely; evaluates direct BRDF + shadows in compute.
+	//    - Legacy / SVP path: shades unshadowed into dedicated rt_dxr_lights, then DispatchRayTracedDynamicLights shadows & adds to accumulator.
+	const bool restirDiActive = (!LP.v_shadowed.empty() && ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights && ps_r5_dxr_restir_di &&
+		TargetMain && TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
+		TargetMain->m_native_gfx->GetSTBNTex() != nullptr && TargetMain->m_native_gfx->GetSTBNTex()->IsValid() &&
+		TargetMain->rt_Position && TargetMain->rt_Position->pSurface && TargetMain->rt_Position->pSurface->renderTarget &&
+		TargetMain->rt_Color && TargetMain->rt_Color->pSurface && TargetMain->rt_Color->pSurface->renderTarget &&
+		TargetMain->rt_ssfx_motion_vectors && TargetMain->rt_ssfx_motion_vectors->pSurface && TargetMain->rt_ssfx_motion_vectors->pSurface->renderTarget &&
+		TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface && TargetMain->rt_Accumulator->pSurface->renderTarget &&
+		TargetMain->rt_Accumulator->pSurface->renderTarget->GetUavIndex().IsValid() &&
+		CDxrManagerDX12::Instance().PrepareReSTIRForMain(TargetMain->Width, TargetMain->Height));
+
 	static xr_vector<light*> rtLights;
 	rtLights.clear();
 	if (!LP.v_shadowed.empty() && ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights &&
 		TargetMain && TargetMain->m_native_gfx &&
 		TargetMain->m_native_gfx->HasHiZThisFrame() && CDxrManagerDX12::Instance().IsReady() &&
-		TargetMain->EnsureDxrLightsRt() && (!Device.m_SecondViewport.dual_accum || (TargetSVP && TargetSVP->EnsureDxrLightsRt())))
+		(restirDiActive || TargetMain->EnsureDxrLightsRt()) &&
+		(!Device.m_SecondViewport.dual_accum || (TargetSVP && TargetSVP->EnsureDxrLightsRt())))
 	{
-		static xr_vector<const void*> rtHandledParents;
 		static xr_vector<light*> froxelRtPts, froxelRtSpots;
-		rtHandledParents.clear();
 		froxelRtPts.clear();
 		froxelRtSpots.clear();
 
 		const bool wasEmptyBeforeFilter = s_frameDxrRtLights.empty();
 
 		std::copy_if(LP.v_shadowed.begin(), LP.v_shadowed.end(), std::back_inserter(rtLights),
-			[](light* L) -> bool
+			[restirDiActive](light* L) -> bool
 			{
 				if (!L || !L->vis.visible || L->flags.bHudMode || LightHasDecorObjectR5(L))
 					return false;
+				// Keep projective cookie lights (e.g. flashlights with texture masks) on raster shadow atlas accum_spot under ReSTIR DI
+				if (restirDiActive)
+				{
+					const bool hasCookie = (L->s_spot != nullptr) || (L->s_point != nullptr) ||
+						(L->m_parent && ((L->m_parent->s_spot != nullptr) || (L->m_parent->s_point != nullptr)));
+					if (hasCookie)
+						return false;
+				}
+				const u32 uid = L->get_uid();
 				if (L->flags.type == IRender_Light::OMNIPART)
 				{
-					const void* key = L->m_parent ? static_cast<const void*>(L->m_parent) : static_cast<const void*>(L);
-					if (std::find(rtHandledParents.begin(), rtHandledParents.end(), key) != rtHandledParents.end())
+					if (std::find(s_frameDxrRtLightUids.begin(), s_frameDxrRtLightUids.end(), uid) != s_frameDxrRtLightUids.end())
 						return true; // Parent campfire/lamp already captured as a single spherical RT light!
 					if (s_frameDxrRtLights.size() >= CDxrManagerDX12::kMaxRtDynLights)
 						return false;
-					rtHandledParents.push_back(key);
 					s_frameDxrRtLights.push_back(PackDxrWorldLight(L, false, true));
+					s_frameDxrRtLightUids.push_back(uid);
 					froxelRtPts.push_back(L);
 					return true;
 				}
 				if (L->flags.type == IRender_Light::SPOT)
 				{
+					if (std::find(s_frameDxrRtLightUids.begin(), s_frameDxrRtLightUids.end(), uid) != s_frameDxrRtLightUids.end())
+						return true;
 					if (s_frameDxrRtLights.size() >= CDxrManagerDX12::kMaxRtDynLights)
 						return false;
 					s_frameDxrRtLights.push_back(PackDxrWorldLight(L, true, true));
+					s_frameDxrRtLightUids.push_back(uid);
 					froxelRtSpots.push_back(L);
 					return true;
 				}
@@ -3601,7 +3642,8 @@ void CRender::render_lights(light_Package& LP)
 
 		if (wasEmptyBeforeFilter && !rtLights.empty())
 		{
-			TargetMain->clear_rt_neutral(TargetMain->rt_dxr_lights, 0.0f, 0.0f, 0.0f, 0.0f);
+			if (!restirDiActive)
+				TargetMain->clear_rt_neutral(TargetMain->rt_dxr_lights, 0.0f, 0.0f, 0.0f, 0.0f);
 			if (Device.m_SecondViewport.dual_accum && TargetSVP && TargetSVP->rt_dxr_lights)
 				TargetSVP->clear_rt_neutral(TargetSVP->rt_dxr_lights, 0.0f, 0.0f, 0.0f, 0.0f);
 		}
@@ -3715,8 +3757,15 @@ void CRender::render_lights(light_Package& LP)
 					Target->accum_spot(L);
 					std::swap(Target->rt_Accumulator, Target->rt_dxr_lights);
 				};
-				TargetMain->SetActive();
-				doLight();
+				if (!restirDiActive)
+				{
+					TargetMain->SetActive();
+					doLight();
+				}
+				else
+				{
+					RImplementation.stats.l_visible++;
+				}
 				if (Device.m_SecondViewport.dual_accum)
 					Device.m_SecondViewport.dual_accum(doLight);
 			}
