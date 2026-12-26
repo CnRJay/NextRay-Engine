@@ -185,6 +185,8 @@ extern float ps_hud_ik_tolerance;
 extern float ps_hud_ik_tolerance_offset;
 extern int g_nearwall;
 extern int g_nearwall_trace;
+extern BOOL g_hud_exact_springs;
+extern BOOL g_ik_soft_knee;
 extern BOOL drawPickupItemNames;
 extern BOOL fun_allowed;
 extern BOOL progressiveStaminaCost;
@@ -3134,6 +3136,7 @@ void CCC_RegisterCommands()
 	CMD4(CCC_Integer, "g_decouple_horz_recoil", &g_decouple_horz_recoil, 0, 1);
 	CMD4(CCC_Integer, "g_launcher_dynamic_range_zoom", &g_launcher_dynamic_range_zoom, 0, 1);
 	CMD4(CCC_Integer, "g_use_non_linear_inertia", &g_use_non_linear_inertia, 0, 1);
+	CMD4(CCC_Integer, "g_hud_exact_springs", &g_hud_exact_springs, 0, 1);
 
     extern XRPHYSICS_API BOOL g_clamp_actor_camera_collision;
     CMD4(CCC_Integer, "g_clamp_actor_camera_collision", &g_clamp_actor_camera_collision, 0, 1);
@@ -3416,6 +3419,7 @@ void CCC_RegisterCommands()
 	CMD4(CCC_Float, "ik_calc_dist", &IK_CALC_DIST, 50, 150);
 	CMD4(CCC_Float, "ik_calc_ssa", &IK_CALC_SSA, 0.001f, 0.02f);
 	CMD4(CCC_Float, "ik_always_calc_dist", &IK_ALWAYS_CALC_DIST, 10, 50);
+	CMD4(CCC_Integer, "ik_soft_knee", &g_ik_soft_knee, 0, 1);
     CMD4(CCC_Integer, "r__optimize_calculate_bones", &r_optimize_calculate_bones, 0, 1);
     CMD4(CCC_Integer, "r__optimize_torch", &r_optimize_torch, 0, 1);
 	CMD4(CCC_Integer, "hud_frequent_updates", &hud_frequent_updates, 0, 1);

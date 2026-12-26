@@ -28,6 +28,7 @@
 ENGINE_API extern float psHUD_FOV_def;
 int g_nearwall = NW_FOV;
 int g_nearwall_trace = NT_CAM;
+BOOL g_hud_exact_springs = TRUE;
 
 CHudItem::CHudItem()
 {
@@ -49,6 +50,7 @@ CHudItem::CHudItem()
 	m_fLR_MovingFactor = 0.f;
 	m_fLR_InertiaFactor = 0.f;
 	m_fUD_InertiaFactor = 0.f;
+	m_hud_sway_springs.Reset();
 
 	m_nearwall_factor = 0.f;
 	m_lastState = eHidden;
@@ -157,8 +159,20 @@ void CHudItem::renderable_Render(IDSGraphManager* DM)
 	}
 }
 
+void CHudItem::ResetHudInertionSprings()
+{
+	m_fLR_CameraFactor = 0.f;
+	m_fLR_MovingFactor = 0.f;
+	m_fLR_InertiaFactor = 0.f;
+	m_fUD_InertiaFactor = 0.f;
+	m_hud_sway_springs.Reset();
+}
+
 void CHudItem::SwitchState(u32 S)
 {
+	if (S == eShowing || S == eHiding || S == eHidden)
+		ResetHudInertionSprings();
+
 	if (OnClient())
 		return;
 
@@ -190,6 +204,9 @@ void CHudItem::OnEvent(NET_Packet& P, u16 type)
 
 void CHudItem::OnStateSwitch(u32 S, u32 oldState)
 {
+	if (S == eShowing || S == eHiding || S == eHidden)
+		ResetHudInertionSprings();
+
 	m_lastState = oldState;
 	SetState(S);
 
@@ -300,9 +317,6 @@ void CHudItem::UpdateHudAdditional(Fmatrix& trans)
 	if (!g_player_hud->inertion_allowed())
 		return;
 
-	static float fAvgTimeDelta = Device.fTimeDelta;
-	fAvgTimeDelta = _inertion(fAvgTimeDelta, Device.fTimeDelta, 0.8f);
-
 	float fYMag = pActor->fFPCamYawMagnitude;
 	float fPMag = pActor->fFPCamPitchMagnitude;
 
@@ -311,9 +325,7 @@ void CHudItem::UpdateHudAdditional(Fmatrix& trans)
 	if (fStrafeMaxTime <= EPS)
 		fStrafeMaxTime = 0.01f;
 
-	float fStepPerUpd = fAvgTimeDelta / fStrafeMaxTime; // Величина изменение фактора поворота
-
-														// Добавляем боковой наклон от движения камеры
+	// Добавляем боковой наклон от движения камеры
 	float fCamReturnSpeedMod = 1.5f;
 	// Восколько ускоряем нормализацию наклона, полученного от движения камеры (только от бедра)
 
@@ -323,66 +335,120 @@ void CHudItem::UpdateHudAdditional(Fmatrix& trans)
 	// Высчитываем мксимальный наклон от поворота камеры
 	float fCamLimitBlend = hi->m_measures.m_strafe_offset[3][0].x;
 
-	// Считаем стрейф от поворота камеры
-	if (abs(fYMag) > (m_fLR_CameraFactor == 0.0f ? fStrafeMinAngle : 0.0f))
-	{
-		//--> Камера крутится по оси Y
-		m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
-		clamp(m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
-	}
-	else
-	{
-		//--> Камера не поворачивается - убираем наклон
-		if (m_fLR_CameraFactor < 0.0f)
-		{
-			m_fLR_CameraFactor += fStepPerUpd * fCamReturnSpeedMod;
-			clamp(m_fLR_CameraFactor, -fCamLimitBlend, 0.0f);
-		}
-		else
-		{
-			m_fLR_CameraFactor -= fStepPerUpd * fCamReturnSpeedMod;
-			clamp(m_fLR_CameraFactor, 0.0f, fCamLimitBlend);
-		}
-	}
-
-	// Добавляем боковой наклон от ходьбы вбок
-	float fChangeDirSpeedMod = 3;
-	// Восколько быстро меняем направление направление наклона, если оно в другую сторону от текущего
 	u32 iMovingState = pActor->MovingState();
-	if ((iMovingState & mcLStrafe) != 0)
+	float fLR_CamOut = 0.f;
+	float fLR_MoveOut = 0.f;
+	float fAvgTimeDelta = Device.fTimeDelta;
+	const bool bUseExactSprings = !!g_hud_exact_springs;
+	const float raw_dt = Device.fTimeDelta;
+	const bool bHasValidDt = (_valid(raw_dt) && raw_dt > 0.f);
+
+	if (bUseExactSprings)
 	{
-		// Движемся влево
-		float fVal = (m_fLR_MovingFactor > 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
-		m_fLR_MovingFactor -= fVal;
-	}
-	else if ((iMovingState & mcRStrafe) != 0)
-	{
-		// Движемся вправо
-		float fVal = (m_fLR_MovingFactor < 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
-		m_fLR_MovingFactor += fVal;
-	}
-	else
-	{
-		// Двигаемся в любом другом направлении - плавно убираем наклон
-		if (m_fLR_MovingFactor < 0.0f)
+		if (bHasValidDt)
 		{
-			m_fLR_MovingFactor += fStepPerUpd;
-			clamp(m_fLR_MovingFactor, -1.0f, 0.0f);
+			if (exact_spring::IsCameraJumpDiscontinuity(fYMag, fPMag, raw_dt))
+			{
+				ResetHudInertionSprings();
+				fYMag = 0.f;
+				fPMag = 0.f;
+			}
+			fAvgTimeDelta = clampr(raw_dt, 1e-4f, 0.05f);
+			m_hud_sway_springs.avg_time_delta = fAvgTimeDelta;
+
+			exact_spring::StepHudStrafeExact(
+				m_fLR_CameraFactor,
+				m_fLR_MovingFactor,
+				m_hud_sway_springs.lr_cam_strafe,
+				m_hud_sway_springs.lr_move_strafe,
+				fYMag,
+				fStrafeMaxTime,
+				fStrafeMinAngle,
+				fCamLimitBlend,
+				fCamReturnSpeedMod,
+				(iMovingState & mcLStrafe) != 0,
+				(iMovingState & mcRStrafe) != 0,
+				fAvgTimeDelta,
+				fLR_CamOut,
+				fLR_MoveOut);
 		}
 		else
 		{
-			m_fLR_MovingFactor -= fStepPerUpd;
-			clamp(m_fLR_MovingFactor, 0.0f, 1.0f);
+			fLR_CamOut = m_fLR_CameraFactor;
+			fLR_MoveOut = m_fLR_MovingFactor;
 		}
 	}
-	clamp(m_fLR_MovingFactor, -1.0f, 1.0f); // Фактор боковой ходьбы не должен превышать эти лимиты
+	else
+	{
+		m_hud_sway_springs.InvalidateForLegacy();
+		static float s_fAvgTimeDelta = Device.fTimeDelta;
+		s_fAvgTimeDelta = _inertion(s_fAvgTimeDelta, Device.fTimeDelta, 0.8f);
+		fAvgTimeDelta = s_fAvgTimeDelta;
 
-											// Вычисляем и нормализируем итоговый фактор наклона
-	float fLR_Factor = m_fLR_MovingFactor;
+		float fStepPerUpd = fAvgTimeDelta / fStrafeMaxTime; // Величина изменение фактора поворота
+
+		// Считаем стрейф от поворота камеры
+		if (abs(fYMag) > (m_fLR_CameraFactor == 0.0f ? fStrafeMinAngle : 0.0f))
+		{
+			//--> Камера крутится по оси Y
+			m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
+			clamp(m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
+		}
+		else
+		{
+			//--> Камера не поворачивается - убираем наклон
+			if (m_fLR_CameraFactor < 0.0f)
+			{
+				m_fLR_CameraFactor += fStepPerUpd * fCamReturnSpeedMod;
+				clamp(m_fLR_CameraFactor, -fCamLimitBlend, 0.0f);
+			}
+			else
+			{
+				m_fLR_CameraFactor -= fStepPerUpd * fCamReturnSpeedMod;
+				clamp(m_fLR_CameraFactor, 0.0f, fCamLimitBlend);
+			}
+		}
+
+		// Добавляем боковой наклон от ходьбы вбок
+		float fChangeDirSpeedMod = 3;
+		// Восколько быстро меняем направление направление наклона, если оно в другую сторону от текущего
+		if ((iMovingState & mcLStrafe) != 0)
+		{
+			// Движемся влево
+			float fVal = (m_fLR_MovingFactor > 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
+			m_fLR_MovingFactor -= fVal;
+		}
+		else if ((iMovingState & mcRStrafe) != 0)
+		{
+			// Движемся вправо
+			float fVal = (m_fLR_MovingFactor < 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
+			m_fLR_MovingFactor += fVal;
+		}
+		else
+		{
+			// Двигаемся в любом другом направлении - плавно убираем наклон
+			if (m_fLR_MovingFactor < 0.0f)
+			{
+				m_fLR_MovingFactor += fStepPerUpd;
+				clamp(m_fLR_MovingFactor, -1.0f, 0.0f);
+			}
+			else
+			{
+				m_fLR_MovingFactor -= fStepPerUpd;
+				clamp(m_fLR_MovingFactor, 0.0f, 1.0f);
+			}
+		}
+		clamp(m_fLR_MovingFactor, -1.0f, 1.0f); // Фактор боковой ходьбы не должен превышать эти лимиты
+		fLR_CamOut = m_fLR_CameraFactor;
+		fLR_MoveOut = m_fLR_MovingFactor;
+	}
+
+	// Вычисляем и нормализируем итоговый фактор наклона
+	float fLR_Factor = fLR_MoveOut;
 
 	// No cam strafe inertia while in freelook mode
 	if (pActor->cam_freelook == eflDisabled)
-		fLR_Factor += m_fLR_CameraFactor;
+		fLR_Factor += fLR_CamOut;
 
 	clamp(fLR_Factor, -1.0f, 1.0f); // Фактор боковой ходьбы не должен превышать эти лимиты
 
@@ -430,76 +496,108 @@ void CHudItem::UpdateHudAdditional(Fmatrix& trans)
 	vIOffsets.z = hi->m_measures.m_inertion_params.m_offset_LRUD.z;
 	vIOffsets.w = hi->m_measures.m_inertion_params.m_offset_LRUD.w;
 
-	// Высчитываем инерцию из поворотов камеры
-	bool bIsInertionPresent = m_fLR_InertiaFactor != 0.0f || m_fUD_InertiaFactor != 0.0f;
-	if (abs(fYMag) > fInertiaMinAngle || bIsInertionPresent)
+	float fLR_Out = 0.0f;
+	float fUD_Out = 0.0f;
+
+	if (bUseExactSprings)
 	{
-		float fSpeed = fInertiaSpeedMod;
-		if (fYMag > 0.0f && m_fLR_InertiaFactor > 0.0f ||
-			fYMag < 0.0f && m_fLR_InertiaFactor < 0.0f)
+		if (bHasValidDt)
 		{
-			fSpeed *= 2.f; //--> Ускоряем инерцию при движении в противоположную сторону
-		}
+			const bool bIsInertionPresent =
+				m_fLR_InertiaFactor != 0.0f || m_fUD_InertiaFactor != 0.0f ||
+				m_hud_sway_springs.lr_inertia.x != 0.0f || m_hud_sway_springs.ud_inertia.x != 0.0f;
 
-		m_fLR_InertiaFactor -= (fYMag * fAvgTimeDelta * fSpeed); // Горизонталь (м.б. > |1.0|)
-	}
-
-	if (abs(fPMag) > fInertiaMinAngle || bIsInertionPresent)
-	{
-		float fSpeed = fInertiaSpeedMod;
-		if (fPMag > 0.0f && m_fUD_InertiaFactor > 0.0f ||
-			fPMag < 0.0f && m_fUD_InertiaFactor < 0.0f)
-		{
-			fSpeed *= 2.f; //--> Ускоряем инерцию при движении в противоположную сторону
-		}
-
-		m_fUD_InertiaFactor -= (fPMag * fAvgTimeDelta * fSpeed); // Вертикаль (м.б. > |1.0|)
-	}
-
-	clamp(m_fLR_InertiaFactor, -1.0f, 1.0f);
-	clamp(m_fUD_InertiaFactor, -1.0f, 1.0f);
-
-	// Плавное затухание инерции (основное, но без линейной никогда не опустит инерцию до полного 0.0f)
-	m_fLR_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
-	m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
-
-	// Минимальное линейное затухание инерции при покое (горизонталь)
-	if (fYMag == 0.0f)
-	{
-		float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
-		if (m_fLR_InertiaFactor < 0.0f)
-		{
-			m_fLR_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
-			clamp(m_fLR_InertiaFactor, -1.0f, 0.0f);
+			fLR_Out = exact_spring::StepHudInertiaAxisExact(
+				m_fLR_InertiaFactor, m_hud_sway_springs.lr_inertia,
+				fYMag, fInertiaSpeedMod, fInertiaReturnSpeedMod, fInertiaMinAngle,
+				bIsInertionPresent, fAvgTimeDelta);
+			fUD_Out = exact_spring::StepHudInertiaAxisExact(
+				m_fUD_InertiaFactor, m_hud_sway_springs.ud_inertia,
+				fPMag, fInertiaSpeedMod, fInertiaReturnSpeedMod, fInertiaMinAngle,
+				bIsInertionPresent, fAvgTimeDelta);
 		}
 		else
 		{
-			m_fLR_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
-			clamp(m_fLR_InertiaFactor, 0.0f, 1.0f);
+			fLR_Out = m_fLR_InertiaFactor;
+			fUD_Out = m_fUD_InertiaFactor;
 		}
 	}
-
-	// Минимальное линейное затухание инерции при покое (вертикаль)
-	if (fPMag == 0.0f)
+	else
 	{
-		float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
-		if (m_fUD_InertiaFactor < 0.0f)
+		// Высчитываем инерцию из поворотов камеры
+		bool bIsInertionPresent = m_fLR_InertiaFactor != 0.0f || m_fUD_InertiaFactor != 0.0f;
+		if (abs(fYMag) > fInertiaMinAngle || bIsInertionPresent)
 		{
-			m_fUD_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
-			clamp(m_fUD_InertiaFactor, -1.0f, 0.0f);
+			float fSpeed = fInertiaSpeedMod;
+			if (fYMag > 0.0f && m_fLR_InertiaFactor > 0.0f ||
+				fYMag < 0.0f && m_fLR_InertiaFactor < 0.0f)
+			{
+				fSpeed *= 2.f; //--> Ускоряем инерцию при движении в противоположную сторону
+			}
+
+			m_fLR_InertiaFactor -= (fYMag * fAvgTimeDelta * fSpeed); // Горизонталь (м.б. > |1.0|)
 		}
-		else
+
+		if (abs(fPMag) > fInertiaMinAngle || bIsInertionPresent)
 		{
-			m_fUD_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
-			clamp(m_fUD_InertiaFactor, 0.0f, 1.0f);
+			float fSpeed = fInertiaSpeedMod;
+			if (fPMag > 0.0f && m_fUD_InertiaFactor > 0.0f ||
+				fPMag < 0.0f && m_fUD_InertiaFactor < 0.0f)
+			{
+				fSpeed *= 2.f; //--> Ускоряем инерцию при движении в противоположную сторону
+			}
+
+			m_fUD_InertiaFactor -= (fPMag * fAvgTimeDelta * fSpeed); // Вертикаль (м.б. > |1.0|)
 		}
+
+		clamp(m_fLR_InertiaFactor, -1.0f, 1.0f);
+		clamp(m_fUD_InertiaFactor, -1.0f, 1.0f);
+
+		// Плавное затухание инерции (основное, но без линейной никогда не опустит инерцию до полного 0.0f)
+		m_fLR_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
+		m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
+
+		// Минимальное линейное затухание инерции при покое (горизонталь)
+		if (fYMag == 0.0f)
+		{
+			float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
+			if (m_fLR_InertiaFactor < 0.0f)
+			{
+				m_fLR_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
+				clamp(m_fLR_InertiaFactor, -1.0f, 0.0f);
+			}
+			else
+			{
+				m_fLR_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
+				clamp(m_fLR_InertiaFactor, 0.0f, 1.0f);
+			}
+		}
+
+		// Минимальное линейное затухание инерции при покое (вертикаль)
+		if (fPMag == 0.0f)
+		{
+			float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
+			if (m_fUD_InertiaFactor < 0.0f)
+			{
+				m_fUD_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
+				clamp(m_fUD_InertiaFactor, -1.0f, 0.0f);
+			}
+			else
+			{
+				m_fUD_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
+				clamp(m_fUD_InertiaFactor, 0.0f, 1.0f);
+			}
+		}
+
+		fLR_Out = m_fLR_InertiaFactor;
+		fUD_Out = m_fUD_InertiaFactor;
 	}
 
 	// Применяем инерцию к худу
-	float fLR_lim = (m_fLR_InertiaFactor < 0.0f ? vIOffsets.x : vIOffsets.y);
-	float fUD_lim = (m_fUD_InertiaFactor < 0.0f ? vIOffsets.z : vIOffsets.w);
+	float fLR_lim = (fLR_Out < 0.0f ? vIOffsets.x : vIOffsets.y);
+	float fUD_lim = (fUD_Out < 0.0f ? vIOffsets.z : vIOffsets.w);
 
-	curr_offs = { fLR_lim * -1.f * m_fLR_InertiaFactor, fUD_lim * m_fUD_InertiaFactor, 0.0f };
+	curr_offs = { fLR_lim * -1.f * fLR_Out, fUD_lim * fUD_Out, 0.0f };
 
 	hud_rotation.identity();
 	hud_rotation.translate_over(curr_offs);
@@ -653,6 +751,7 @@ void CHudItem::OnH_A_Independent()
 
 void CHudItem::on_b_hud_detach()
 {
+	ResetHudInertionSprings();
 	m_sounds.StopAllSounds();
 }
 
@@ -664,6 +763,7 @@ void CHudItem::on_outfit_changed()
 
 void CHudItem::on_a_hud_attach()
 {
+	ResetHudInertionSprings();
 	if (script_ui_funct && nullptr == script_ui)
 	{
 		::luabind::functor<CUIDialogWndEx*> funct;

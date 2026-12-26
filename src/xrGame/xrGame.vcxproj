@@ -1290,6 +1290,7 @@
     <ClInclude Include="hit_memory_manager_inline.h" />
     <ClInclude Include="holder_custom.h" />
     <ClInclude Include="HUDCrosshair.h" />
+    <ClInclude Include="exact_spring.h" />
     <ClInclude Include="HudItem.h" />
     <ClInclude Include="HUDManager.h" />
     <ClInclude Include="HUDRecon.h" />

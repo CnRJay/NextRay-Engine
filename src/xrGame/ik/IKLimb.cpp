@@ -14,12 +14,14 @@
 #include "../../xrphysics/MathUtils.h"
 #include "../../xrphysics/matrix_utils.h"
 #include "../pose_extrapolation.h"
+#include "../exact_spring.h"
 #ifdef DEBUG
 #include "../PHDebug.h"
 #endif
 
 
 extern int ik_allign_free_foot;
+BOOL g_ik_soft_knee = TRUE;
 
 int ik_blend_free_foot = 1;
 int ik_local_blending = 0;
@@ -272,10 +274,26 @@ bool CIKLimb::SetGoalToLimb(const SCalculateData& cd)
 
 	Matrix gl;
 	Fmatrix goal;
+	Goal(gl, cd.goal(goal), cd);
+
+	if (g_ik_soft_knee)
+	{
+		float ee[3];
+		get_translation(gl, ee);
+		const float r = _sqrt(DOT(ee, ee));
+		const float L = m_limb.Length() * 0.9999f;
+		const float rho = exact_spring::SoftKneeDistance(r, L, 0.92f);
+		if (r > EPS && rho < r)
+		{
+			vecscalarmult(ee, ee, rho / r);
+			set_translation(gl, ee);
+		}
+	}
+
 #ifdef DEBUG
-		return !! m_limb.SetGoal( Goal( gl,  cd.goal( goal ), cd ), ph_dbg_draw_mask.test( phDbgIKLimits ) );
+	return !!m_limb.SetGoal(gl, ph_dbg_draw_mask.test(phDbgIKLimits));
 #else
-	return !! m_limb.SetGoal(Goal(gl, cd.goal(goal), cd), FALSE);
+	return !!m_limb.SetGoal(gl, FALSE);
 #endif
 }
 

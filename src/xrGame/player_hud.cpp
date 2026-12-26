@@ -2482,6 +2482,7 @@ bool player_hud::hud_sway_active(u8 hand) const
 // hip branch of CHudItem::UpdateHudAdditional on the hand's own factors
 static void apply_hud_sway(const hud_sway_params& p, hud_sway& s, CActor* pActor, float fAvgTimeDelta, Fmatrix& trans)
 {
+	const bool bUseExactSprings = !!g_hud_exact_springs;
 	float fYMag = pActor->fFPCamYawMagnitude;
 	float fPMag = pActor->fFPCamPitchMagnitude;
 
@@ -2489,63 +2490,111 @@ static void apply_hud_sway(const hud_sway_params& p, hud_sway& s, CActor* pActor
 	if (fStrafeMaxTime <= EPS)
 		fStrafeMaxTime = 0.01f;
 
-	float fStepPerUpd = fAvgTimeDelta / fStrafeMaxTime;
 	float fCamReturnSpeedMod = 1.5f;
 	float fStrafeMinAngle = p.m_strafe_cam_min_angle;
 	float fCamLimitBlend = p.m_strafe_cam_limit;
 
-	// strafe tilt from the camera turn
-	if (abs(fYMag) > (s.m_fLR_CameraFactor == 0.0f ? fStrafeMinAngle : 0.0f))
-	{
-		s.m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
-		clamp(s.m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
-	}
-	else
-	{
-		if (s.m_fLR_CameraFactor < 0.0f)
-		{
-			s.m_fLR_CameraFactor += fStepPerUpd * fCamReturnSpeedMod;
-			clamp(s.m_fLR_CameraFactor, -fCamLimitBlend, 0.0f);
-		}
-		else
-		{
-			s.m_fLR_CameraFactor -= fStepPerUpd * fCamReturnSpeedMod;
-			clamp(s.m_fLR_CameraFactor, 0.0f, fCamLimitBlend);
-		}
-	}
-
-	// strafe tilt from walking sideways
-	float fChangeDirSpeedMod = 3;
 	u32 iMovingState = pActor->MovingState();
-	if ((iMovingState & mcLStrafe) != 0)
+	float fLR_CamOut = 0.f;
+	float fLR_MoveOut = 0.f;
+	const float raw_dt = Device.fTimeDelta;
+	const bool bHasValidDt = (_valid(raw_dt) && raw_dt > 0.f);
+	float dt = fAvgTimeDelta;
+
+	if (bUseExactSprings)
 	{
-		float fVal = (s.m_fLR_MovingFactor > 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
-		s.m_fLR_MovingFactor -= fVal;
-	}
-	else if ((iMovingState & mcRStrafe) != 0)
-	{
-		float fVal = (s.m_fLR_MovingFactor < 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
-		s.m_fLR_MovingFactor += fVal;
-	}
-	else
-	{
-		if (s.m_fLR_MovingFactor < 0.0f)
+		if (bHasValidDt)
 		{
-			s.m_fLR_MovingFactor += fStepPerUpd;
-			clamp(s.m_fLR_MovingFactor, -1.0f, 0.0f);
+			if (exact_spring::IsCameraJumpDiscontinuity(fYMag, fPMag, raw_dt))
+			{
+				s.reset();
+				fYMag = 0.f;
+				fPMag = 0.f;
+			}
+			dt = clampr(raw_dt, 1e-4f, 0.05f);
+			s.m_springs.avg_time_delta = dt;
+
+			exact_spring::StepHudStrafeExact(
+				s.m_fLR_CameraFactor,
+				s.m_fLR_MovingFactor,
+				s.m_springs.lr_cam_strafe,
+				s.m_springs.lr_move_strafe,
+				fYMag,
+				fStrafeMaxTime,
+				fStrafeMinAngle,
+				fCamLimitBlend,
+				fCamReturnSpeedMod,
+				(iMovingState & mcLStrafe) != 0,
+				(iMovingState & mcRStrafe) != 0,
+				dt,
+				fLR_CamOut,
+				fLR_MoveOut);
 		}
 		else
 		{
-			s.m_fLR_MovingFactor -= fStepPerUpd;
-			clamp(s.m_fLR_MovingFactor, 0.0f, 1.0f);
+			fLR_CamOut = s.m_fLR_CameraFactor;
+			fLR_MoveOut = s.m_fLR_MovingFactor;
 		}
 	}
-	clamp(s.m_fLR_MovingFactor, -1.0f, 1.0f);
+	else
+	{
+		s.m_springs.InvalidateForLegacy();
+		float fStepPerUpd = fAvgTimeDelta / fStrafeMaxTime;
 
-	float fLR_Factor = s.m_fLR_MovingFactor;
+		// strafe tilt from the camera turn
+		if (abs(fYMag) > (s.m_fLR_CameraFactor == 0.0f ? fStrafeMinAngle : 0.0f))
+		{
+			s.m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
+			clamp(s.m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
+		}
+		else
+		{
+			if (s.m_fLR_CameraFactor < 0.0f)
+			{
+				s.m_fLR_CameraFactor += fStepPerUpd * fCamReturnSpeedMod;
+				clamp(s.m_fLR_CameraFactor, -fCamLimitBlend, 0.0f);
+			}
+			else
+			{
+				s.m_fLR_CameraFactor -= fStepPerUpd * fCamReturnSpeedMod;
+				clamp(s.m_fLR_CameraFactor, 0.0f, fCamLimitBlend);
+			}
+		}
+
+		// strafe tilt from walking sideways
+		float fChangeDirSpeedMod = 3;
+		if ((iMovingState & mcLStrafe) != 0)
+		{
+			float fVal = (s.m_fLR_MovingFactor > 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
+			s.m_fLR_MovingFactor -= fVal;
+		}
+		else if ((iMovingState & mcRStrafe) != 0)
+		{
+			float fVal = (s.m_fLR_MovingFactor < 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
+			s.m_fLR_MovingFactor += fVal;
+		}
+		else
+		{
+			if (s.m_fLR_MovingFactor < 0.0f)
+			{
+				s.m_fLR_MovingFactor += fStepPerUpd;
+				clamp(s.m_fLR_MovingFactor, -1.0f, 0.0f);
+			}
+			else
+			{
+				s.m_fLR_MovingFactor -= fStepPerUpd;
+				clamp(s.m_fLR_MovingFactor, 0.0f, 1.0f);
+			}
+		}
+		clamp(s.m_fLR_MovingFactor, -1.0f, 1.0f);
+		fLR_CamOut = s.m_fLR_CameraFactor;
+		fLR_MoveOut = s.m_fLR_MovingFactor;
+	}
+
+	float fLR_Factor = fLR_MoveOut;
 
 	if (pActor->cam_freelook == eflDisabled)
-		fLR_Factor += s.m_fLR_CameraFactor;
+		fLR_Factor += fLR_CamOut;
 
 	clamp(fLR_Factor, -1.0f, 1.0f);
 
@@ -2583,71 +2632,103 @@ static void apply_hud_sway(const hud_sway_params& p, hud_sway& s, CActor* pActor
 	float fInertiaMinAngle = p.m_min_angle;
 	const Fvector4& vIOffsets = p.m_offset_LRUD;
 
-	bool bIsInertionPresent = s.m_fLR_InertiaFactor != 0.0f || s.m_fUD_InertiaFactor != 0.0f;
-	if (abs(fYMag) > fInertiaMinAngle || bIsInertionPresent)
+	float fLR_Out = 0.0f;
+	float fUD_Out = 0.0f;
+
+	if (bUseExactSprings)
 	{
-		float fSpeed = fInertiaSpeedMod;
-		if (fYMag > 0.0f && s.m_fLR_InertiaFactor > 0.0f ||
-			fYMag < 0.0f && s.m_fLR_InertiaFactor < 0.0f)
+		if (bHasValidDt)
 		{
-			fSpeed *= 2.f;
-		}
+			const bool bIsInertionPresent =
+				s.m_fLR_InertiaFactor != 0.0f || s.m_fUD_InertiaFactor != 0.0f ||
+				s.m_springs.lr_inertia.x != 0.0f || s.m_springs.ud_inertia.x != 0.0f;
 
-		s.m_fLR_InertiaFactor -= (fYMag * fAvgTimeDelta * fSpeed);
-	}
-
-	if (abs(fPMag) > fInertiaMinAngle || bIsInertionPresent)
-	{
-		float fSpeed = fInertiaSpeedMod;
-		if (fPMag > 0.0f && s.m_fUD_InertiaFactor > 0.0f ||
-			fPMag < 0.0f && s.m_fUD_InertiaFactor < 0.0f)
-		{
-			fSpeed *= 2.f;
-		}
-
-		s.m_fUD_InertiaFactor -= (fPMag * fAvgTimeDelta * fSpeed);
-	}
-
-	clamp(s.m_fLR_InertiaFactor, -1.0f, 1.0f);
-	clamp(s.m_fUD_InertiaFactor, -1.0f, 1.0f);
-
-	s.m_fLR_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
-	s.m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
-
-	if (fYMag == 0.0f)
-	{
-		float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
-		if (s.m_fLR_InertiaFactor < 0.0f)
-		{
-			s.m_fLR_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
-			clamp(s.m_fLR_InertiaFactor, -1.0f, 0.0f);
+			fLR_Out = exact_spring::StepHudInertiaAxisExact(
+				s.m_fLR_InertiaFactor, s.m_springs.lr_inertia,
+				fYMag, fInertiaSpeedMod, fInertiaReturnSpeedMod, fInertiaMinAngle,
+				bIsInertionPresent, dt);
+			fUD_Out = exact_spring::StepHudInertiaAxisExact(
+				s.m_fUD_InertiaFactor, s.m_springs.ud_inertia,
+				fPMag, fInertiaSpeedMod, fInertiaReturnSpeedMod, fInertiaMinAngle,
+				bIsInertionPresent, dt);
 		}
 		else
 		{
-			s.m_fLR_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
-			clamp(s.m_fLR_InertiaFactor, 0.0f, 1.0f);
+			fLR_Out = s.m_fLR_InertiaFactor;
+			fUD_Out = s.m_fUD_InertiaFactor;
 		}
 	}
-
-	if (fPMag == 0.0f)
+	else
 	{
-		float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
-		if (s.m_fUD_InertiaFactor < 0.0f)
+		bool bIsInertionPresent = s.m_fLR_InertiaFactor != 0.0f || s.m_fUD_InertiaFactor != 0.0f;
+		if (abs(fYMag) > fInertiaMinAngle || bIsInertionPresent)
 		{
-			s.m_fUD_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
-			clamp(s.m_fUD_InertiaFactor, -1.0f, 0.0f);
+			float fSpeed = fInertiaSpeedMod;
+			if (fYMag > 0.0f && s.m_fLR_InertiaFactor > 0.0f ||
+				fYMag < 0.0f && s.m_fLR_InertiaFactor < 0.0f)
+			{
+				fSpeed *= 2.f;
+			}
+
+			s.m_fLR_InertiaFactor -= (fYMag * fAvgTimeDelta * fSpeed);
 		}
-		else
+
+		if (abs(fPMag) > fInertiaMinAngle || bIsInertionPresent)
 		{
-			s.m_fUD_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
-			clamp(s.m_fUD_InertiaFactor, 0.0f, 1.0f);
+			float fSpeed = fInertiaSpeedMod;
+			if (fPMag > 0.0f && s.m_fUD_InertiaFactor > 0.0f ||
+				fPMag < 0.0f && s.m_fUD_InertiaFactor < 0.0f)
+			{
+				fSpeed *= 2.f;
+			}
+
+			s.m_fUD_InertiaFactor -= (fPMag * fAvgTimeDelta * fSpeed);
 		}
+
+		clamp(s.m_fLR_InertiaFactor, -1.0f, 1.0f);
+		clamp(s.m_fUD_InertiaFactor, -1.0f, 1.0f);
+
+		s.m_fLR_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
+		s.m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
+
+		if (fYMag == 0.0f)
+		{
+			float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
+			if (s.m_fLR_InertiaFactor < 0.0f)
+			{
+				s.m_fLR_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
+				clamp(s.m_fLR_InertiaFactor, -1.0f, 0.0f);
+			}
+			else
+			{
+				s.m_fLR_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
+				clamp(s.m_fLR_InertiaFactor, 0.0f, 1.0f);
+			}
+		}
+
+		if (fPMag == 0.0f)
+		{
+			float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
+			if (s.m_fUD_InertiaFactor < 0.0f)
+			{
+				s.m_fUD_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
+				clamp(s.m_fUD_InertiaFactor, -1.0f, 0.0f);
+			}
+			else
+			{
+				s.m_fUD_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
+				clamp(s.m_fUD_InertiaFactor, 0.0f, 1.0f);
+			}
+		}
+
+		fLR_Out = s.m_fLR_InertiaFactor;
+		fUD_Out = s.m_fUD_InertiaFactor;
 	}
 
-	float fLR_lim = (s.m_fLR_InertiaFactor < 0.0f ? vIOffsets.x : vIOffsets.y);
-	float fUD_lim = (s.m_fUD_InertiaFactor < 0.0f ? vIOffsets.z : vIOffsets.w);
+	float fLR_lim = (fLR_Out < 0.0f ? vIOffsets.x : vIOffsets.y);
+	float fUD_lim = (fUD_Out < 0.0f ? vIOffsets.z : vIOffsets.w);
 
-	curr_offs = { fLR_lim * -1.f * s.m_fLR_InertiaFactor, fUD_lim * s.m_fUD_InertiaFactor, 0.0f };
+	curr_offs = { fLR_lim * -1.f * fLR_Out, fUD_lim * fUD_Out, 0.0f };
 
 	hud_rotation.identity();
 	hud_rotation.translate_over(curr_offs);

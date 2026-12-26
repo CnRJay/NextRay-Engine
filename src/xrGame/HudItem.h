@@ -25,6 +25,9 @@ class CUIWindow;
 #include "inventory_space.h"
 #include "hudsound.h"
 #include "HUDManager.h"
+#include "exact_spring.h"
+
+extern BOOL g_hud_exact_springs;
 
 #define TENDTO_SPEED         1.0f     // Модификатор силы инерции (больше - чувствительней)
 #define TENDTO_SPEED_AIM     1.0f     // (Для прицеливания)
@@ -118,6 +121,8 @@ protected:
 	float m_fLR_MovingFactor; // Фактор бокового наклона худа при движении камеры [-1; +1]
 	float m_fLR_InertiaFactor; // Фактор горизонтальной инерции худа при движении камеры [-1; +1]
 	float m_fUD_InertiaFactor; // Фактор вертикальной инерции худа при движении камеры [-1; +1]
+	exact_spring::SHudSwayExactState m_hud_sway_springs;
+	void ResetHudInertionSprings();
 
 	CUIWindow* script_ui;
 	LPCSTR script_ui_funct;
@@ -177,10 +182,12 @@ public:
 
 	virtual void OnActiveItem()
 	{
+		ResetHudInertionSprings();
 	};
 
 	virtual void OnHiddenItem()
 	{
+		ResetHudInertionSprings();
 	};
 	virtual void SendHiddenItem(); //same as OnHiddenItem but for client... (sends message to a server)...
 	virtual void OnMoveToRuck(const SInvItemPlace& prev);

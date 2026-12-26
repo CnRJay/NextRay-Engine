@@ -5,6 +5,7 @@
 #include "../Include/xrRender/KinematicsAnimated.h"
 #include "actor_defs.h"
 #include "player_hud_legs.h"
+#include "exact_spring.h"
 
 #define SCOPE_ATTACH_IDX 2
 
@@ -383,6 +384,7 @@ struct hud_sway
 	float m_fLR_MovingFactor;
 	float m_fLR_InertiaFactor;
 	float m_fUD_InertiaFactor;
+	exact_spring::SHudSwayExactState m_springs;
 
 	hud_sway()
 	{
@@ -403,6 +405,7 @@ struct hud_sway
 		m_fLR_MovingFactor = 0.f;
 		m_fLR_InertiaFactor = 0.f;
 		m_fUD_InertiaFactor = 0.f;
+		m_springs.Reset();
 	}
 };
 
