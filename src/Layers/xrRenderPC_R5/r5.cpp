@@ -12,6 +12,7 @@
 #include "r5_meshlet_culler.h"
 #include "r5_rain_bake.h"
 #include "r5_rt_rain.h"
+#include "r5_visor_rain.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
@@ -400,6 +401,7 @@ void CRender::destroy()
 	CTextureStreamerDX12::Instance().DrainAndShutdown();
 	CRainBakeManagerDX12::Instance().Destroy();
 	CRainSystemDX12::Instance().Destroy();
+	CVisorRainDX12::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
@@ -452,6 +454,7 @@ void CRender::reset_begin()
 	CDeferredDecalsDX12::Instance().OnDeviceReset();
 	CGpuParticlesDX12::Instance().OnDeviceReset();
 	CRainSystemDX12::Instance().OnDeviceReset();
+	CVisorRainDX12::Instance().OnDeviceReset();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();

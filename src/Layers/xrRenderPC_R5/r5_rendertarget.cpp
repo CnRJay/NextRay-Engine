@@ -1148,6 +1148,13 @@ void CRenderTarget::BeginSceneFinalAliasedUse()
 	m_sceneFinalAliasedThisFrame = true;
 }
 
+ref_rt& CRenderTarget::post_src_rt()
+{
+	if (m_post_display_res && rt_scene_aa)
+		return rt_scene_aa;
+	return rt_Generic_0;
+}
+
 ref_rt& CRenderTarget::post_dest_rt()
 {
 	if (m_post_display_res && rt_scene_final)

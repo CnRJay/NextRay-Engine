@@ -13,6 +13,7 @@
 #include "r5_gpu_particles.h"
 #include "r5_rain_bake.h"
 #include "r5_rt_rain.h"
+#include "r5_visor_rain.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -220,6 +221,13 @@ namespace
 			Msg("* [DX12 R5] RtRain: %s (active=%d, shader=%s, atmos=%d, drops=%u, puddles=%d, shelterDxr=%d, sim=%u, surf=%u, draws=%u)",
 				rrEnabled ? "ON" : "OFF", int(rrActive), rrReady ? "READY" : "LAZY", int(rrAtmos),
 				rrBudget, ps_r5_rt_rain_puddles, ps_r5_rt_rain_shelter_dxr, rrSim, rrSurf, rrDraws);
+			bool vrEnabled = false, vrActive = false, vrReady = false;
+			u32 vrSubsteps = 0, vrPasses = 0;
+			float vrWiper = 1.0f;
+			CVisorRainDX12::Instance().GetTelemetry(vrEnabled, vrActive, vrReady, vrSubsteps, vrWiper, vrPasses);
+			Msg("* [DX12 R5] VisorRain: %s (active=%d, shader=%s, maxDrops=%u, substeps=%u, wiper=%.2f, passes=%u)",
+				vrEnabled ? "ON" : "OFF", int(vrActive), vrReady ? "READY" : "LAZY",
+				CVisorRainDX12::kMaxVisorDrops, vrSubsteps, vrWiper, vrPasses);
 		}
 	};
 

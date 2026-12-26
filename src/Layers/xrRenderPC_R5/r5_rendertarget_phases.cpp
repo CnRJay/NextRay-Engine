@@ -10,6 +10,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_volumetric_froxels.h"
 #include "r5_gpu_particles.h"
 #include "r5_rt_rain.h"
+#include "r5_visor_rain.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -2853,8 +2854,35 @@ void CRenderTarget::phase_combine()
 		{
 			if (s_gasmask_dudv)
 				phase_gasmask_dudv();
-			if (ps_r2_drops_control.x > 0.0f && s_gasmask_drops)
+
+			bool visorDropsHandled = false;
+			if (ps_r4_native_graphics != 0 && ps_r5_rt_rain_visor_sim != 0)
+			{
+				ref_rt& src_rt = post_src_rt();
+				ref_rt& dest_rt = post_dest_rt();
+				const u32 visorW = isScaledMain ? DisplayWidth : Width;
+				const u32 visorH = isScaledMain ? DisplayHeight : Height;
+				if (CVisorRainDX12::Instance().Render(src_rt, dest_rt, visorW, visorH))
+				{
+					post_commit(dest_rt);
+					visorDropsHandled = true;
+				}
+				else if (ps_r2_drops_control.x <= 0.001f && CVisorRainDX12::Instance().IsEnabled())
+				{
+					visorDropsHandled = true;
+				}
+			}
+			else
+			{
+				CVisorRainDX12::Instance().OnMaskRemoved();
+			}
+
+			if (!visorDropsHandled && ps_r2_drops_control.x > 0.0f && s_gasmask_drops)
 				phase_gasmask_drops();
+		}
+		else
+		{
+			CVisorRainDX12::Instance().OnMaskRemoved();
 		}
 
 		if (ps_r2_nightvision > 0 && s_nightvision)

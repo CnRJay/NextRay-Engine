@@ -15,6 +15,7 @@
 #include "r5_dxr.h"
 #include "r5_rain_bake.h"
 #include "r5_rt_rain.h"
+#include "r5_visor_rain.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -558,6 +559,7 @@ void CRender::EnsureMainRenderScale()
 	if (Target == TargetMain)
 		Target = nullptr;
 	CRainSystemDX12::Instance().OnResize();
+	CVisorRainDX12::Instance().OnResize();
 	xr_delete(TargetMain);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
 	if (TargetSVP)

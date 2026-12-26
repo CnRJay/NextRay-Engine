@@ -539,6 +539,7 @@ public:
 	void disable_aniso() {}
 
 	// Post-processing & Combine
+	ref_rt& post_src_rt();
 	ref_rt& post_dest_rt();
 	void post_commit(ref_rt& dest_rt);
 	void phase_sunshafts();
