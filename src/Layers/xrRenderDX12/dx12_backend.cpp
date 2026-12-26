@@ -1652,4 +1652,43 @@ namespace xrDX12
 		m_boundPso = nullptr;
 		m_psoDirty = true;
 	}
+
+	void CDx12Backend::DrawIndexedBindlessIndirect(ID3D12PipelineState* graphicsPso,
+		D3D12_PRIMITIVE_TOPOLOGY topo,
+		const D3D12_INDEX_BUFFER_VIEW& ibv,
+		ID3D12Resource* argsBuf,
+		uint64_t byteOffset,
+		const uint32_t rootConstants16[16],
+		D3D12_GPU_VIRTUAL_ADDRESS frameCbAddr,
+		D3D12_GPU_VIRTUAL_ADDRESS passCbAddr)
+	{
+		auto& dev = CDx12Device::Instance();
+		if (!dev.IsFrameActive() || !graphicsPso || !argsBuf || !m_drawIndexedIndirectSig)
+			return;
+
+		ID3D12RootSignature* rs = CDx12PsoCache::Instance().GetBindlessRootSig();
+		ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+		if (!rs || !cmd)
+			return;
+
+		cmd->SetGraphicsRootSignature(rs);
+		cmd->SetPipelineState(graphicsPso);
+		cmd->IASetPrimitiveTopology(topo);
+		cmd->IASetIndexBuffer(&ibv);
+		if (rootConstants16)
+			cmd->SetGraphicsRoot32BitConstants(0, 16, rootConstants16, 0);
+		const D3D12_GPU_VIRTUAL_ADDRESS nullCb = m_nullCbv.GetGpuAddress();
+		if (frameCbAddr != 0 || nullCb != 0)
+			cmd->SetGraphicsRootConstantBufferView(1, frameCbAddr != 0 ? frameCbAddr : nullCb);
+		if (passCbAddr != 0 || nullCb != 0)
+			cmd->SetGraphicsRootConstantBufferView(2, passCbAddr != 0 ? passCbAddr : nullCb);
+
+		dev.FlushBarriers(cmd);
+		cmd->ExecuteIndirect(m_drawIndexedIndirectSig.Get(), 1u, argsBuf, byteOffset, nullptr, 0);
+		++m_drawCalls;
+		m_boundRootSig = nullptr;
+		m_boundPso = nullptr;
+		m_psoDirty = true;
+		m_iaDirty = true;
+	}
 }

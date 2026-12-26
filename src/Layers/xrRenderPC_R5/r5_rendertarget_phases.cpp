@@ -9,6 +9,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_native_world_gi.h"
 #include "r5_volumetric_froxels.h"
 #include "r5_gpu_particles.h"
+#include "r5_rt_rain.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -2305,17 +2306,53 @@ void CRenderTarget::phase_combine()
 		}
 	}
 
-	// 2g. SSS Rain Refraction Buffer + Rain/Thunderbolts (before forward, matching R4)
+	// 2g. SSS Rain Refraction Buffer + Rain/Thunderbolts OR Native 3D RT Rain Drops + Splashes
 	if (!_menu_pp && g_pGamePersistent)
 	{
 		PIX_EVENT(render_rain);
-		if (RImplementation.o.ssfx_rain && s_ssfx_rain)
-			phase_ssfx_rain();
-		u_setrt(rt_Generic_0, nullptr, rt_ssfx_motion_vectors, baseZB);
-		const u32 last_calls0 = RCache.stat.calls;
-		g_pGamePersistent->Environment().RenderLast();
-		if (RCache.stat.calls != last_calls0)
-			gen0_dirty = true;
+		const bool wantRtRainDrops = (ps_r4_native_graphics && ps_r5_rt_rain &&
+			CRainSystemDX12::Instance().IsReadyToRenderDrops(svp_pass) && gen0Rt && genTmp && posRt);
+		if (wantRtRainDrops)
+		{
+			// Ensure live weather sky cubemaps are bound for DxrSampleSkyDomeIrradiance even on SVP or when ps_r5_dxr == 0
+			SyncLiveEnvmapsForDxr();
+
+			// Keep CEffect_Thunderbolt::Render() active while skipping legacy CEffect_Rain::Render()
+			u_setrt(rt_Generic_0, nullptr, rt_ssfx_motion_vectors, baseZB);
+			const u32 last_calls0 = RCache.stat.calls;
+			g_pGamePersistent->Environment().RenderLast(/*skip_rain=*/true);
+			if (RCache.stat.calls != last_calls0)
+				gen0_dirty = true;
+
+			SR5ViewContext rainVc;
+			const SR5ViewContext* pRainVc = nullptr;
+			if (m_native_gfx && hasHiZ)
+			{
+				pRainVc = &m_native_gfx->GetViewContext();
+			}
+			else
+			{
+				rainVc.Capture(Width, Height, svp_pass, RImplementation.is_sun());
+				pRainVc = &rainVc;
+			}
+
+			if (CRainSystemDX12::Instance().RenderDropsAndSplashes(
+				*pRainVc, gen0Rt, genTmp, posRt, baseZB, Width, Height, svp_pass))
+			{
+				// Explicitly mark gen0_dirty so AccumulateUpscalerReactiveDelta captures 3D rain streaks for DLSS/FSR!
+				gen0_dirty = true;
+			}
+		}
+		else
+		{
+			if (RImplementation.o.ssfx_rain && s_ssfx_rain)
+				phase_ssfx_rain();
+			u_setrt(rt_Generic_0, nullptr, rt_ssfx_motion_vectors, baseZB);
+			const u32 last_calls0 = RCache.stat.calls;
+			g_pGamePersistent->Environment().RenderLast();
+			if (RCache.stat.calls != last_calls0)
+				gen0_dirty = true;
+		}
 	}
 
 	// Refresh rt_Generic_temp before forward rendering (for glass refraction & Forward+ particle lighting)

@@ -14,6 +14,7 @@
 #include "r5_deferred_decals.h"
 #include "r5_dxr.h"
 #include "r5_rain_bake.h"
+#include "r5_rt_rain.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -157,10 +158,46 @@ namespace
 		return g;
 	}
 
+	bool WantRtRain_R5(const SR5ViewContext* vc = nullptr)
+	{
+		if (!ps_r4_native_graphics || !ps_r5_rt_rain || ps_ssfx_is_underground)
+			return false;
+		if (!CDxrManagerDX12::Instance().IsAccelerationStructureReady() || !CRainSystemDX12::Instance().IsEnabled())
+			return false;
+		if (vc)
+		{
+			if (vc->isUnderground)
+				return false;
+			return (vc->fRainDensity > 0.001f || vc->fWetness > 0.005f);
+		}
+		float rainDensity = 0.0f;
+		float wetness = 0.0f;
+		bool underground = false;
+		if (CRenderThread::IsOnRenderThread() && Device.m_rt_env.valid)
+		{
+			rainDensity = Device.m_rt_env.rain_density;
+			wetness = Device.m_rt_env.wetness_factor;
+			const float hemiSum = Device.m_rt_env.hemi_color.x + Device.m_rt_env.hemi_color.y + Device.m_rt_env.hemi_color.z;
+			underground = (hemiSum < 0.02f) && (rainDensity < 0.001f);
+		}
+		else if (g_pGamePersistent)
+		{
+			const CEnvironment& env = g_pGamePersistent->Environment();
+			if (env.CurrentEnv)
+			{
+				rainDensity = env.CurrentEnv->rain_density;
+				const float hemiSum = env.CurrentEnv->hemi_color.x + env.CurrentEnv->hemi_color.y + env.CurrentEnv->hemi_color.z;
+				underground = (hemiSum < 0.02f) && (rainDensity < 0.001f);
+			}
+			wetness = env.wetness_factor;
+		}
+		return !underground && (rainDensity > 0.001f || wetness > 0.005f);
+	}
+
 	void CollectDxrDynamicInstances_R5(const R_dsgraph::RenderQueueArray& dynPasses, const Fvector& camPos)
 	{
 		s_frameDxrDynInsts.clear();
-		if (!ps_r4_native_graphics || !ps_r5_dxr || !ps_r5_dxr_dynamic_tlas)
+		if (!ps_r4_native_graphics || (!ps_r5_dxr && !WantRtRain_R5()) || !ps_r5_dxr_dynamic_tlas)
 			return;
 
 		constexpr float kMaxDynDistSq = 40.0f * 40.0f;
@@ -520,6 +557,7 @@ void CRender::EnsureMainRenderScale()
 	}
 	if (Target == TargetMain)
 		Target = nullptr;
+	CRainSystemDX12::Instance().OnResize();
 	xr_delete(TargetMain);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
 	if (TargetSVP)
@@ -627,7 +665,8 @@ void CRender::ExtractFrame()
 
 	// Frustum + Overlap Sun Cascade static culling & Rain Wet-Surface static culling with HOM + Main Scene Extraction
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
-	m_rt_rain = (ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF) && is_raining());
+	const bool skipRainSmapForDxr = WantRtRain_R5() && (ps_r5_rt_rain_shelter_dxr != 0);
+	m_rt_rain = (ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF) && is_raining() && !skipRainSmapForDxr);
 	const bool parallelShadowExtract = (ps_r4_parallel_cull != 0 && !PortalTraverseDbg_Enabled());
 	tbb::task_group shadow_extract_tasks;
 	if (parallelShadowExtract)
@@ -1234,7 +1273,7 @@ void CRender::RenderSubmit()
 		? TargetMain->m_native_wind->GetFieldOriginParams()
 		: Fvector4{ 0.f, 0.f, 128.f, 0.f };
 
-	if (wantSharc)
+	if (wantSharc || CRainSystemDX12::Instance().IsActive())
 		TargetMain->SyncLiveEnvmapsForDxr();
 
 	bool asyncSharcReady = false;
@@ -1731,7 +1770,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		const bool busMaskRuns = (Target == TargetMain) && GMBase.bus_mask_runs();
 		if (busMaskRuns)
 			GMBase.r_dsgraph_bus_keep_xforms();
-		if (!svp_pass && ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dynamic_tlas)
+		if (!svp_pass && ps_r4_native_graphics && (ps_r5_dxr || WantRtRain_R5()) && ps_r5_dxr_dynamic_tlas)
 			CollectDxrDynamicInstances_R5(GMBase.RGraph.mapDynamicPasses, Device.m_rt_view.vCameraPosition);
 		GMBase.r_dsgraph_render_dynamic(0, clearGraph && !busMaskRuns);
 		// SSS ice replaces the water and is opaque, it goes in the gbuffer and reads copies of the scene below it
@@ -1945,8 +1984,120 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			UpdateSSFXTerrain_Textures = false;
 	}
 
-	// Deferred dynamic wet surfaces (rain occlusion SMAP + normal/gloss patching)
-	if (ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF) && m_rt_rain)
+	// Native DX12 Tier 0: HUD Mask Stamp -> Deferred Decals -> Hi-Z -> RT Rain (Race-Free A.4 Order)
+	//   -> ShaderBus G-Buffer -> Matrix_previous -> AsyncCompute (Clusters/Wind/XeGTAO) -> DXR AO/Shadows
+	const bool allow_contact_vp = (!svp_pass || ps_r__svp_sss_sun != 0);
+	bool native_contact_handled = false;
+	bool rtRainSurfaceHandled = false;
+	bool lightsPacked = false;
+	bool windDone = false;
+	bool dxrPrepared = false;
+	if (!svp_pass)
+	{
+		CDxrManagerDX12::Instance().ResetFrameFlags();
+		CRainSystemDX12::Instance().ResetFrameFlags();
+	}
+
+	auto* posRt = (Target->rt_Position && Target->rt_Position->pSurface)
+		? Target->rt_Position->pSurface->renderTarget : nullptr;
+	auto* colRt = (Target->rt_Color && Target->rt_Color->pSurface)
+		? Target->rt_Color->pSurface->renderTarget : nullptr;
+	auto* mvRt = (Target->rt_ssfx_motion_vectors && Target->rt_ssfx_motion_vectors->pSurface)
+		? Target->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
+	auto* posCopyRt = (Target->rt_Generic_2 && Target->rt_Generic_2->pSurface)
+		? Target->rt_Generic_2->pSurface->renderTarget : nullptr;
+	auto* colCopyRt = (Target->rt_Generic_temp && Target->rt_Generic_temp->pSurface)
+		? Target->rt_Generic_temp->pSurface->renderTarget : nullptr;
+
+	if (ps_r4_native_graphics && Target->m_native_gfx && posRt)
+	{
+		auto& dxDev = xrDX12::CDx12Device::Instance();
+
+		if (!svp_pass && mvRt && Target->baseZB)
+			Target->m_native_gfx->StampHudMask(mvRt, Target->baseZB, Target->Width, Target->Height);
+
+		if (CDeferredDecalsDX12::Instance().IsEnabled() && colRt)
+		{
+			CDeferredDecalsDX12::Instance().Dispatch(
+				posRt, colRt, mvRt, Target->baseZB,
+				Target->Width, Target->Height, svp_pass);
+		}
+
+		// Hi-Z only reads posRt.z & mvRt.b; RT Rain Pass 3b only writes posRt.rg so Hi-Z stays valid!
+		Target->m_native_gfx->BuildHiZPyramid(posRt, mvRt, Target->Width, Target->Height, svp_pass);
+
+		if (!svp_pass && ps_r5_rt_rain && CRainBakeManagerDX12::Instance().HasPendingUpload())
+		{
+			if (ID3D12GraphicsCommandList* uploadCmd = dxDev.GetCommandList())
+				CRainBakeManagerDX12::Instance().EnsureGpuResourcesUploaded(uploadCmd);
+		}
+
+		const SR5ViewContext& vc = Target->m_native_gfx->GetViewContext();
+		const bool wantRtRain = WantRtRain_R5(&vc) && Target->m_native_gfx->HasHiZThisFrame();
+		const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&
+			CDxrManagerDX12::Instance().IsReady());
+
+		if (wantRtRain)
+		{
+			if (!svp_pass)
+			{
+				PackNativeClusterAndDxrLights_R5(
+					LP_normal, LP_pending,
+					s_framePackedClusterLights, s_clusteredDeferredLights, s_frameDeferredEligibleCount,
+					s_frameDxrWorldLights);
+				lightsPacked = true;
+
+				// 3a. Synchronous Wind update on Direct (<0.02 ms) so Pass 2 gets fresh wind/shockwaves with zero AsyncCompute race
+				if (Target->m_native_wind)
+				{
+					Target->m_native_wind->Update(vc, false, nullptr);
+					windDone = true;
+				}
+
+				// 3b. Prepare DXR frame + Dynamic TLAS + World Lights (even when ps_r5_dxr == 0!)
+				dxrPrepared = CDxrManagerDX12::Instance().PrepareFrame(
+					Target->Width, Target->Height, Device.m_rt_view.dwFrame, anyDxrWanted);
+				if (dxrPrepared)
+				{
+					CDxrManagerDX12::Instance().CheckCameraCut(vc.vCameraPos);
+					CDxrManagerDX12::Instance().UpdateDynamicTLAS(s_frameDxrDynInsts, Device.m_rt_view.dwFrame);
+					CDxrManagerDX12::Instance().UpdateWorldLights(
+						s_frameDxrWorldLights.empty() ? nullptr : s_frameDxrWorldLights.data(),
+						static_cast<u32>(s_frameDxrWorldLights.size()));
+				}
+
+				// 3c. Pass 1 & 2: Roof-edge runoff + 3D drop/splash sim + amortized DXR TraceRayInline + ripple ring
+				CRainSystemDX12::Instance().DispatchRunoffAndSim(
+					vc, Target->m_native_gfx->GetHiZTex(), Target->m_native_gfx->GetHiZMipCount(),
+					Target->m_native_wind);
+
+				// 3d. Pass 3: Half-res DXR shelter + WetnessMrt PS (writes posRt.rg + colRt.rgba; leaves posRt.z intact)
+				if (colRt && posCopyRt && colCopyRt)
+				{
+					rtRainSurfaceHandled = CRainSystemDX12::Instance().DispatchSurfaceWetnessAndPuddles(
+						vc, Target->m_native_gfx->GetPrevViewProj(), Target->m_native_gfx->HasPrevHiZ(),
+						posRt, colRt, mvRt, posCopyRt, colCopyRt,
+						Target->Width, Target->Height, false);
+				}
+			}
+			else
+			{
+				// SVP viewport: lightweight visibility cull (no physics re-sim) + non-temporal DXR shelter/wetness
+				CRainSystemDX12::Instance().DispatchSvpCull(
+					vc, Target->m_native_gfx->GetHiZTex(), Target->m_native_gfx->GetHiZMipCount());
+				if (colRt && posCopyRt && colCopyRt)
+				{
+					rtRainSurfaceHandled = CRainSystemDX12::Instance().DispatchSurfaceWetnessAndPuddles(
+						vc, Fidentity, false,
+						posRt, colRt, mvRt, posCopyRt, colCopyRt,
+						Target->Width, Target->Height, true);
+				}
+			}
+		}
+	}
+
+	// Legacy deferred dynamic wet surfaces fallback (only when RT Rain did not handle surface wetness)
+	if (!rtRainSurfaceHandled && ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF) && m_rt_rain)
 	{
 		PIX_EVENT(DEFER_RAIN);
 		if (Target == TargetMain)
@@ -1954,6 +2105,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		render_rain();
 	}
 
+	// ShaderBus G-Buffer stage sees the updated wet G-Buffer & decals
 	Target->phase_bus(ShaderBus::stage_gbuffer);
 
 	// Update per-viewport previous/current matrices for SSR/SSDO/motion reprojection
@@ -1977,46 +2129,27 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		}
 	}
 
-	// Native DX12 Tier 0: HUD Mask Stamp + Hi-Z Depth Pyramid + Async Wind + DXR 1.1 / Contact Shadows + MT Sampler Feedback
-	const bool allow_contact_vp = (!svp_pass || ps_r__svp_sss_sun != 0);
-	bool native_contact_handled = false;
-	if (!svp_pass)
-		CDxrManagerDX12::Instance().ResetFrameFlags();
-
-	if (ps_r4_native_graphics && Target->m_native_gfx && Target->rt_Position && Target->rt_Position->pSurface)
+	if (ps_r4_native_graphics && Target->m_native_gfx && posRt)
 	{
 		auto& dxDev = xrDX12::CDx12Device::Instance();
-		auto* posRt = Target->rt_Position->pSurface->renderTarget;
-		auto* mvRt = (Target->rt_ssfx_motion_vectors && Target->rt_ssfx_motion_vectors->pSurface)
-			? Target->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
 
-		if (!svp_pass && mvRt && Target->baseZB)
-			Target->m_native_gfx->StampHudMask(mvRt, Target->baseZB, Target->Width, Target->Height);
-
-		if (CDeferredDecalsDX12::Instance().IsEnabled() && Target->rt_Color && Target->rt_Color->pSurface)
-		{
-			auto* colRt = Target->rt_Color->pSurface->renderTarget;
-			CDeferredDecalsDX12::Instance().Dispatch(
-				posRt, colRt, mvRt, Target->baseZB,
-				Target->Width, Target->Height, svp_pass);
-		}
-
-		Target->m_native_gfx->BuildHiZPyramid(posRt, mvRt, Target->Width, Target->Height, svp_pass);
-
-		// Post-GBuffer AsyncCompute batch: LightClusters -> (surgical fence) -> Wind + XeGTAO.
-		// Overlaps SVP G-buffer, Sun Shadow Cascades, Emissive, and Shadowed Dynamic Lights!
-		bool windDone = false;
+		// Post-GBuffer AsyncCompute batch: LightClusters -> (surgical fence) -> Wind (if not already run) + XeGTAO.
+		// Overlaps SVP G-buffer, Sun Shadow Cascades, Emissive, and Shadowed Dynamic Lights with ZERO race on posRt or m_fieldTex!
 		if (!svp_pass && Target->m_native_gfx->HasHiZThisFrame())
 		{
-			PackNativeClusterAndDxrLights_R5(
-				LP_normal, LP_pending,
-				s_framePackedClusterLights, s_clusteredDeferredLights, s_frameDeferredEligibleCount,
-				s_frameDxrWorldLights);
+			if (!lightsPacked)
+			{
+				PackNativeClusterAndDxrLights_R5(
+					LP_normal, LP_pending,
+					s_framePackedClusterLights, s_clusteredDeferredLights, s_frameDeferredEligibleCount,
+					s_frameDxrWorldLights);
+				lightsPacked = true;
+			}
 
 			auto* stbnTex = Target->m_native_gfx->GetSTBNTex();
 			const bool wantClusters = (ps_r4_clustered_lights != 0 &&
 				Target->m_native_lighting != nullptr && !s_framePackedClusterLights.empty());
-			const bool wantWind = (Target->m_native_wind != nullptr && Target->m_native_wind->IsReady());
+			const bool wantWind = (!windDone && Target->m_native_wind != nullptr && Target->m_native_wind->IsReady());
 			const bool wantGtao = (ps_r5_async_ao_gi != 0 && mvRt != nullptr && stbnTex != nullptr && stbnTex->IsValid() &&
 				ps_r4_native_gtao != 0 && !(ps_r5_dxr && ps_r5_dxr_ao));
 
@@ -2107,20 +2240,12 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				Target->m_asyncAoGiFence = std::max(Target->m_asyncAoGiFence, windFence);
 		}
 
-		if (!svp_pass && ps_r4_native_graphics && ps_r5_rt_rain &&
-			CRainBakeManagerDX12::Instance().HasPendingUpload())
-		{
-			if (ID3D12GraphicsCommandList* uploadCmd = dxDev.GetCommandList())
-				CRainBakeManagerDX12::Instance().EnsureGpuResourcesUploaded(uploadCmd);
-		}
-
 		const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
 		const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&
 			CDxrManagerDX12::Instance().IsReady());
-		bool dxrPrepared = false;
-		if (anyDxrWanted)
+		if (anyDxrWanted && !dxrPrepared)
 		{
-			dxrPrepared = CDxrManagerDX12::Instance().PrepareFrame(Target->Width, Target->Height, Device.m_rt_view.dwFrame);
+			dxrPrepared = CDxrManagerDX12::Instance().PrepareFrame(Target->Width, Target->Height, Device.m_rt_view.dwFrame, true);
 			if (dxrPrepared)
 			{
 				CDxrManagerDX12::Instance().CheckCameraCut(Target->m_native_gfx->GetViewContext().vCameraPos);
@@ -2130,10 +2255,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 					static_cast<u32>(s_frameDxrWorldLights.size()));
 			}
 		}
-		const bool wantDxrShadows = (dxrPrepared && allow_contact_vp && sunActive && ps_r5_dxr_shadows);
-		const bool wantDxrAo = (dxrPrepared && ps_r5_dxr_ao);
+		const bool fullDxrReady = (anyDxrWanted && dxrPrepared);
+		const bool wantDxrShadows = (fullDxrReady && allow_contact_vp && sunActive && ps_r5_dxr_shadows);
+		const bool wantDxrAo = (fullDxrReady && ps_r5_dxr_ao);
 		// Skip night screen-space contact shadows when DXR dynamic light shadows handle dynamic lights
-		const bool skipNightContactForDxr = (!sunActive && dxrPrepared && ps_r5_dxr_dyn_lights);
+		const bool skipNightContactForDxr = (!sunActive && fullDxrReady && ps_r5_dxr_dyn_lights);
 		const Fmatrix prevVP = Target->m_native_gfx->GetPrevViewProj();
 		const bool prevValid = Target->m_native_gfx->HasPrevHiZ();
 		const bool dlssRRActive = (ps_r4_upscaler == 2 && ps_r5_dlss_rr > 0 &&

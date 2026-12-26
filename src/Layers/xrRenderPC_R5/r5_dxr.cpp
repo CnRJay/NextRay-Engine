@@ -1610,7 +1610,7 @@ void CDxrManagerDX12::SetLevelGeometry(SDxrLevelGeometry&& geometry)
 
 void CDxrManagerDX12::EnsureLevelAS()
 {
-	if (!ps_r4_native_graphics || !ps_r5_dxr || m_asReady || m_pendingGeometry.models.empty())
+	if (!ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain) || m_asReady || m_pendingGeometry.models.empty())
 		return;
 
 	// Taken out first: the build unloads the old level, which also drops pending geometry
@@ -1820,13 +1820,18 @@ void CDxrManagerDX12::RefreshMaterialTable(ID3D12GraphicsCommandList* cmd, u32 f
 	}
 }
 
-bool CDxrManagerDX12::PrepareFrame(u32 width, u32 height, u32 frameIndex)
+bool CDxrManagerDX12::PrepareFrame(u32 width, u32 height, u32 frameIndex, bool allocateDxrTargets)
 {
-	if (!m_asReady || !EnsureShaders())
+	if (!m_asReady)
 		return false;
-	if (!EnsureSizeResources(width, height))
-		return false;
-	EnsureSharcResources();
+	if (allocateDxrTargets)
+	{
+		if (!EnsureShaders())
+			return false;
+		if (!EnsureSizeResources(width, height))
+			return false;
+		EnsureSharcResources();
+	}
 
 	auto& dev = xrDX12::CDx12Device::Instance();
 	if (ID3D12GraphicsCommandList* cmd = dev.GetCommandList(); cmd && dev.IsFrameActive())
@@ -1842,7 +1847,7 @@ void CDxrManagerDX12::UpdateDynamicTLAS(std::vector<SDxrDynamicInstance>& dynIns
 	m_activeTlasSrv = m_tlasSrv;
 	m_activeAlphaTest = false;
 
-	if (!m_asReady || !ps_r4_native_graphics || !ps_r5_dxr || !ps_r5_dxr_dynamic_tlas)
+	if (!m_asReady || !ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain) || !ps_r5_dxr_dynamic_tlas)
 		return;
 
 	auto& dev = xrDX12::CDx12Device::Instance();

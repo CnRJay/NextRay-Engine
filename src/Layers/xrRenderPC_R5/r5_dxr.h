@@ -174,7 +174,7 @@ public:
 	}
 
 	// Pre-allocates viewport-sized DXR/SVGF textures + refreshes live bindless material SRVs on the main thread
-	bool PrepareFrame(u32 width, u32 height, u32 frameIndex = 0u);
+	bool PrepareFrame(u32 width, u32 height, u32 frameIndex = 0u, bool allocateDxrTargets = true);
 
 	// Rebuilds per-frame dynamic TLAS (when r5_dxr_dynamic_tlas != 0) or selects static TLAS. Sorts the list nearest first
 	void UpdateDynamicTLAS(std::vector<SDxrDynamicInstance>& dynInstances, u32 frameIndex);
@@ -319,6 +319,7 @@ public:
 		u32 height);
 
 	bool IsReady() const { return m_asReady && m_shadersReady && m_activeTlasSrv.IsValid(); }
+	bool IsAccelerationStructureReady() const { return m_asReady && m_activeTlasSrv.IsValid(); }
 	bool IsReSTIRReady() const
 	{
 		return m_restirShadersReady && m_psoRestirInitial && m_psoRestirTemporal &&
@@ -375,10 +376,7 @@ public:
 	// Direct access to hit-surface vertex buffer so CUnifiedSkinManager can mirror DxrVertexGPU in one dispatch
 	xrDX12::CDx12NativeBuffer* GetDxrVertsBuffer() { return m_dxrVertsBuf.IsValid() ? &m_dxrVertsBuf : nullptr; }
 
-	// Helper: packs a unit world-space normal into octahedral SNORM16x2
-	static u32 PackOctNormal(const Fvector& n);
-
-private:
+	// Read-only DXR accessors for downstream SM 6.6 DXR consumers (e.g. CRainSystemDX12)
 	struct alignas(16) SDxrSceneCB
 	{
 		Fvector4 vWgiClip0Origin;
@@ -397,6 +395,16 @@ private:
 		Fvector4 vAmbColorRot;
 	};
 
+	xrDX12::SDescriptorIndex GetActiveTlasSrv() const { return m_activeTlasSrv; }
+	xrDX12::SDescriptorIndex GetStaticTlasSrv() const { return m_tlasSrv; }
+	xrDX12::SDescriptorIndex GetWorldLightsSrv() const { return (m_worldLightCount > 0 && m_worldLightsBuf.IsValid()) ? m_worldLightsBuf.GetSrv() : xrDX12::SDescriptorIndex{}; }
+	u32                      GetWorldLightCount() const { return m_worldLightCount; }
+	SDxrSceneCB              BuildSceneCB(const SR5ViewContext& vc, const CNativeWorldGI::SWgiSpecFallbackCB* wgiCb = nullptr) const;
+
+	// Helper: packs a unit world-space normal into octahedral SNORM16x2
+	static u32 PackOctNormal(const Fvector& n);
+
+private:
 	CDxrManagerDX12() = default;
 	~CDxrManagerDX12() { Destroy(); }
 
@@ -449,7 +457,6 @@ private:
 	void UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<SDxrDynamicInstance>& dynInstances, u32 frameIndex,
 		std::vector<SDxrSkin*>& outSkins);
 	void RefreshMaterialTable(ID3D12GraphicsCommandList* cmd, u32 frameSlot, u32 frameIndex);
-	SDxrSceneCB BuildSceneCB(const SR5ViewContext& vc, const CNativeWorldGI::SWgiSpecFallbackCB* wgiCb) const;
 
 	bool m_shadersAttempted = false;
 	bool m_shadersReady = false;

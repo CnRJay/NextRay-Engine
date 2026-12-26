@@ -12,6 +12,7 @@
 #include "r5_deferred_decals.h"
 #include "r5_gpu_particles.h"
 #include "r5_rain_bake.h"
+#include "r5_rt_rain.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -213,6 +214,12 @@ namespace
 			Msg("* [DX12 R5] RainBake: %s (%ux%u h=%.2fm, roofEdges=%u, %s, %u ms)",
 				rbReady ? "READY" : (rbBaking ? "BAKING" : "IDLE"),
 				rbW, rbH, rbCell, rbRoofs, rbCacheHit ? "cache" : "baked", rbMs);
+			bool rrEnabled = false, rrActive = false, rrReady = false, rrAtmos = false;
+			u32 rrBudget = 0, rrSim = 0, rrSurf = 0, rrDraws = 0;
+			CRainSystemDX12::Instance().GetTelemetry(rrEnabled, rrActive, rrReady, rrAtmos, rrBudget, rrSim, rrSurf, rrDraws);
+			Msg("* [DX12 R5] RtRain: %s (active=%d, shader=%s, atmos=%d, drops=%u, puddles=%d, shelterDxr=%d, sim=%u, surf=%u, draws=%u)",
+				rrEnabled ? "ON" : "OFF", int(rrActive), rrReady ? "READY" : "LAZY", int(rrAtmos),
+				rrBudget, ps_r5_rt_rain_puddles, ps_r5_rt_rain_shelter_dxr, rrSim, rrSurf, rrDraws);
 		}
 	};
 

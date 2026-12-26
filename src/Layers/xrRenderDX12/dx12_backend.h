@@ -137,6 +137,16 @@ namespace xrDX12
 			D3D12_GPU_VIRTUAL_ADDRESS frameCbAddr = 0,
 			D3D12_GPU_VIRTUAL_ADDRESS passCbAddr = 0);
 
+		// Native SM 6.6 Bindless Indexed Indirect Graphics Draw (Root Signature B + ExecuteIndirect)
+		void DrawIndexedBindlessIndirect(ID3D12PipelineState* graphicsPso,
+			D3D12_PRIMITIVE_TOPOLOGY topo,
+			const D3D12_INDEX_BUFFER_VIEW& ibv,
+			ID3D12Resource* argsBuf,
+			uint64_t byteOffset,
+			const uint32_t rootConstants16[16],
+			D3D12_GPU_VIRTUAL_ADDRESS frameCbAddr = 0,
+			D3D12_GPU_VIRTUAL_ADDRESS passCbAddr = 0);
+
 		// Stats
 		uint32_t GetFrameDrawCalls() const { return m_drawCalls; }
 		uint32_t GetFramePrimitives() const { return m_primitives; }
