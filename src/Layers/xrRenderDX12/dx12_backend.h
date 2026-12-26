@@ -137,6 +137,15 @@ namespace xrDX12
 			D3D12_GPU_VIRTUAL_ADDRESS frameCbAddr = 0,
 			D3D12_GPU_VIRTUAL_ADDRESS passCbAddr = 0);
 
+		// Native SM 6.6 Bindless Indirect Hardware Mesh Shader Dispatch (Root Signature B + ExecuteIndirect)
+		bool SupportsDispatchMeshIndirect() const { return m_dispatchMeshIndirectSig != nullptr; }
+		void DispatchMeshBindlessIndirect(ID3D12PipelineState* meshPso,
+			ID3D12Resource* argsBuf,
+			uint64_t byteOffset,
+			const uint32_t rootConstants16[16],
+			D3D12_GPU_VIRTUAL_ADDRESS frameCbAddr = 0,
+			D3D12_GPU_VIRTUAL_ADDRESS passCbAddr = 0);
+
 		// Native SM 6.6 Bindless Indexed Indirect Graphics Draw (Root Signature B + ExecuteIndirect)
 		void DrawIndexedBindlessIndirect(ID3D12PipelineState* graphicsPso,
 			D3D12_PRIMITIVE_TOPOLOGY topo,
@@ -173,6 +182,7 @@ namespace xrDX12
 		D3D12_CPU_DESCRIPTOR_HANDLE m_nullRtvHandle{};
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_drawIndexedIndirectSig;
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_dispatchIndirectSig;
+		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_dispatchMeshIndirectSig;
 
 		// Persistent hash-cached 16-slot sampler tables (never overflows 2048 hardware cap)
 		struct SSamplerTableKey

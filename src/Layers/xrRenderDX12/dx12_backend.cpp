@@ -96,6 +96,16 @@ namespace xrDX12
 			sigDesc.pArgumentDescs = &arg;
 			d3d->CreateCommandSignature(&sigDesc, nullptr, IID_PPV_ARGS(&m_dispatchIndirectSig));
 		}
+		if (dev.GetCaps().supportsMeshShaders)
+		{
+			D3D12_INDIRECT_ARGUMENT_DESC arg{};
+			arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+			D3D12_COMMAND_SIGNATURE_DESC sigDesc{};
+			sigDesc.ByteStride = sizeof(D3D12_DISPATCH_MESH_ARGUMENTS);
+			sigDesc.NumArgumentDescs = 1;
+			sigDesc.pArgumentDescs = &arg;
+			d3d->CreateCommandSignature(&sigDesc, nullptr, IID_PPV_ARGS(&m_dispatchMeshIndirectSig));
+		}
 
 		ClearResourceBindings();
 		m_state = SPipelineStateDesc::Default();
@@ -123,6 +133,7 @@ namespace xrDX12
 		}
 		m_drawIndexedIndirectSig.Reset();
 		m_dispatchIndirectSig.Reset();
+		m_dispatchMeshIndirectSig.Reset();
 		{
 			std::lock_guard<std::mutex> lock(m_samplerTableMutex);
 			m_samplerTableCache.clear();
@@ -1645,6 +1656,55 @@ namespace xrDX12
 			cmd7->SetGraphicsRootConstantBufferView(2, passCbAddr);
 
 		cmd7->DispatchMesh(groupX, groupY, groupZ);
+		++m_drawCalls;
+
+		// Force ModCompat RootSig & PSO rebind on subsequent legacy draws
+		m_boundRootSig = nullptr;
+		m_boundPso = nullptr;
+		m_psoDirty = true;
+	}
+
+	void CDx12Backend::DispatchMeshBindlessIndirect(ID3D12PipelineState* meshPso,
+		ID3D12Resource* argsBuf,
+		uint64_t byteOffset,
+		const uint32_t rootConstants16[16],
+		D3D12_GPU_VIRTUAL_ADDRESS frameCbAddr,
+		D3D12_GPU_VIRTUAL_ADDRESS passCbAddr)
+	{
+		auto& dev = CDx12Device::Instance();
+		if (!dev.IsFrameActive() || !meshPso || !argsBuf || !m_dispatchMeshIndirectSig)
+			return;
+
+		ID3D12RootSignature* rs = CDx12PsoCache::Instance().GetBindlessRootSig();
+		ID3D12GraphicsCommandList7* cmd7 = dev.GetCommandList7();
+		if (!rs || !cmd7)
+			return;
+
+		dev.FlushBarriers(cmd7);
+		RebindActiveRenderTargets(cmd7);
+
+		if (m_viewportDirty)
+		{
+			cmd7->RSSetViewports(1, &m_viewport);
+			m_viewportDirty = false;
+		}
+		if (m_scissorDirty)
+		{
+			cmd7->RSSetScissorRects(1, &m_scissor);
+			m_scissorDirty = false;
+		}
+
+		cmd7->SetGraphicsRootSignature(rs);
+		cmd7->SetPipelineState(meshPso);
+		if (rootConstants16)
+			cmd7->SetGraphicsRoot32BitConstants(0, 16, rootConstants16, 0);
+		const D3D12_GPU_VIRTUAL_ADDRESS nullCb = m_nullCbv.GetGpuAddress();
+		if (frameCbAddr != 0 || nullCb != 0)
+			cmd7->SetGraphicsRootConstantBufferView(1, frameCbAddr != 0 ? frameCbAddr : nullCb);
+		if (passCbAddr != 0 || nullCb != 0)
+			cmd7->SetGraphicsRootConstantBufferView(2, passCbAddr != 0 ? passCbAddr : nullCb);
+
+		cmd7->ExecuteIndirect(m_dispatchMeshIndirectSig.Get(), 1u, argsBuf, byteOffset, nullptr, 0);
 		++m_drawCalls;
 
 		// Force ModCompat RootSig & PSO rebind on subsequent legacy draws

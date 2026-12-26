@@ -6,6 +6,7 @@
 #include "r5.h"
 #include "r5_dxr.h"
 #include "r5_rain_bake.h"
+#include "r5_native_graphics.h"
 #include "r5_console.h"
 #include "../xrRender/uv_density.h"
 #include "../xrRenderPC_R4/r4_dxc_compiler.h"
@@ -405,6 +406,12 @@ void CMeshletManagerDX12::UnloadLevel()
 	m_hwPositionsBuf.Destroy();
 	m_hwVertIndicesBuf.Destroy();
 	m_hwPrimIndicesBuf.Destroy();
+
+	m_lateMeshletListBuf.Destroy();
+	m_lateCountBuf.Destroy();
+	m_lateDispatchArgsBuf.Destroy();
+	m_lateListCapacity = 0;
+
 	CDxrManagerDX12::Instance().UnloadLevel();
 	FreeCaptureData();
 }
@@ -417,10 +424,14 @@ void CMeshletManagerDX12::Destroy()
 	m_csCullMeshlets.reset();
 	m_asShadow.reset();
 	m_msShadow.reset();
+	m_asLate.reset();
+	m_csResetLate.reset();
+	m_csBuildLateArgs.reset();
 	m_shadersAttempted = false;
 	m_shadersReady = false;
 	m_hwShadersAttempted = false;
 	m_hwShadersReady = false;
+	m_twoPhaseShadersReady = false;
 }
 
 bool CMeshletManagerDX12::EnsureShaders()
@@ -465,12 +476,58 @@ bool CMeshletManagerDX12::EnsureHwMeshShaders()
 		m_asShadow = std::move(as);
 		m_msShadow = std::move(ms);
 		m_hwShadersReady = true;
-		Msg("* [DX12 MeshShaders] SM 6.6 Bindless Hardware Amplification + Mesh Shaders (as_6_6 / ms_6_6) compiled & READY.");
+
+		// Compile optional Two-Phase Hi-Z Z-Prepass shaders (ASLate + CSResetLateCount + CSBuildLateDispatchArgs)
+		auto asLate = std::make_unique<xrDX12::CDx12ShaderModule>();
+		auto csReset = std::make_unique<xrDX12::CDx12ShaderModule>();
+		auto csArgs = std::make_unique<xrDX12::CDx12ShaderModule>();
+		if (asLate->CompileFileDXIL("native_meshlet_ms.hlsl", "ASLate", xrDX12::EShaderStage::Amplification) &&
+			csReset->CompileFileDXIL("native_meshlet_ms.hlsl", "CSResetLateCount", xrDX12::EShaderStage::Compute) &&
+			csArgs->CompileFileDXIL("native_meshlet_ms.hlsl", "CSBuildLateDispatchArgs", xrDX12::EShaderStage::Compute))
+		{
+			m_asLate = std::move(asLate);
+			m_csResetLate = std::move(csReset);
+			m_csBuildLateArgs = std::move(csArgs);
+			m_twoPhaseShadersReady = true;
+		}
+
+		Msg("* [DX12 MeshShaders] SM 6.6 Bindless Hardware Amplification + Mesh Shaders (as_6_6 / ms_6_6, TwoPhase=%s) compiled & READY.",
+			m_twoPhaseShadersReady ? "READY" : "OFF");
 		return true;
 	}
 
 	Msg("~ [DX12 MeshShaders] DXC AS/MS compile unavailable; using DX12 CS + ExecuteIndirect meshlet path.");
 	return false;
+}
+
+bool CMeshletManagerDX12::EnsureLatePassBuffers()
+{
+	if (m_hwMeshletCount == 0)
+		return false;
+	const u32 wantCap = std::min(m_hwMeshletCount, kMaxLateMeshlets);
+	if (m_lateMeshletListBuf.IsValid() && m_lateCountBuf.IsValid() && m_lateDispatchArgsBuf.IsValid() &&
+		m_lateListCapacity >= wantCap)
+	{
+		return true;
+	}
+
+	m_lateMeshletListBuf.Destroy();
+	m_lateCountBuf.Destroy();
+	m_lateDispatchArgsBuf.Destroy();
+	m_lateListCapacity = 0;
+
+	if (!m_lateMeshletListBuf.CreateStructured("r5_hw_meshlet_late_list", wantCap, sizeof(u32), true) ||
+		!m_lateCountBuf.CreateStructured("r5_hw_meshlet_late_count", 1u, sizeof(u32), true) ||
+		!m_lateDispatchArgsBuf.CreateRaw("r5_hw_meshlet_late_args", sizeof(D3D12_DISPATCH_MESH_ARGUMENTS), true))
+	{
+		m_lateMeshletListBuf.Destroy();
+		m_lateCountBuf.Destroy();
+		m_lateDispatchArgsBuf.Destroy();
+		return false;
+	}
+
+	m_lateListCapacity = wantCap;
+	return true;
 }
 
 void CMeshletManagerDX12::BuildFromVisuals(
@@ -1367,8 +1424,11 @@ bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
 	bool useSwapchainDepth,
 	u32 width,
 	u32 height,
+	const Fmatrix& curView,
+	const Fmatrix& curProj,
 	const Fmatrix& viewProj,
 	const Fvector& camPos,
+	CNativeGraphics* nativeGfx,
 	const xrDX12::NativePass::SSrvBind& prevHiZBind,
 	const Fmatrix& prevView,
 	const Fmatrix& prevProj,
@@ -1382,7 +1442,7 @@ bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
 	float jitterY)
 {
 	m_hwZPrepassActive = false;
-	if (!ps_r4_meshlets || !ps_r5_mesh_shaders || !ps_r5_meshlet_zprepass ||
+	if (!ps_r4_native_graphics || !ps_r4_meshlets || !ps_r5_mesh_shaders || !ps_r5_meshlet_zprepass ||
 		!m_levelReady || m_hwMeshletCount == 0 || width == 0 || height == 0)
 		return false;
 	if (!useSwapchainDepth && (!depthRt || !depthRt->IsValid() || !depthRt->IsDepth()))
@@ -1391,7 +1451,8 @@ bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
 		return false;
 
 	auto& dev = xrDX12::CDx12Device::Instance();
-	if (!dev.IsFrameActive() || dev.GetCommandList7() == nullptr)
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	if (!dev.IsFrameActive() || !cmd || dev.GetCommandList7() == nullptr)
 		return false;
 	ID3D12RootSignature* rs = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
 	if (!rs)
@@ -1404,8 +1465,6 @@ bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
 	const DXGI_FORMAT dsvFmt = be.GetBoundDsvFormat();
 	if (dsvFmt == DXGI_FORMAT_UNKNOWN)
 		return false;
-	be.SetViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f);
-	be.SetScissor(0, 0, int(width), int(height));
 
 	// Build/fetch cached depth-only AS+MS Mesh Shader PSO matching main depth target format
 	xrDX12::SPipelineStateDesc st = xrDX12::SPipelineStateDesc::Default();
@@ -1417,32 +1476,109 @@ bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
 	st.depthStencil.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
 	st.depthStencil.StencilEnable = FALSE;
 
-	xrDX12::SMeshShaderPsoKey key{};
-	key.asHash = m_asShadow->GetHash();
-	key.msHash = m_msShadow->GetHash();
-	key.psHash = 0;
-	key.renderStateHash = st.ComputeHash() ^ (uint64_t(dsvFmt) * 0x9E3779B97F4A7C15ull);
+	const uint64_t rsFmtHash = st.ComputeHash() ^ (uint64_t(dsvFmt) * 0x9E3779B97F4A7C15ull);
 
-	xrDX12::SMeshShaderPsoDesc psoDesc{};
-	psoDesc.pRootSignature = rs;
-	psoDesc.AS = m_asShadow->GetBytecode();
-	psoDesc.MS = m_msShadow->GetBytecode();
-	psoDesc.BlendState = st.blend;
-	psoDesc.SampleMask = UINT_MAX;
-	psoDesc.RasterizerState = st.rasterizer;
-	psoDesc.DepthStencilState = st.depthStencil;
-	psoDesc.RTVFormats.NumRenderTargets = 0;
-	psoDesc.DSVFormat = dsvFmt;
-	psoDesc.SampleDesc = { 1, 0 };
+	xrDX12::SMeshShaderPsoKey key1{};
+	key1.asHash = m_asShadow->GetHash();
+	key1.msHash = m_msShadow->GetHash();
+	key1.psHash = 0;
+	key1.renderStateHash = rsFmtHash;
 
-	ID3D12PipelineState* meshPso = xrDX12::CDx12PsoCache::Instance().GetOrCreateMeshShaderPso(key, psoDesc);
-	if (!meshPso)
+	xrDX12::SMeshShaderPsoDesc psoDesc1{};
+	psoDesc1.pRootSignature = rs;
+	psoDesc1.AS = m_asShadow->GetBytecode();
+	psoDesc1.MS = m_msShadow->GetBytecode();
+	psoDesc1.BlendState = st.blend;
+	psoDesc1.SampleMask = UINT_MAX;
+	psoDesc1.RasterizerState = st.rasterizer;
+	psoDesc1.DepthStencilState = st.depthStencil;
+	psoDesc1.RTVFormats.NumRenderTargets = 0;
+	psoDesc1.DSVFormat = dsvFmt;
+	psoDesc1.SampleDesc = { 1, 0 };
+
+	ID3D12PipelineState* meshPsoPhase1 = xrDX12::CDx12PsoCache::Instance().GetOrCreateMeshShaderPso(key1, psoDesc1);
+	if (!meshPsoPhase1)
 		return false;
 
 	const bool useHiZ = (enableHiZ && prevHiZBind.srv.IsValid() && hizWidth > 0 && hizHeight > 0 && hizMipCount > 0);
+	bool twoPhase = (ps_r5_meshlet_twophase != 0) && useHiZ &&
+		(nativeGfx != nullptr) &&
+		nativeGfx->PreparePrepassHiZ(depthRt, useSwapchainDepth, width, height) &&
+		IsTwoPhaseReady() &&
+		be.SupportsDispatchMeshIndirect() &&
+		EnsureLatePassBuffers();
+
+	ID3D12PipelineState* meshPsoPhase2 = nullptr;
+	if (twoPhase)
+	{
+		xrDX12::SMeshShaderPsoKey key2{};
+		key2.asHash = m_asLate->GetHash();
+		key2.msHash = m_msShadow->GetHash();
+		key2.psHash = 0;
+		key2.renderStateHash = rsFmtHash;
+
+		xrDX12::SMeshShaderPsoDesc psoDesc2 = psoDesc1;
+		psoDesc2.AS = m_asLate->GetBytecode();
+
+		meshPsoPhase2 = xrDX12::CDx12PsoCache::Instance().GetOrCreateMeshShaderPso(key2, psoDesc2);
+		if (!meshPsoPhase2)
+			twoPhase = false;
+	}
+
+	SHwMeshPassCB cb1{};
+	cb1.mViewProj = viewProj;
+	cb1.mPrevView = useHiZ ? prevView : Fidentity;
+	cb1.mPrevViewProj = useHiZ ? prevViewProj : Fidentity;
+	ExtractFrustumPlanes(viewProj, cb1.vFrustumPlanes);
+	cb1.vCameraPos.set(camPos.x, camPos.y, camPos.z, 0.0f);
+	cb1.vLightDir.set(0.0f, -1.0f, 0.0f, 0.0f);
+	cb1.vHiZParams.set(
+		float(hizWidth),
+		float(hizHeight),
+		float(hizMipCount > 0 ? (hizMipCount - 1u) : 0u),
+		useHiZ ? 1.0f : 0.0f);
+	cb1.vPrevProjScale.set(_abs(prevProj._11), _abs(prevProj._22), prevProj._31, prevProj._32);
+
+	const auto cbSlice1 = xrDX12::NativePass::UploadCB(&cb1, sizeof(cb1));
+	const uint32_t asGroups = (m_hwMeshletCount + 31u) / 32u;
+	if (!cbSlice1.IsValid() || asGroups == 0u || asGroups > 65535u)
+		return false;
+
+	// Pre-upload Phase 2 CB BEFORE Phase 1 executes so upload-ring exhaustion downgrades cleanly
+	// to single-phase instead of dropping deferred meshlets after Phase 1 already culled them.
+	xrDX12::NativePass::SCbvSlice cbSlice2{};
+	if (twoPhase)
+	{
+		const u32 curHiZW = nativeGfx->GetPrepassHiZWidth();
+		const u32 curHiZH = nativeGfx->GetPrepassHiZHeight();
+		const u32 curHiZMips = nativeGfx->GetPrepassHiZMipCount();
+		if (curHiZW == 0 || curHiZH == 0 || curHiZMips == 0)
+		{
+			twoPhase = false;
+		}
+		else
+		{
+			SHwMeshPassCB cb2{};
+			cb2.mViewProj = viewProj;
+			cb2.mPrevView = curView;
+			cb2.mPrevViewProj = viewProj;
+			std::memcpy(cb2.vFrustumPlanes, cb1.vFrustumPlanes, sizeof(cb2.vFrustumPlanes));
+			cb2.vCameraPos.set(camPos.x, camPos.y, camPos.z, 0.0f);
+			cb2.vLightDir.set(0.0f, -1.0f, 0.0f, 0.0f);
+			cb2.vHiZParams.set(
+				float(curHiZW),
+				float(curHiZH),
+				float(curHiZMips - 1u),
+				1.0f);
+			cb2.vPrevProjScale.set(_abs(curProj._11), _abs(curProj._22), curProj._31, curProj._32);
+			cbSlice2 = xrDX12::NativePass::UploadCB(&cb2, sizeof(cb2));
+			if (!cbSlice2.IsValid())
+				twoPhase = false;
+		}
+	}
+
 	if (useHiZ)
 	{
-		ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
 		if (prevHiZBind.rt)
 		{
 			prevHiZBind.rt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
@@ -1459,37 +1595,93 @@ bool CMeshletManagerDX12::DispatchZPrepassMeshShaders(
 		}
 	}
 
-	SHwMeshPassCB cb{};
-	cb.mViewProj = viewProj;
-	cb.mPrevView = useHiZ ? prevView : Fidentity;
-	cb.mPrevViewProj = useHiZ ? prevViewProj : Fidentity;
-	ExtractFrustumPlanes(viewProj, cb.vFrustumPlanes);
-	cb.vCameraPos.set(camPos.x, camPos.y, camPos.z, 0.0f);
-	cb.vLightDir.set(0.0f, -1.0f, 0.0f, 0.0f);
-	cb.vHiZParams.set(
-		float(hizWidth),
-		float(hizHeight),
-		float(hizMipCount > 0 ? (hizMipCount - 1u) : 0u),
-		useHiZ ? 1.0f : 0.0f);
-	cb.vPrevProjScale.set(_abs(prevProj._11), _abs(prevProj._22), prevProj._31, prevProj._32);
+	// Step 0 (Two-Phase): Reset late-list counter to 0 before Phase 1 AS appends occluded meshlets
+	if (twoPhase)
+	{
+		m_lateCountBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		m_lateMeshletListBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		uint32_t resetRC[16]{};
+		resetRC[10] = m_lateCountBuf.GetUav().index;
+		be.DispatchBindless(m_csResetLate.get(), 1u, 1u, 1u, resetRC);
+		dev.QueueUavBarrier(cmd, m_lateCountBuf.GetResource());
+	}
 
-	const auto cbSlice = xrDX12::NativePass::UploadCB(&cb, sizeof(cb));
-	const uint32_t asGroups = (m_hwMeshletCount + 31u) / 32u;
-	if (!cbSlice.IsValid() || asGroups == 0u || asGroups > 65535u)
-		return false;
+	// Step 1: Phase 1 (Early Pass — frustum + cone + prev-frame Hi-Z; appends rejected meshlets when twoPhase)
+	be.SetRenderTargets(0, nullptr, depthRt, false, useSwapchainDepth);
+	be.SetViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f);
+	be.SetScissor(0, 0, int(width), int(height));
 
-	uint32_t rootConsts[16]{};
-	rootConsts[0] = m_hwMeshletBuf.GetSrv().index;
-	rootConsts[1] = m_hwPositionsBuf.GetSrv().index;
-	rootConsts[2] = m_hwVertIndicesBuf.GetSrv().index;
-	rootConsts[3] = m_hwPrimIndicesBuf.GetSrv().index;
-	rootConsts[4] = m_hwMeshletCount;
-	rootConsts[5] = (enableConeCull ? 1u : 0u) | (useHiZ ? 4u : 0u); // perspective: bit1 (ortho) = 0
-	rootConsts[6] = useHiZ ? prevHiZBind.srv.index : 0u;
-	std::memcpy(&rootConsts[7], &jitterX, sizeof(float));
-	std::memcpy(&rootConsts[8], &jitterY, sizeof(float));
+	uint32_t rootConsts1[16]{};
+	rootConsts1[0] = m_hwMeshletBuf.GetSrv().index;
+	rootConsts1[1] = m_hwPositionsBuf.GetSrv().index;
+	rootConsts1[2] = m_hwVertIndicesBuf.GetSrv().index;
+	rootConsts1[3] = m_hwPrimIndicesBuf.GetSrv().index;
+	rootConsts1[4] = m_hwMeshletCount;
+	rootConsts1[5] = (enableConeCull ? 1u : 0u) | (useHiZ ? 4u : 0u) | (twoPhase ? 8u : 0u);
+	rootConsts1[6] = useHiZ ? prevHiZBind.srv.index : 0u;
+	std::memcpy(&rootConsts1[7], &jitterX, sizeof(float));
+	std::memcpy(&rootConsts1[8], &jitterY, sizeof(float));
+	if (twoPhase)
+	{
+		rootConsts1[9]  = m_lateMeshletListBuf.GetUav().index;
+		rootConsts1[10] = m_lateCountBuf.GetUav().index;
+		rootConsts1[12] = m_lateListCapacity;
+	}
 
-	be.DispatchMeshBindless(meshPso, asGroups, 1u, 1u, rootConsts, cbSlice.gpuAddr);
+	be.DispatchMeshBindless(meshPsoPhase1, asGroups, 1u, 1u, rootConsts1, cbSlice1.gpuAddr);
+
+	// Step 2 & 3 (Two-Phase): Build indirect DispatchMesh args + fresh Phase-1 Hi-Z into dedicated m_prepassHizTex -> Phase 2 ExecuteIndirect
+	if (twoPhase)
+	{
+		// 2a. Barrier Phase-1 AS UAV writes -> build D3D12_DISPATCH_MESH_ARGUMENTS on GPU (zero CPU readback)
+		dev.QueueUavBarrier(cmd, m_lateCountBuf.GetResource());
+		dev.QueueUavBarrier(cmd, m_lateMeshletListBuf.GetResource());
+		m_lateDispatchArgsBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+		uint32_t argsRC[16]{};
+		argsRC[10] = m_lateCountBuf.GetUav().index;
+		argsRC[11] = m_lateDispatchArgsBuf.GetUav().index;
+		argsRC[12] = m_lateListCapacity;
+		be.DispatchBindless(m_csBuildLateArgs.get(), 1u, 1u, 1u, argsRC);
+
+		// 2b. Build fresh Phase-1 Hi-Z pyramid directly from hardware depth buffer into dedicated m_prepassHizTex
+		//     (leaves Frame N-1 m_hizTex 100% untouched for CGpuTreeCuller and CGpuGrassCuller!)
+		const bool freshHiZOk = nativeGfx->BuildHiZFromDepthDsv(depthRt, useSwapchainDepth, width, height, curProj);
+
+		// 2c. Transition late-pass buffers to SRV / INDIRECT_ARGUMENT for Phase 2 ExecuteIndirect
+		m_lateMeshletListBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		m_lateCountBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		m_lateDispatchArgsBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+
+		// 3. Phase 2 (Late Pass): re-test deferred meshlets against fresh Phase-1 current-frame Hi-Z.
+		//    If freshHiZOk ever failed, clearing bit 2 (4u) in rootConsts2[5] disables Hi-Z rejection
+		//    with zero extra CB allocation so all deferred meshlets still rasterize cleanly.
+		const auto curHiZBind = freshHiZOk ? nativeGfx->GetPrepassHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
+		const bool phase2UseHiZ = (freshHiZOk && curHiZBind.srv.IsValid());
+
+		be.SetRenderTargets(0, nullptr, depthRt, false, useSwapchainDepth);
+		be.SetViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f);
+		be.SetScissor(0, 0, int(width), int(height));
+
+		uint32_t rootConsts2[16]{};
+		rootConsts2[0] = m_hwMeshletBuf.GetSrv().index;
+		rootConsts2[1] = m_hwPositionsBuf.GetSrv().index;
+		rootConsts2[2] = m_hwVertIndicesBuf.GetSrv().index;
+		rootConsts2[3] = m_hwPrimIndicesBuf.GetSrv().index;
+		rootConsts2[4] = m_hwMeshletCount;
+		rootConsts2[5] = (enableConeCull ? 1u : 0u) | (phase2UseHiZ ? (4u | 16u) : 0u);
+		rootConsts2[6] = phase2UseHiZ ? curHiZBind.srv.index : 0u;
+		std::memcpy(&rootConsts2[7], &jitterX, sizeof(float));
+		std::memcpy(&rootConsts2[8], &jitterY, sizeof(float));
+		rootConsts2[9]  = m_lateMeshletListBuf.GetSrv().index;
+		rootConsts2[10] = m_lateCountBuf.GetSrv().index;
+		rootConsts2[12] = m_lateListCapacity;
+
+		be.DispatchMeshBindlessIndirect(meshPsoPhase2, m_lateDispatchArgsBuf.GetResource(), 0u, rootConsts2, cbSlice2.gpuAddr);
+		++m_hwTwoPhaseDispatchCount;
+	}
+
+	be.InvalidateBoundPipeline();
 	xrDX12::NativePass::ResetRCacheAfterNativePass();
 	++m_hwZPrepassDispatchCount;
 	m_hwZPrepassActive = true;
@@ -1578,10 +1770,10 @@ bool CMeshletManagerDX12::DispatchCull(
 
 void CMeshletManagerDX12::DumpStats()
 {
-	Msg("* [DX12 Meshlets] csMeshlets=%u | hwMeshlets=%u (HW_AS_MS=%s, shDisp=%u, zpreDisp=%u, jitter=%d) | visuals=%u | totalTris=%u | buildMs=%u",
+	Msg("* [DX12 Meshlets] csMeshlets=%u | hwMeshlets=%u (HW_AS_MS=%s, shDisp=%u, zpreDisp=%u, twoPhaseDisp=%u, jitter=%d) | visuals=%u | totalTris=%u | buildMs=%u",
 		m_meshletCount, m_hwMeshletCount,
 		IsHwMeshShadersReady() ? "ACTIVE" : "FALLBACK_CS",
-		m_hwMeshDispatchCount, m_hwZPrepassDispatchCount, m_hwZPrepassUsesJitter ? 1 : 0,
+		m_hwMeshDispatchCount, m_hwZPrepassDispatchCount, m_hwTwoPhaseDispatchCount, m_hwZPrepassUsesJitter ? 1 : 0,
 		m_visualCount, m_totalIndices / 3u, m_buildTimeMs);
 }
 

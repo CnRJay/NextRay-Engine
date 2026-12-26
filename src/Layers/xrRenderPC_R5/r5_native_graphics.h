@@ -50,6 +50,10 @@ public:
 	// Tier 0 shared SRV bindings for downstream native compute passes
 	xrDX12::NativePass::SSrvBind GetHiZSrvBind();
 	xrDX12::CDx12NativeTexture2D* GetHiZTex() { return m_hizTex.IsValid() ? &m_hizTex : nullptr; }
+	xrDX12::NativePass::SSrvBind GetPrepassHiZSrvBind();
+	u32 GetPrepassHiZWidth() const { return m_prepassHizWidth; }
+	u32 GetPrepassHiZHeight() const { return m_prepassHizHeight; }
+	u32 GetPrepassHiZMipCount() const { return m_prepassHizMipCount; }
 	xrDX12::NativePass::SSrvBind GetSTBNBlueNoiseSrvBind();
 	xrDX12::CDx12NativeTexture3D* GetSTBNTex() { return m_shared ? &m_shared->stbnTex : nullptr; }
 	xrDX12::NativePass::SSrvBind GetGtaoSrvBind();
@@ -71,6 +75,11 @@ public:
 
 	// Tier 0: Build full min/max linear view-Z Hi-Z depth pyramid immediately after G-buffer fill
 	void BuildHiZPyramid(xrDX12::CDx12RenderTarget* posRt, xrDX12::CDx12RenderTarget* mvRt, u32 width, u32 height, bool isSVP);
+
+	// Tier 0: Mid-frame Two-Phase Z-Prepass Hi-Z build directly from hardware DSV into dedicated m_prepassHizTex
+	// (keeps Frame N-1 m_hizTex and m_prev* history 100% immutable for CGpuTreeCuller & CGpuGrassCuller)
+	bool PreparePrepassHiZ(xrDX12::CDx12RenderTarget* depthRt, bool useSwapchainDepth, u32 width, u32 height);
+	bool BuildHiZFromDepthDsv(xrDX12::CDx12RenderTarget* depthRt, bool useSwapchainDepth, u32 width, u32 height, const Fmatrix& projMat);
 
 	// Tier 2: Hi-Z Screen-Space Sun, Night Dynamic-Light & HUD Weapon Contact Shadows
 	void ResetDominantDynamicLight() { m_hasDomDynLight = false; m_domDynLightScore = 0.0f; }
@@ -177,6 +186,7 @@ private:
 	struct SSharedState
 	{
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csHiZBuild;
+		std::unique_ptr<xrDX12::CDx12ShaderModule> csHiZBuildDsv;
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csHiZReduce;
 
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csGtao;
@@ -216,6 +226,7 @@ private:
 	bool EnsureSTBN(SSharedState& st);
 	bool EnsureExposureResources();
 	bool EnsureSizeResources(u32 width, u32 height);
+	bool EnsurePrepassHiZResources(u32 width, u32 height);
 	bool EnsureUpscaleScratch(u32 renderW, u32 renderH);
 	xrDX12::NativePass::SCbvSlice UploadFrameCB() const;
 	void DrawFullscreenApply(xrDX12::CDx12RenderTarget* targetRt,
@@ -243,6 +254,9 @@ private:
 	u32 m_halfWidth = 0;
 	u32 m_halfHeight = 0;
 	u32 m_hizMipCount = 0;
+	u32 m_prepassHizWidth = 0;
+	u32 m_prepassHizHeight = 0;
+	u32 m_prepassHizMipCount = 0;
 	u32 m_gtaoCurrentIdx = 0;
 	u32 m_contactCurrentIdx = 0;
 	u32 m_ssrCurrentIdx = 0;
@@ -273,6 +287,7 @@ private:
 	// Per-target viewport-sized resources
 	xrDX12::CDx12TransientHeap   m_scratchTransientHeap;
 	xrDX12::CDx12NativeTexture2D m_hizTex;
+	xrDX12::CDx12NativeTexture2D m_prepassHizTex;
 	xrDX12::CDx12NativeTexture2D m_gtaoRawTex;
 	xrDX12::CDx12NativeTexture2D m_gtaoResolvedTex[2];
 	xrDX12::CDx12NativeTexture2D m_contactRawTex;

@@ -37,6 +37,7 @@ int ps_r5_async_compute = 1;
 int ps_r5_async_ao_gi = 1;
 int ps_r5_mesh_shaders = 1;
 int ps_r5_meshlet_zprepass = 1;
+int ps_r5_meshlet_twophase = 1;
 int ps_r5_enhanced_barriers = 1;
 int ps_r5_directstorage = 1;
 int ps_r5_directstorage_gdeflate = 1;
@@ -115,11 +116,11 @@ namespace
 				dxrReady, dxrTris, dxrBytes, dxrShDisp, dxrAoDisp, &dxrReflDisp, &dxrGiDisp,
 				&dxrSharcDisp, &dxrDynLDisp, &dxrDynInsts, &dxrMatCount, &dxrRestirDisp);
 
-			u32 mCs = 0, mHw = 0, mVis = 0, mHwDisp = 0, mHwZPreDisp = 0;
+			u32 mCs = 0, mHw = 0, mVis = 0, mHwDisp = 0, mHwZPreDisp = 0, mHwTwoPhaseDisp = 0;
 			u32 mIndBatches = 0, mIndMerged = 0;
 			bool mHwReady = false;
 			CMeshletManagerDX12::Instance().GetTelemetry(
-				mCs, mHw, mVis, mHwReady, mHwDisp, &mIndBatches, &mIndMerged, &mHwZPreDisp);
+				mCs, mHw, mVis, mHwReady, mHwDisp, &mIndBatches, &mIndMerged, &mHwZPreDisp, &mHwTwoPhaseDisp);
 
 			Msg("* [DX12 R5] GPU: %s", caps.adapterName);
 			Msg("* [DX12 R5] Resolution: %ux%u | BackBuffers: %u | Tearing: %d | HDR10: %s (Capable=%d)",
@@ -165,9 +166,12 @@ namespace
 				(dxrReady && ps_r5_dxr) ? "ACTIVE" : "OFF", dxrTris, dxrMatCount, double(dxrBytes) / (1024.0 * 1024.0),
 				dxrShDisp, dxrAoDisp, dxrReflDisp, dxrGiDisp, dxrSharcDisp, dxrDynLDisp,
 				restirOn ? "ON" : "OFF", dxrRestirDisp, dxrDynInsts);
-			Msg("* [DX12 R5] Meshlets: %u CS / %u HW AS+MS (%u visuals, HW_MS=%s, shDisp=%u, zpreDisp=%u, ZPrepass=%s, GPU_MultiDraw=%s batches=%u merged=%u)",
+			const bool zpreOn = (ps_r4_native_graphics && ps_r4_meshlets && ps_r5_mesh_shaders && ps_r5_meshlet_zprepass && mHwReady);
+			const bool twoPhaseOn = (zpreOn && ps_r5_meshlet_twophase && CMeshletManagerDX12::Instance().IsTwoPhaseReady());
+			Msg("* [DX12 R5] Meshlets: %u CS / %u HW AS+MS (%u visuals, HW_MS=%s, shDisp=%u, zpreDisp=%u, twoPhase=%s(%u), ZPrepass=%s, GPU_MultiDraw=%s batches=%u merged=%u)",
 				mCs, mHw, mVis, mHwReady ? "READY" : "CS_FALLBACK", mHwDisp, mHwZPreDisp,
-				(ps_r4_meshlets && ps_r5_mesh_shaders && ps_r5_meshlet_zprepass && mHwReady) ? "ON" : "OFF",
+				twoPhaseOn ? "ON" : "OFF", mHwTwoPhaseDisp,
+				zpreOn ? "ON" : "OFF",
 				ps_r5_gpu_driven_gbuf ? "ON" : "OFF", mIndBatches, mIndMerged);
 			u32 tArch = 0, tInst = 0, tVsOk = 0, tVsFb = 0, tBatches = 0, tMerged = 0;
 			CGpuTreeCuller::Instance().GetTelemetry(tArch, tInst, tVsOk, tVsFb, tBatches, tMerged);
@@ -309,6 +313,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_async_ao_gi", &ps_r5_async_ao_gi, 0, 1);
 	CMD4(CCC_Integer, "r5_mesh_shaders", &ps_r5_mesh_shaders, 0, 1);
 	CMD4(CCC_Integer, "r5_meshlet_zprepass", &ps_r5_meshlet_zprepass, 0, 1);
+	CMD4(CCC_Integer, "r5_meshlet_twophase", &ps_r5_meshlet_twophase, 0, 1);
 	CMD4(CCC_Integer, "r5_enhanced_barriers", &ps_r5_enhanced_barriers, 0, 1);
 	CMD4(CCC_Integer, "r5_directstorage", &ps_r5_directstorage, 0, 1);
 	CMD4(CCC_Integer, "r5_directstorage_gdeflate", &ps_r5_directstorage_gdeflate, 0, 1);

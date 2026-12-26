@@ -1684,11 +1684,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	{
 		PIX_EVENT(DEFER_PART0_SPLIT);
 		// Part 0: Opaque static + dynamic level geometry (priority 0 only; priority 1 is forward alpha/particles!)
+		auto* mainNg = (!svp_pass) ? Target->m_native_gfx : nullptr;
+		const bool mainPrevHiZValid = (ps_r4_native_graphics != 0 && mainNg && mainNg->HasPrevHiZ());
+
 		if (!svp_pass && ps_r4_meshlets && CMeshletManagerDX12::Instance().IsReady())
 		{
-			auto* ng = Target->m_native_gfx;
-			const bool hasPrevHiZ = (ng && ng->HasPrevHiZ() && ps_r4_meshlets_hiz != 0);
-			const auto prevHiZBind = hasPrevHiZ ? ng->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
+			const bool hasPrevHiZ = (mainPrevHiZValid && ps_r4_meshlets_hiz != 0);
+			const auto prevHiZBind = hasPrevHiZ ? mainNg->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
 
 			// Tier 2: CS Meshlet Cluster Culler + ExecuteIndirect for ModCompat G-Buffer pixel shaders
 			CMeshletManagerDX12::Instance().DispatchCull(
@@ -1697,54 +1699,21 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				false,
 				Fvector{ 0.f, -1.f, 0.f },
 				prevHiZBind,
-				hasPrevHiZ ? ng->GetPrevView() : Fidentity,
-				hasPrevHiZ ? ng->GetPrevProj() : Fidentity,
-				hasPrevHiZ ? ng->GetPrevViewProj() : Fidentity,
-				hasPrevHiZ ? ng->GetWidth() : 0u,
-				hasPrevHiZ ? ng->GetHeight() : 0u,
-				hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
+				hasPrevHiZ ? mainNg->GetPrevView() : Fidentity,
+				hasPrevHiZ ? mainNg->GetPrevProj() : Fidentity,
+				hasPrevHiZ ? mainNg->GetPrevViewProj() : Fidentity,
+				hasPrevHiZ ? mainNg->GetWidth() : 0u,
+				hasPrevHiZ ? mainNg->GetHeight() : 0u,
+				hasPrevHiZ ? mainNg->GetHiZMipCount() : 0u,
 				hasPrevHiZ,
 				ps_r4_meshlets_cone != 0);
-
-			// Tier 1: Hardware AS/MS Mesh Shader Hi-Z Z-Prepass right before G-Buffer MRT fill
-			if (ps_r5_mesh_shaders && ps_r5_meshlet_zprepass && Target->baseZB)
-			{
-				extern void ComputeActiveSsfxJitter(float& outJitterX, float& outJitterY, float& outActiveFlag, float& outW);
-				float jitterX = 0.0f, jitterY = 0.0f;
-				if (CMeshletManagerDX12::Instance().HwZPrepassUsesJitter())
-				{
-					float unusedFlag = 0.0f, unusedW = 0.0f;
-					ComputeActiveSsfxJitter(jitterX, jitterY, unusedFlag, unusedW);
-				}
-
-				xrDX12::CDx12RenderTarget* depthRt = Target->baseZB->ownerRT;
-				const bool useSwapchainDepth = Target->baseZB->isSwapchainDepth;
-				CMeshletManagerDX12::Instance().DispatchZPrepassMeshShaders(
-					depthRt,
-					useSwapchainDepth,
-					Target->Width,
-					Target->Height,
-					Device.m_rt_view.mFullTransform,
-					Device.m_rt_view.vCameraPosition,
-					prevHiZBind,
-					hasPrevHiZ ? ng->GetPrevView() : Fidentity,
-					hasPrevHiZ ? ng->GetPrevProj() : Fidentity,
-					hasPrevHiZ ? ng->GetPrevViewProj() : Fidentity,
-					hasPrevHiZ ? ng->GetWidth() : 0u,
-					hasPrevHiZ ? ng->GetHeight() : 0u,
-					hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
-					hasPrevHiZ,
-					ps_r4_meshlets_cone != 0,
-					jitterX,
-					jitterY);
-			}
 		}
-		// GPU-Driven Instanced Trees (Main & SVP G-Buffer, optional prev-frame Hi-Z on Main)
+		// GPU-Driven Instanced Trees (Main & SVP G-Buffer, optional prev-frame Hi-Z on Main).
+		// Runs BEFORE Two-Phase Z-Prepass so trees cull against untouched Frame N-1 Hi-Z.
 		if (ps_r5_gpu_trees && CGpuTreeCuller::Instance().IsReady())
 		{
-			auto* ng = (!svp_pass) ? Target->m_native_gfx : nullptr;
-			const bool hasPrevHiZ = (ng && ng->HasPrevHiZ() && ps_r5_gpu_trees_hiz != 0);
-			const auto prevHiZBind = hasPrevHiZ ? ng->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
+			const bool hasPrevHiZ = (mainPrevHiZValid && ps_r5_gpu_trees_hiz != 0);
+			const auto prevHiZBind = hasPrevHiZ ? mainNg->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
 			CGpuTreeCuller::Instance().PrepareAndDispatchPass(
 				GMBase.RGraph.mapStaticPasses[0],
 				0,
@@ -1756,13 +1725,52 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				svp_ssa_scale,
 				svp_ssa_cull,
 				prevHiZBind,
-				hasPrevHiZ ? ng->GetPrevView() : Fidentity,
-				hasPrevHiZ ? ng->GetPrevProj() : Fidentity,
-				hasPrevHiZ ? ng->GetPrevViewProj() : Fidentity,
-				hasPrevHiZ ? ng->GetWidth() : 0u,
-				hasPrevHiZ ? ng->GetHeight() : 0u,
-				hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
+				hasPrevHiZ ? mainNg->GetPrevView() : Fidentity,
+				hasPrevHiZ ? mainNg->GetPrevProj() : Fidentity,
+				hasPrevHiZ ? mainNg->GetPrevViewProj() : Fidentity,
+				hasPrevHiZ ? mainNg->GetWidth() : 0u,
+				hasPrevHiZ ? mainNg->GetHeight() : 0u,
+				hasPrevHiZ ? mainNg->GetHiZMipCount() : 0u,
 				hasPrevHiZ);
+		}
+		// Tier 1: Hardware AS/MS Mesh Shader Two-Phase Hi-Z Z-Prepass right before G-Buffer MRT fill
+		if (!svp_pass && ps_r4_native_graphics && ps_r4_meshlets && ps_r5_mesh_shaders &&
+			ps_r5_meshlet_zprepass && Target->baseZB && CMeshletManagerDX12::Instance().IsReady())
+		{
+			const bool hasPrevHiZ = (mainPrevHiZValid && ps_r4_meshlets_hiz != 0);
+			const auto prevHiZBind = hasPrevHiZ ? mainNg->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
+
+			extern void ComputeActiveSsfxJitter(float& outJitterX, float& outJitterY, float& outActiveFlag, float& outW);
+			float jitterX = 0.0f, jitterY = 0.0f;
+			if (CMeshletManagerDX12::Instance().HwZPrepassUsesJitter())
+			{
+				float unusedFlag = 0.0f, unusedW = 0.0f;
+				ComputeActiveSsfxJitter(jitterX, jitterY, unusedFlag, unusedW);
+			}
+
+			xrDX12::CDx12RenderTarget* depthRt = Target->baseZB->ownerRT;
+			const bool useSwapchainDepth = Target->baseZB->isSwapchainDepth;
+			CMeshletManagerDX12::Instance().DispatchZPrepassMeshShaders(
+				depthRt,
+				useSwapchainDepth,
+				Target->Width,
+				Target->Height,
+				Device.m_rt_view.mView,
+				Device.m_rt_view.mProject,
+				Device.m_rt_view.mFullTransform,
+				Device.m_rt_view.vCameraPosition,
+				mainNg,
+				prevHiZBind,
+				hasPrevHiZ ? mainNg->GetPrevView() : Fidentity,
+				hasPrevHiZ ? mainNg->GetPrevProj() : Fidentity,
+				hasPrevHiZ ? mainNg->GetPrevViewProj() : Fidentity,
+				hasPrevHiZ ? mainNg->GetWidth() : 0u,
+				hasPrevHiZ ? mainNg->GetHeight() : 0u,
+				hasPrevHiZ ? mainNg->GetHiZMipCount() : 0u,
+				hasPrevHiZ,
+				ps_r4_meshlets_cone != 0,
+				jitterX,
+				jitterY);
 		}
 		Target->phase_scene_begin();
 		RCache.set_xform_world(Fidentity);

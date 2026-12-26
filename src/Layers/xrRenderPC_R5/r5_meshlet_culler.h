@@ -13,6 +13,7 @@
 #include <vector>
 
 class dxRender_Visual;
+class CNativeGraphics;
 
 // Main color texture of a visual, null if it has none
 ref_texture ResolveVisualBaseTexture(const dxRender_Visual* fv);
@@ -39,6 +40,7 @@ public:
 	static constexpr u32 HW_MAX_TRIS_PER_MESHLET = 126u;
 	static constexpr u32 MIN_TRIS_FOR_MESHLETS = 256u;
 	static constexpr u32 MAX_TOTAL_INDICES = 16u * 1024u * 1024u;
+	static constexpr u32 kMaxLateMeshlets = 65535u * 32u;
 
 	static CMeshletManagerDX12& Instance();
 
@@ -62,14 +64,17 @@ public:
 		const Fvector& lightDir,
 		bool enableConeCull);
 
-	// Tier 1: Hardware AS/MS Mesh Shader perspective Hi-Z G-Buffer Z-Prepass
+	// Tier 1: Hardware AS/MS Mesh Shader perspective Hi-Z G-Buffer Z-Prepass (Single-Phase or Two-Phase)
 	bool DispatchZPrepassMeshShaders(
 		xrDX12::CDx12RenderTarget* depthRt,
 		bool useSwapchainDepth,
 		u32 width,
 		u32 height,
+		const Fmatrix& curView,
+		const Fmatrix& curProj,
 		const Fmatrix& viewProj,
 		const Fvector& camPos,
+		CNativeGraphics* nativeGfx,
 		const xrDX12::NativePass::SSrvBind& prevHiZBind,
 		const Fmatrix& prevView,
 		const Fmatrix& prevProj,
@@ -111,6 +116,7 @@ public:
 	bool IsHwZPrepassActive() const { return m_hwZPrepassActive; }
 	bool HwZPrepassUsesJitter() const { return m_hwZPrepassUsesJitter; }
 	bool IsHwMeshShadersReady() const { return m_hwShadersReady && m_hwMeshletCount > 0; }
+	bool IsTwoPhaseReady() const { return m_hwShadersReady && m_twoPhaseShadersReady && m_hwMeshletCount > 0; }
 
 	ID3D12Resource* GetCulledIBResource() const { return m_culledIB.GetResource(); }
 	u32             GetCulledIBByteSize() const { return static_cast<u32>(m_culledIB.GetSizeBytes()); }
@@ -128,7 +134,7 @@ public:
 	void GetTelemetry(
 		u32& outMeshlets, u32& outHwMeshlets, u32& outVisuals, bool& outHwReady, u32& outHwDispatches,
 		u32* outIndirectBatches = nullptr, u32* outIndirectMerged = nullptr,
-		u32* outHwZPrepassDispatches = nullptr) const
+		u32* outHwZPrepassDispatches = nullptr, u32* outHwTwoPhaseDispatches = nullptr) const
 	{
 		outMeshlets = m_meshletCount;
 		outHwMeshlets = m_hwMeshletCount;
@@ -138,6 +144,7 @@ public:
 		if (outIndirectBatches) *outIndirectBatches = m_indirectBatchesSubmitted;
 		if (outIndirectMerged) *outIndirectMerged = m_indirectDrawsMerged;
 		if (outHwZPrepassDispatches) *outHwZPrepassDispatches = m_hwZPrepassDispatchCount;
+		if (outHwTwoPhaseDispatches) *outHwTwoPhaseDispatches = m_hwTwoPhaseDispatchCount;
 	}
 
 private:
@@ -193,6 +200,7 @@ private:
 
 	bool EnsureShaders();
 	bool EnsureHwMeshShaders();
+	bool EnsureLatePassBuffers();
 	void FreeCaptureData();
 	static void ExtractFrustumPlanes(const Fmatrix& vp, Fvector4 outPlanes[6]);
 
@@ -204,6 +212,7 @@ private:
 	bool m_shadersReady = false;
 	bool m_hwShadersAttempted = false;
 	bool m_hwShadersReady = false;
+	bool m_twoPhaseShadersReady = false;
 	bool m_levelReady = false;
 	bool m_cullActive = false;
 	bool m_hwShadowActive = false;
@@ -218,6 +227,8 @@ private:
 	u32 m_buildTimeMs = 0;
 	u32 m_hwMeshDispatchCount = 0;
 	u32 m_hwZPrepassDispatchCount = 0;
+	u32 m_hwTwoPhaseDispatchCount = 0;
+	u32 m_lateListCapacity = 0;
 	u32 m_indirectBatchesSubmitted = 0;
 	u32 m_indirectDrawsMerged = 0;
 
@@ -225,9 +236,12 @@ private:
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csClearArgs;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csCullMeshlets;
 
-	// Tier 1 Hardware Mesh Shaders (DXC SM 6.6 as_6_6 + ms_6_6)
+	// Tier 1 Hardware Mesh Shaders (DXC SM 6.6 as_6_6 + ms_6_6 + cs_6_6 two-phase helpers)
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_asShadow;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_msShadow;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_asLate;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csResetLate;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csBuildLateArgs;
 
 	// Tier 2 Level Buffers
 	xrDX12::CDx12NativeBuffer m_meshletBuf;
@@ -241,6 +255,11 @@ private:
 	xrDX12::CDx12NativeBuffer m_hwPositionsBuf;
 	xrDX12::CDx12NativeBuffer m_hwVertIndicesBuf;
 	xrDX12::CDx12NativeBuffer m_hwPrimIndicesBuf;
+
+	// Tier 1 Two-Phase Hi-Z Late-Pass Buffers (lazy-allocated)
+	xrDX12::CDx12NativeBuffer m_lateMeshletListBuf;
+	xrDX12::CDx12NativeBuffer m_lateCountBuf;
+	xrDX12::CDx12NativeBuffer m_lateDispatchArgsBuf;
 };
 
 #endif // USE_DX12

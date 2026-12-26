@@ -11,6 +11,7 @@ extern int ps_r5_async_compute;
 extern int ps_r5_async_ao_gi;
 extern int ps_r5_mesh_shaders;
 extern int ps_r5_meshlet_zprepass;
+extern int ps_r5_meshlet_twophase;
 extern int ps_r5_enhanced_barriers;
 extern int ps_r5_directstorage;
 extern int ps_r5_directstorage_gdeflate;

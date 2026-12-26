@@ -6,6 +6,7 @@
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
+#include "../xrRenderPC_R4/r4_dxc_compiler.h"
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 #include "../xrRender/light.h"
@@ -184,6 +185,11 @@ SSrvBind CNativeGraphics::GetHiZSrvBind()
 	return SSrvBind::FromTex2D(m_hizTex);
 }
 
+SSrvBind CNativeGraphics::GetPrepassHiZSrvBind()
+{
+	return SSrvBind::FromTex2D(m_prepassHizTex);
+}
+
 SSrvBind CNativeGraphics::GetSTBNBlueNoiseSrvBind()
 {
 	return m_shared ? SSrvBind::FromTex3D(m_shared->stbnTex) : SSrvBind::Null();
@@ -207,6 +213,10 @@ SSrvBind CNativeGraphics::GetSsrSrvBind()
 void CNativeGraphics::ReleaseSizeResources()
 {
 	m_hizTex.Destroy();
+	m_prepassHizTex.Destroy();
+	m_prepassHizWidth = 0;
+	m_prepassHizHeight = 0;
+	m_prepassHizMipCount = 0;
 	m_gtaoRawTex.Destroy();
 	for (int i = 0; i < 2; ++i) m_gtaoResolvedTex[i].Destroy();
 	m_contactRawTex.Destroy();
@@ -388,6 +398,15 @@ bool CNativeGraphics::EnsureShaders()
 	auto st = std::make_shared<SSharedState>();
 
 	st->csHiZBuild        = CompileShader("native_hiz_build.cs", EShaderStage::Compute);
+	if (ps_r5_dxc_compute != 0 &&
+		CDx12Device::Instance().GetCaps().supportsShaderModel66 &&
+		CDx12PsoCache::Instance().GetBindlessRootSig() &&
+		xrShaderCompiler::IsDxcAvailable())
+	{
+		auto dsvHiZ = CompileShader("native_hiz_build.cs", EShaderStage::Compute, nullptr, 0, "CSBuildFromDsv");
+		if (dsvHiZ && dsvHiZ->GetFormat() == EShaderFormat::DXC_DXIL_SM66)
+			st->csHiZBuildDsv = std::move(dsvHiZ);
+	}
 	st->csHiZReduce       = CompileShader("native_hiz_reduce.cs", EShaderStage::Compute);
 	st->csGtao            = CompileShader("native_gtao.cs", EShaderStage::Compute);
 	st->csGtaoDenoise     = CompileShader("native_gtao_denoise.cs", EShaderStage::Compute);
@@ -856,6 +875,173 @@ void CNativeGraphics::BuildHiZPyramid(CDx12RenderTarget* posRt, CDx12RenderTarge
 	m_hizBuiltThisFrame = true;
 	m_hasDomDynLight = false;
 	m_domDynLightScore = 0.0f;
+}
+
+bool CNativeGraphics::EnsurePrepassHiZResources(u32 width, u32 height)
+{
+	if (width < 16 || height < 16)
+		return false;
+	if (m_prepassHizWidth == width && m_prepassHizHeight == height && m_prepassHizTex.IsValid())
+		return true;
+	if (!CDx12Device::Instance().IsFrameActive())
+		return false;
+
+	m_prepassHizTex.Destroy();
+	m_prepassHizWidth = 0;
+	m_prepassHizHeight = 0;
+	m_prepassHizMipCount = 0;
+
+	u32 mips = 1;
+	u32 maxDim = _max(width, height);
+	while (maxDim > 1 && mips < MAX_HIZ_MIPS)
+	{
+		maxDim >>= 1;
+		++mips;
+	}
+
+	if (!m_prepassHizTex.Create("NativePrepassHiZ", width, height, DXGI_FORMAT_R16G16_FLOAT, mips, true, false, false))
+		return false;
+
+	m_prepassHizWidth = width;
+	m_prepassHizHeight = height;
+	m_prepassHizMipCount = mips;
+	return true;
+}
+
+bool CNativeGraphics::PreparePrepassHiZ(CDx12RenderTarget* depthRt, bool useSwapchainDepth, u32 width, u32 height)
+{
+	if (!ps_r4_native_graphics || width < 16 || height < 16)
+		return false;
+	auto& dev = CDx12Device::Instance();
+	if (!dev.IsFrameActive())
+		return false;
+	if (!useSwapchainDepth)
+	{
+		if (!depthRt || !depthRt->IsValid() || !depthRt->IsDepth() || !depthRt->GetSrvIndex().IsValid())
+			return false;
+		if (depthRt->GetWidth() != width || depthRt->GetHeight() != height)
+			return false;
+	}
+	else
+	{
+		if (!dev.GetMainDepthResource() || !dev.GetMainDepthSrv().IsValid())
+			return false;
+		if (dev.GetWidth() != width || dev.GetHeight() != height)
+			return false;
+	}
+	if (!EnsureShaders() || !m_shared || !m_shared->csHiZBuildDsv || !m_shared->csHiZReduce)
+		return false;
+	return EnsurePrepassHiZResources(width, height);
+}
+
+bool CNativeGraphics::BuildHiZFromDepthDsv(CDx12RenderTarget* depthRt, bool useSwapchainDepth, u32 width, u32 height, const Fmatrix& projMat)
+{
+	PIX_EVENT(NATIVE_HIZ_FROM_DSV);
+	if (!PreparePrepassHiZ(depthRt, useSwapchainDepth, width, height))
+		return false;
+
+	auto& dev = CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	if (!cmd)
+		return false;
+
+	// Use a local CB copy and dedicated m_prepassHizTex so Frame N-1 m_hizTex, m_cbData,
+	// and prev-frame history remain 100% immutable for CGpuTreeCuller and CGpuGrassCuller.
+	SNativeFrameCB cb = m_cbData;
+	cb.mProj = projMat;
+	cb.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
+	cb.vHiZParams.set(float(width), float(height), float(width), float(height));
+	cb.vMisc.set(float(m_prepassHizMipCount), 0.0f, 0.0f, 1.0f);
+
+	const SCbvSlice buildCb = UploadCB(&cb, sizeof(cb));
+	if (!buildCb.IsValid())
+		return false;
+
+	// Transition ALL mips of m_prepassHizTex to UAV explicitly so Pass 1 + Pass 2 subresource transitions stay 100% D3D12-valid
+	m_prepassHizTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+	// Pass 1: Convert hardware depth DSV -> linear positive viewZ Mip 0 + Mips 1..4 in one dispatch
+	{
+		SSrvBind depthBind{};
+		if (useSwapchainDepth)
+		{
+			dev.EnsureMainDepthWrite();
+			dev.TransitionTexture(cmd, dev.GetMainDepthResource(),
+				EResourceState::DepthWrite, EResourceState::DepthRead, true);
+			depthBind = SSrvBind::FromSrvOnly(dev.GetMainDepthSrv());
+		}
+		else
+		{
+			depthBind = SSrvBind::FromRT(depthRt);
+		}
+
+		SUavBind uavs[5]{};
+		for (u32 m = 0; m < 5u; ++m)
+			uavs[m].uav = m_prepassHizTex.GetMipUav(m);
+		uavs[0].res = m_prepassHizTex.GetResource();
+
+		DispatchCS(m_shared->csHiZBuildDsv.get(), buildCb, {}, &depthBind, 1, uavs, 5, nullptr, 0,
+			(width + 15u) / 16u, (height + 15u) / 16u, 1u);
+
+		// Restore depth buffer back to DEPTH_WRITE immediately for Phase 2 rasterization
+		if (useSwapchainDepth)
+		{
+			dev.TransitionTexture(cmd, dev.GetMainDepthResource(),
+				EResourceState::DepthRead, EResourceState::DepthWrite, true);
+		}
+		else
+		{
+			depthRt->TransitionTo(cmd, EResourceState::DepthWrite);
+		}
+	}
+
+	// Pass 2: Conservative odd-dimension reduction for remaining mips (mirrors BuildHiZPyramid)
+	u32 reduceStartMip = 5;
+	for (u32 m = 1; m < 5 && m < m_prepassHizMipCount; ++m)
+	{
+		const u32 srcW = _max(width >> (m - 1), 1u);
+		const u32 srcH = _max(height >> (m - 1), 1u);
+		if ((srcW > 1u && (srcW & 1u) != 0u) || (srcH > 1u && (srcH & 1u) != 0u))
+		{
+			reduceStartMip = m;
+			break;
+		}
+	}
+
+	const D3D12_RESOURCE_STATES srvAll =
+		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	if (m_prepassHizMipCount > reduceStartMip)
+	{
+		for (u32 m = reduceStartMip; m < m_prepassHizMipCount; ++m)
+		{
+			const u32 srcW = _max(width >> (m - 1), 1u);
+			const u32 srcH = _max(height >> (m - 1), 1u);
+			const u32 dstW = _max(width >> m, 1u);
+			const u32 dstH = _max(height >> m, 1u);
+
+			m_prepassHizTex.TransitionSubresource(cmd, m - 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, srvAll);
+			cb.vHiZParams.set(float(srcW), float(srcH), float(dstW), float(dstH));
+
+			SSrvBind srvs[1] = { SSrvBind::FromSrvOnly(m_prepassHizTex.GetMipSrv(m - 1)) };
+			SUavBind uavs[1]{};
+			uavs[0].uav = m_prepassHizTex.GetMipUav(m);
+			uavs[0].res = m_prepassHizTex.GetResource();
+
+			DispatchCS(m_shared->csHiZReduce.get(), UploadCB(&cb, sizeof(cb)), {}, srvs, 1, uavs, 1, nullptr, 0,
+				(dstW + 7u) / 8u, (dstH + 7u) / 8u, 1u);
+		}
+
+		for (u32 i = 0; i + 1u < reduceStartMip; ++i)
+			m_prepassHizTex.TransitionSubresource(cmd, i, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, srvAll);
+		m_prepassHizTex.TransitionSubresource(cmd, m_prepassHizMipCount - 1u, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, srvAll);
+		m_prepassHizTex.SetTrackedState(srvAll);
+	}
+	else
+	{
+		m_prepassHizTex.TransitionTo(cmd, srvAll);
+	}
+
+	return true;
 }
 
 void CNativeGraphics::ConsiderDynamicLightList(const xr_vector<light*>& list, float weightBoost)
