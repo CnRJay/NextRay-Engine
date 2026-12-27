@@ -490,16 +490,27 @@ void CWallmarksEngine::UpdateWallmarks()
             std::remove_if(
                 slot->skeleton_items.begin(),
                 slot->skeleton_items.end(),
-                [](const intrusive_ptr<CSkeletonWallmark>& wm) { return wm->TimeEnd() != -1.f && RDEVICE.fTimeGlobal > (wm->TimeStart() + wm->TimeEnd()); }
+                [](const intrusive_ptr<CSkeletonWallmark>& wm) { return !wm || (wm->TimeEnd() != -1.f && RDEVICE.fTimeGlobal > (wm->TimeStart() + wm->TimeEnd())); }
             ),
             slot->skeleton_items.end()
         );
+    }
+}
+
+void CWallmarksEngine::SnapshotWallmarkBonesForRT()
+{
+    if (!g_rt_bone_arena.active)
+        return;
+
+    xrCriticalSectionGuard g(lock);
+    for (wm_slot* slot : marks)
+    {
         for (intrusive_ptr<CSkeletonWallmark>& wm : slot->skeleton_items)
         {
             if (!wm || wm->m_Hidden)
                 continue;
             wm->SnapshotXFormForRT();
-            if (g_rt_bone_arena.active && wm->Parent())
+            if (wm->Parent())
                 wm->Parent()->SnapshotBonesForRT();
         }
     }

@@ -1035,6 +1035,9 @@ void CRender::ExtractFrame()
 		if (L && L->rt_snap.frame != snap_frame)
 			L->capture_rt_snapshot(snap_frame);
 
+	if (Wallmarks)
+		Wallmarks->SnapshotWallmarkBonesForRT();
+
 	phase = PHASE_NORMAL;
 	m_rt_bSUN = bSUN;
 	m_rt_svp = svp;

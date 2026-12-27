@@ -81,6 +81,7 @@ public:
     float MoveSkeletonWallmarks(const Fmatrix* xf, CKinematics* K);
 
     void UpdateWallmarks();
+    void SnapshotWallmarkBonesForRT();
 
 	// render
 	void Render();
