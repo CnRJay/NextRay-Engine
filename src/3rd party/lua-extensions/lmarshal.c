@@ -727,9 +727,10 @@ static void mar_decode_value
                     if (!(n >= 1 && n <= INT_MAX && n == (int)n)) {
                         luaL_error(L, "marshal: invalid upvalue index");
                     }
-                    /* On an out of range index lua_setupvalue returns NULL */
+                    /* On an out of range index lua_setupvalue returns NULL without popping;
+                    ** drop the unused value cleanly so saves survive mod script upvalue removals. */
                     if (lua_setupvalue(L, -4, (int)n) == NULL) {
-                        luaL_error(L, "marshal: upvalue %d out of range", (int)n);
+                        lua_pop(L, 1);
                     }
                 }
                 lua_pop(L, 1);
