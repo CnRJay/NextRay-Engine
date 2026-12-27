@@ -48,6 +48,9 @@ IGame_Persistent::IGame_Persistent()
 	m_grass_trail_count = 0;
 	ZeroMemory(m_physical_shells, sizeof(m_physical_shells));
 	m_physical_shell_count = 0;
+	ZeroMemory(m_fracture_shards, sizeof(m_fracture_shards));
+	m_fracture_shard_count = 0;
+	m_fracture_mesh_version = 0;
 
 	PerlinNoise1D = xr_new<CPerlinNoise1D>(Random.randI(0, 0xFFFF));
 	PerlinNoise1D->SetOctaves(2);
@@ -167,6 +170,7 @@ void IGame_Persistent::Disconnect()
 {
 	ClearGrassTrailStamps();
 	ClearPhysicalShells();
+	ClearFractureShards();
 	ClearGravAnomalies();
 	ClearVolumetricVfx();
 #ifndef _EDITOR
@@ -825,6 +829,74 @@ void IGame_Persistent::ClearPhysicalShells()
 {
 	xrCriticalSectionGuard guard(&m_physical_shells_cs);
 	m_physical_shell_count = 0;
+}
+
+void IGame_Persistent::PublishFractureMeshAndShards(
+	const SFractureVertexGPU* verts, u32 vert_count,
+	const SFractureShardGPU* shards, u32 shard_count)
+{
+	xrCriticalSectionGuard guard(&m_fracture_cs);
+	const u32 clampedShards = (shards && shard_count > 0) ? _min(shard_count, kMaxFractureShards) : 0u;
+	const u32 clampedVerts  = (verts && vert_count > 0 && clampedShards > 0)
+		? _min(vert_count, kMaxFractureVertices)
+		: 0u;
+	if (clampedVerts > 0 && clampedShards > 0)
+	{
+		m_fracture_verts.assign(verts, verts + clampedVerts);
+		CopyMemory(m_fracture_shards, shards, clampedShards * sizeof(SFractureShardGPU));
+		m_fracture_shard_count = clampedShards;
+	}
+	else
+	{
+		m_fracture_verts.clear();
+		m_fracture_shard_count = 0;
+	}
+	++m_fracture_mesh_version;
+}
+
+void IGame_Persistent::PublishFractureShardsOnly(const SFractureShardGPU* shards, u32 shard_count)
+{
+	xrCriticalSectionGuard guard(&m_fracture_cs);
+	const u32 clampedShards = (shards && shard_count > 0 && !m_fracture_verts.empty())
+		? _min(shard_count, kMaxFractureShards)
+		: 0u;
+	if (clampedShards > 0)
+		CopyMemory(m_fracture_shards, shards, clampedShards * sizeof(SFractureShardGPU));
+	m_fracture_shard_count = clampedShards;
+}
+
+u32 IGame_Persistent::CopyFractureSnapshot(
+	SFractureShardGPU* out_shards, u32 max_shards,
+	xr_vector<SFractureVertexGPU>& io_verts, u64& io_mesh_version)
+{
+	xrCriticalSectionGuard guard(&m_fracture_cs);
+	if (m_fracture_shard_count == 0 || m_fracture_verts.empty())
+	{
+		if (!io_verts.empty())
+			io_verts.clear();
+		io_mesh_version = m_fracture_mesh_version;
+		return 0u;
+	}
+
+	const u32 count = _min(m_fracture_shard_count, max_shards);
+	if (count > 0 && out_shards)
+		CopyMemory(out_shards, m_fracture_shards, count * sizeof(SFractureShardGPU));
+
+	if (io_mesh_version != m_fracture_mesh_version || io_verts.size() != m_fracture_verts.size())
+	{
+		io_verts = m_fracture_verts;
+		io_mesh_version = m_fracture_mesh_version;
+	}
+	return count;
+}
+
+void IGame_Persistent::ClearFractureShards()
+{
+	xrCriticalSectionGuard guard(&m_fracture_cs);
+	m_fracture_verts.clear();
+	m_fracture_verts.shrink_to_fit();
+	m_fracture_shard_count = 0;
+	++m_fracture_mesh_version;
 }
 
 void IGame_Persistent::PublishGravAnomalies(const SGravAnomalyData* src, u32 count)

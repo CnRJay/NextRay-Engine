@@ -15,6 +15,7 @@
 #include "r4_native_wind.h"
 #include "r4_grass_trails.h"
 #include "r4_native_shells.h"
+#include "r4_native_fracture.h"
 #include "r4_fluid_fire.h"
 #include "r4_volumetric_froxels.h"
 #include "r4_native_graphics.h"
@@ -683,6 +684,7 @@ void CRender::destroy()
 	xr_delete(TargetSVP);
 	CGrassTrails::Instance().Destroy();
 	CNativeShellsDX11::Instance().Destroy();
+	CNativeFractureDX11::Instance().Destroy();
 	m_cascade1_cache.valid = false;
 	m_cascade2_cache.valid = false;
 	m_rain_smap_cache.valid = false;
@@ -708,6 +710,7 @@ void CRender::reset_begin()
 	xr_delete(TargetSVP);
 	CGrassTrails::Instance().Destroy();
 	CNativeShellsDX11::Instance().Destroy();
+	CNativeFractureDX11::Instance().Destroy();
 	m_cascade1_cache.valid = false;
 	m_cascade2_cache.valid = false;
 	m_rain_smap_cache.valid = false;

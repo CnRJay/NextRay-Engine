@@ -736,6 +736,11 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.physical_shell_count = g_pGamePersistent->CopyPhysicalShells(
 			m_rt_env.physical_shells, SRenderEnvSnapshot::kMaxPhysicalShells);
 
+		// Capture active fractured mesh shards + versioned vertex buffer atomically (0 bytes when unused)
+		m_rt_env.fracture_shard_count = g_pGamePersistent->CopyFractureSnapshot(
+			m_rt_env.fracture_shards, SRenderEnvSnapshot::kMaxFractureShards,
+			m_rt_env.fracture_verts, m_rt_env.fracture_mesh_version);
+
 		// Capture active gravitational anomalies once per snapshot window (Wave 5.3d)
 		m_rt_env.grav_anomaly_count = g_pGamePersistent->CopyGravAnomalies(
 			m_rt_env.grav_anomalies, SRenderEnvSnapshot::kMaxGravAnomalies);
@@ -768,6 +773,8 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.grass_trail_stamp_count = 0;
 		m_rt_env.grass_trail_frame = u32(-1);
 		m_rt_env.physical_shell_count = 0;
+		m_rt_env.fracture_shard_count = 0;
+		m_rt_env.fracture_verts.clear();
 		m_rt_env.grav_anomaly_count = 0;
 		m_rt_env.vol_explosion_count = 0;
 		m_rt_env.vol_fire_emitter_count = 0;

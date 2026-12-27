@@ -13,11 +13,8 @@
 #include "script_callback_ex.h"
 #include "script_game_object.h"
 #include "../xrphysics/PhysicsShell.h"
-#ifdef DEBUG
 #include "../xrphysics/IPHWorld.h"
-//#include "PHWorld.h"
-//extern CPHWorld			*ph_world;
-#endif
+#include "mesh_fracture.h"
 CDestroyablePhysicsObject::CDestroyablePhysicsObject()
 {
 	m_fHealth = 1.f;
@@ -111,7 +108,19 @@ void CDestroyablePhysicsObject::Destroy()
 #endif
 	const CGameObject* who_object = smart_cast<const CGameObject*>(FatalHit().initiator());
 	callback(GameObject::eDeath)(lua_game_object(), who_object ? who_object->lua_game_object() : 0);
-	CPHDestroyable::Destroy(ID(), "physic_destroyable_object");
+	bool fractured = false;
+	if (g_mesh_fracture && CPHDestroyable::CanDestroy() && physics_world() && !physics_world()->Processing())
+	{
+		fractured = CMeshFractureManager::Instance().TryFractureDestroyable(this, FatalHit());
+	}
+	if (fractured)
+	{
+		CPHDestroyable::DestroyWithoutReplace();
+	}
+	else
+	{
+		CPHDestroyable::Destroy(ID(), "physic_destroyable_object");
+	}
 	if (m_destroy_sound._handle())
 	{
 		m_destroy_sound.play_at_pos(this, Position());

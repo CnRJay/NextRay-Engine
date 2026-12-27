@@ -7,6 +7,7 @@
 #include "r4_fluid_fire.h"
 #include "r4_grass_trails.h"
 #include "r4_native_shells.h"
+#include "r4_native_fracture.h"
 #include "r4_shader_cache.h"
 #include "r4_meshlet_culler.h"
 #include "../xrRender/ResourceManager.h"
@@ -507,6 +508,7 @@ void CRender::level_Unload()
 		TargetMain->m_fluid_fire->ResetSimulation();
 	CGrassTrails::Instance().Clear();
 	CNativeShellsDX11::Instance().OnLevelUnload();
+	CNativeFractureDX11::Instance().OnLevelUnload();
 	if (TargetSVP && TargetSVP->m_native_gfx)
 		TargetSVP->m_native_gfx->InvalidateHistory();
 	UpdateSSFXTerrain_Textures = false;

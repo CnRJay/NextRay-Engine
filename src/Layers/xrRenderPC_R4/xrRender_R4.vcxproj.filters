@@ -246,6 +246,9 @@
     <ClInclude Include="r4_native_shells.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="r4_native_fracture.h">
+      <Filter>Core</Filter>
+    </ClInclude>
     <ClInclude Include="r4_meshlet_culler.h">
       <Filter>Core</Filter>
     </ClInclude>
@@ -1637,6 +1640,9 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="r4_native_shells.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_native_fracture.cpp">
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="r4_meshlet_culler.cpp">

@@ -3589,6 +3589,9 @@ void CCC_RegisterCommands()
 	extern BOOL g_ph_active_ragdoll;
 	CMD4(CCC_Integer, "ph_active_ragdoll", &g_ph_active_ragdoll, 0, 1);
 
+	extern BOOL g_mesh_fracture;
+	CMD4(CCC_Integer, "g_mesh_fracture", &g_mesh_fracture, 0, 1);
+
 #ifdef DEBUG
 	extern BOOL g_debug_doors;
 	CMD4(CCC_Integer, "ai_debug_doors", &g_debug_doors, 0, 1);

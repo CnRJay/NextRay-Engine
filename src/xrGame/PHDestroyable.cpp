@@ -165,6 +165,21 @@ void CPHDestroyable::Destroy(u32 source_id/*=ALife::INVALID_OBJECT_ID*/, LPCSTR 
 	return;
 }
 
+void CPHDestroyable::DestroyWithoutReplace()
+{
+	if (!CanDestroy())
+		return;
+	m_notificate_objects.clear();
+	m_depended_objects = 0;
+	CPhysicsShellHolder* obj = PPhysicsShellHolder();
+	CPHSkeleton* phs = obj->PHSkeleton();
+	if (phs)
+		phs->SetNotNeedSave();
+	PhysicallyRemoveSelf();
+	m_flags.set(fl_released, TRUE);
+	m_flags.set(fl_destroyed, TRUE);
+}
+
 void CPHDestroyable::Load(CInifile* ini, LPCSTR section)
 {
 	m_flags.set(fl_destroyable,FALSE);

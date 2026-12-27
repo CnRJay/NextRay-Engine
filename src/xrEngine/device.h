@@ -215,6 +215,30 @@ struct SShellInstanceGPU
 static_assert(sizeof(SShellInstanceGPU) == 64, "SShellInstanceGPU must be 64 bytes");
 #endif
 
+#ifndef SFRACTURESHARDGPU_DEFINED
+#define SFRACTURESHARDGPU_DEFINED
+struct SFractureVertexGPU
+{
+	Fvector pos;       // shard-local position (centered at shard centroid)
+	u32     shardIdx;  // shard slot index [0..kMaxFractureShards-1]
+	Fvector normal;    // shard-local outward normal
+	u32     packedCol; // R8G8B8 albedo tint; A8 bit 7 (0x80) = interior cut face, bits 0..6 = roughness [0..127]
+};
+static_assert(sizeof(SFractureVertexGPU) == 32, "SFractureVertexGPU must be 32 bytes");
+
+struct SFractureShardGPU
+{
+	Fvector4 row0;     // current world 3x4 row 0: (m11, m21, m31, tx)
+	Fvector4 row1;     // current world 3x4 row 1: (m12, m22, m32, ty)
+	Fvector4 row2;     // current world 3x4 row 2: (m13, m23, m33, tz)
+	Fvector4 prevRow0; // previous frame world 3x4 row 0
+	Fvector4 prevRow1; // previous frame world 3x4 row 1
+	Fvector4 prevRow2; // previous frame world 3x4 row 2
+	Fvector4 params;   // x = fadeScale [0..1], y = metallic [0..1], z = roughness [0..1], w = activeFlag (1/0)
+};
+static_assert(sizeof(SFractureShardGPU) == 112, "SFractureShardGPU must be 112 bytes");
+#endif
+
 #ifndef SGRAVANOMALYDATA_DEFINED
 #define SGRAVANOMALYDATA_DEFINED
 struct SGravAnomalyData
@@ -792,6 +816,13 @@ public:
 		static constexpr u32 kMaxPhysicalShells = 768;
 		SShellInstanceGPU physical_shells[kMaxPhysicalShells]{};
 		u32 physical_shell_count = 0;
+
+		static constexpr u32 kMaxFractureShards   = 64;
+		static constexpr u32 kMaxFractureVertices = 32768;
+		SFractureShardGPU fracture_shards[kMaxFractureShards]{};
+		u32 fracture_shard_count = 0;
+		xr_vector<SFractureVertexGPU> fracture_verts;
+		u64 fracture_mesh_version = 0;
 
 		static constexpr u32 kMaxGravAnomalies = 32;
 		SGravAnomalyData grav_anomalies[kMaxGravAnomalies]{};

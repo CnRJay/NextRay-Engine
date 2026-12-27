@@ -7227,6 +7227,9 @@
     <ClInclude Include="physical_shells.h">
       <Filter>Physics\Hit</Filter>
     </ClInclude>
+    <ClInclude Include="mesh_fracture.h">
+      <Filter>Physics\Hit</Filter>
+    </ClInclude>
     <ClInclude Include="Ik\aint.h">
       <Filter>Physics\IK</Filter>
     </ClInclude>
@@ -10979,6 +10982,9 @@
       <Filter>Physics\Hit</Filter>
     </ClCompile>
     <ClCompile Include="physical_shells.cpp">
+      <Filter>Physics\Hit</Filter>
+    </ClCompile>
+    <ClCompile Include="mesh_fracture.cpp">
       <Filter>Physics\Hit</Filter>
     </ClCompile>
     <ClCompile Include="Ik\aint.cxx">

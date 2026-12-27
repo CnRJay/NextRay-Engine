@@ -119,6 +119,7 @@
     <ClInclude Include="r5_deferred_decals.h" />
     <ClInclude Include="r5_gpu_particles.h" />
     <ClInclude Include="r5_native_shells.h" />
+    <ClInclude Include="r5_native_fracture.h" />
     <ClInclude Include="r5_rain_bake_core.h" />
     <ClInclude Include="r5_rain_bake.h" />
     <ClInclude Include="r5_rt_rain.h" />
@@ -198,6 +199,7 @@
     <ClCompile Include="r5_deferred_decals.cpp" />
     <ClCompile Include="r5_gpu_particles.cpp" />
     <ClCompile Include="r5_native_shells.cpp" />
+    <ClCompile Include="r5_native_fracture.cpp" />
     <ClCompile Include="r5_rain_bake.cpp" />
     <ClCompile Include="r5_rt_rain.cpp" />
     <ClCompile Include="r5_visor_rain.cpp" />

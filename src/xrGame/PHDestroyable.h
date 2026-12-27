@@ -59,6 +59,7 @@ public:
 	void RespawnInit();
 	void SetFatalHit(const SHit& hit);
 	void Destroy(u32 ref_id = ALife::INVALID_OBJECT_ID, LPCSTR section = "ph_skeleton_object");
+	void DestroyWithoutReplace();
 	SHit& FatalHit() { return m_fatal_hit; }
 	void Load(LPCSTR section);
 	void Load(CInifile* ini, LPCSTR section);

@@ -107,6 +107,30 @@ struct SVolBrushFirePatchData
 static_assert(sizeof(SVolBrushFirePatchData) == 48, "SVolBrushFirePatchData must be 48 bytes");
 #endif
 
+#ifndef SFRACTURESHARDGPU_DEFINED
+#define SFRACTURESHARDGPU_DEFINED
+struct SFractureVertexGPU
+{
+	Fvector pos;       // shard-local position (centered at shard centroid)
+	u32     shardIdx;  // shard slot index [0..kMaxFractureShards-1]
+	Fvector normal;    // shard-local outward normal
+	u32     packedCol; // R8G8B8 albedo tint; A8 bit 7 (0x80) = interior cut face, bits 0..6 = roughness [0..127]
+};
+static_assert(sizeof(SFractureVertexGPU) == 32, "SFractureVertexGPU must be 32 bytes");
+
+struct SFractureShardGPU
+{
+	Fvector4 row0;     // current world 3x4 row 0: (m11, m21, m31, tx)
+	Fvector4 row1;     // current world 3x4 row 1: (m12, m22, m32, ty)
+	Fvector4 row2;     // current world 3x4 row 2: (m13, m23, m33, tz)
+	Fvector4 prevRow0; // previous frame world 3x4 row 0
+	Fvector4 prevRow1; // previous frame world 3x4 row 1
+	Fvector4 prevRow2; // previous frame world 3x4 row 2
+	Fvector4 params;   // x = fadeScale [0..1], y = metallic [0..1], z = roughness [0..1], w = activeFlag (1/0)
+};
+static_assert(sizeof(SFractureShardGPU) == 112, "SFractureShardGPU must be 112 bytes");
+#endif
+
 //-----------------------------------------------------------------------------------------------------------
 class ENGINE_API IGame_Persistent :
 #ifndef _EDITOR
@@ -207,6 +231,17 @@ public:
 	u32  CopyPhysicalShells(SShellInstanceGPU* out_dst, u32 max_count);
 	void ClearPhysicalShells();
 
+	static constexpr u32 kMaxFractureShards   = 64;
+	static constexpr u32 kMaxFractureVertices = 32768;
+	void PublishFractureMeshAndShards(
+		const SFractureVertexGPU* verts, u32 vert_count,
+		const SFractureShardGPU* shards, u32 shard_count);
+	void PublishFractureShardsOnly(const SFractureShardGPU* shards, u32 shard_count);
+	u32  CopyFractureSnapshot(
+		SFractureShardGPU* out_shards, u32 max_shards,
+		xr_vector<SFractureVertexGPU>& io_verts, u64& io_mesh_version);
+	void ClearFractureShards();
+
 	static constexpr u32 kMaxGravAnomalies = 32;
 	void PublishGravAnomalies(const SGravAnomalyData* src, u32 count);
 	u32  CopyGravAnomalies(SGravAnomalyData* out_dst, u32 max_count);
@@ -240,6 +275,12 @@ private:
 	xrCriticalSection m_physical_shells_cs;
 	SShellInstanceGPU m_physical_shells[kMaxPhysicalShells];
 	u32               m_physical_shell_count = 0;
+
+	xrCriticalSection             m_fracture_cs;
+	xr_vector<SFractureVertexGPU> m_fracture_verts;
+	SFractureShardGPU             m_fracture_shards[kMaxFractureShards];
+	u32                           m_fracture_shard_count = 0;
+	u64                           m_fracture_mesh_version = 0;
 
 	xrCriticalSection m_grav_anomalies_cs;
 	SGravAnomalyData  m_grav_anomalies[kMaxGravAnomalies];

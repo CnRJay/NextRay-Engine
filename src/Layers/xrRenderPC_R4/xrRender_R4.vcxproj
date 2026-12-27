@@ -588,6 +588,7 @@
     <ClInclude Include="r4_gpu_grass_cull.h" />
     <ClInclude Include="r4_grass_trails.h" />
     <ClInclude Include="r4_native_shells.h" />
+    <ClInclude Include="r4_native_fracture.h" />
     <ClInclude Include="r4_meshlet_culler.h" />
     <ClInclude Include="r4_image_io.h" />
     <ClInclude Include="r4_dxc_compiler.h" />
@@ -851,6 +852,7 @@
     <ClCompile Include="r4_gpu_grass_cull.cpp" />
     <ClCompile Include="r4_grass_trails.cpp" />
     <ClCompile Include="r4_native_shells.cpp" />
+    <ClCompile Include="r4_native_fracture.cpp" />
     <ClCompile Include="r4_meshlet_culler.cpp" />
     <ClCompile Include="r4_image_io.cpp" />
     <ClCompile Include="r4_dxc_compiler.cpp" />

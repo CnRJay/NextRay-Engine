@@ -6,6 +6,7 @@
 #include "r5_deferred_decals.h"
 #include "r5_gpu_particles.h"
 #include "r5_native_shells.h"
+#include "r5_native_fracture.h"
 #include "r5_grass_trails.h"
 #include "r5_rain_bake.h"
 #include "r5_rt_rain.h"
@@ -521,6 +522,7 @@ void CRender::level_Unload()
 	CDeferredDecalsDX12::Instance().Clear();
 	CGpuParticlesDX12::Instance().Clear();
 	CNativeShellsDX12::Instance().OnLevelUnload();
+	CNativeFractureDX12::Instance().OnLevelUnload();
 	CRainSystemDX12::Instance().OnLevelUnload();
 	CVisorRainDX12::Instance().OnLevelUnload();
 	CR5PhysicalSky::Instance().OnLevelUnload();

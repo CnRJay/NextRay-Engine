@@ -10,6 +10,7 @@
 #include "r5_deferred_decals.h"
 #include "r5_gpu_particles.h"
 #include "r5_native_shells.h"
+#include "r5_native_fracture.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_rain_bake.h"
@@ -432,6 +433,7 @@ void CRender::destroy()
 	CDeferredDecalsDX12::Instance().Destroy();
 	CGpuParticlesDX12::Instance().Destroy();
 	CNativeShellsDX12::Instance().Destroy();
+	CNativeFractureDX12::Instance().Destroy();
 	xr_delete(Wallmarks);
 	xr_delete(Details);
 	xr_delete(Models);
@@ -479,6 +481,7 @@ void CRender::reset_begin()
 	CDeferredDecalsDX12::Instance().OnDeviceReset();
 	CGpuParticlesDX12::Instance().OnDeviceReset();
 	CNativeShellsDX12::Instance().OnDeviceReset();
+	CNativeFractureDX12::Instance().OnDeviceReset();
 	CRainSystemDX12::Instance().OnDeviceReset();
 	CVisorRainDX12::Instance().OnDeviceReset();
 	CR5PhysicalSky::Instance().OnDeviceReset();

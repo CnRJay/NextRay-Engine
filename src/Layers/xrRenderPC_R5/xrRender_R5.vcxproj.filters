@@ -48,6 +48,7 @@
     <ClInclude Include="r5_deferred_decals.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_gpu_particles.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_native_shells.h"><Filter>R5 Renderer</Filter></ClInclude>
+    <ClInclude Include="r5_native_fracture.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_rain_bake_core.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_rain_bake.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_rt_rain.h"><Filter>R5 Renderer</Filter></ClInclude>
@@ -104,6 +105,7 @@
     <ClCompile Include="r5_deferred_decals.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_gpu_particles.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_native_shells.cpp"><Filter>R5 Renderer</Filter></ClCompile>
+    <ClCompile Include="r5_native_fracture.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_rain_bake.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_rt_rain.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_visor_rain.cpp"><Filter>R5 Renderer</Filter></ClCompile>

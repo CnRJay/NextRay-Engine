@@ -2,6 +2,7 @@
 #include "Level.h"
 #include "Level_Bullet_Manager.h"
 #include "physical_shells.h"
+#include "mesh_fracture.h"
 #include "CustomZone.h"
 #include "xrserver.h"
 #include "xrmessages.h"
@@ -111,6 +112,7 @@ void CLevel::remove_objects()
 	}
 
 	g_pGamePersistent->destroy_particles(false);
+	CMeshFractureManager::Instance().Clear();
 	CCustomZone::ClearGravZoneRegistry();
 	CCustomZone::ClearFireZoneRegistry();
 	g_pGamePersistent->ClearVolumetricVfx();
@@ -131,6 +133,7 @@ void CLevel::net_Stop()
 {
 	Msg("- Disconnect");
 	CPhysicalShellManager::Instance().Clear();
+	CMeshFractureManager::Instance().Clear();
 	CALifeStorageManager::FlushPendingSave();
 
 	// Reset weather pause state (e.g. if user exited Debug Weather Editor without clicking Resume)

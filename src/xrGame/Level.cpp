@@ -19,6 +19,7 @@
 #include "GameTaskManager.h"
 #include "Level_Bullet_Manager.h"
 #include "physical_shells.h"
+#include "mesh_fracture.h"
 #include "CustomZone.h"
 #include "script_process.h"
 #include "script_engine.h"
@@ -312,6 +313,7 @@ CLevel::~CLevel()
 {
     PROF_EVENT("CLevel::~CLevel", PROF_CAT(Scene));
     CPhysicalShellManager::Instance().Clear();
+    CMeshFractureManager::Instance().Clear();
     CALifeStorageManager::ShutdownAsyncSaver();
     //crash_saving::save_impl = nullptr; // CLevel not available, disable crash save
     xr_delete(g_player_hud);
@@ -1370,6 +1372,9 @@ void CLevel::OnFrame()
 
 	// Wave 5.2c: Physical persistent shell casings simulation & snapshot publish
 	CPhysicalShellManager::Instance().Update(Device.fTimeDelta);
+
+	// Opt-in Manifold-Validated Planar Mesh Fracture shard simulation & snapshot publish
+	CMeshFractureManager::Instance().Update(Device.fTimeDelta);
 
 	// Wave 5.3d: Gravitational anomaly snapshot publish for post-upscale lensing
 	CCustomZone::PublishActiveGravAnomalies();

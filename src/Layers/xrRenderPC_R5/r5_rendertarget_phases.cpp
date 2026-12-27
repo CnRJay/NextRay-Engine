@@ -10,6 +10,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_volumetric_froxels.h"
 #include "r5_gpu_particles.h"
 #include "r5_native_shells.h"
+#include "r5_native_fracture.h"
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
@@ -2484,6 +2485,8 @@ void CRenderTarget::phase_combine()
 		ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) &&
 		m_native_gfx && genTmp && gen0Rt);
 	const bool want_shells = (!_menu_pp && Device.m_rt_env.valid && Device.m_rt_env.physical_shell_count > 0u && gen0Rt != nullptr);
+	const bool want_fracture = (!_menu_pp && Device.m_rt_env.valid &&
+		Device.m_rt_env.fracture_shard_count > 0u && !Device.m_rt_env.fracture_verts.empty() && gen0Rt != nullptr);
 	const bool do_copy_scene_water = (gen0_dirty || want_fwd_particle_lights);
 	const bool pre_fwd_delta_captured = (need_upscaler_reactive_delta && do_copy_scene_water);
 	if (pre_fwd_delta_captured)
@@ -2514,8 +2517,40 @@ void CRenderTarget::phase_combine()
 		}
 	}
 
+	// 2i. Opt-in Manifold-Validated Planar Mesh Fracture Shards (Main + SVP, opaque + cold rt_Heat + MV)
+	bool fracture_rendered = false;
+	if (want_fracture)
+	{
+		auto* heatRt = rtPtr(rt_Heat);
+		const bool on_rt = CRenderThread::IsOnRenderThread();
+		Fmatrix prevVp;
+		if (svp_pass)
+		{
+			const auto& svpPrev = on_rt ? Device.m_rt_view.matrices_previous[1] : Device.matrices_previous[1];
+			if (_abs(svpPrev.mProject._11) > 1e-5f && _abs(svpPrev.mProject._22) > 1e-5f)
+				prevVp.mul(svpPrev.mProject, svpPrev.mView);
+			else
+				prevVp = mFull;
+		}
+		else
+		{
+			const Fmatrix& prevV = on_rt ? Device.m_rt_view.mView_prev : Device.mView_prev;
+			const Fmatrix& prevP = on_rt ? Device.m_rt_view.mProject_prev : Device.mProject_prev;
+			prevVp.mul(prevP, prevV);
+		}
+		if (prevVp._44 == 0.0f && prevVp._34 == 0.0f)
+			prevVp = mFull;
+		if (CNativeFractureDX12::Instance().Render(
+			gen0Rt, heatRt, mvRt, baseZB, Width, Height, svp_pass,
+			GetActiveView(), mFull, prevVp, GetActiveCamPos(), RImplementation.is_sun()))
+		{
+			fracture_rendered = true;
+			gen0_dirty = true;
+		}
+	}
+
 	const bool run_copy_scene_water = (do_copy_scene_water ||
-		(shells_rendered && (need_upscaler_reactive_delta || RImplementation.o.ssfx_glass)));
+		((shells_rendered || fracture_rendered) && (need_upscaler_reactive_delta || RImplementation.o.ssfx_glass)));
 	if (run_copy_scene_water)
 	{
 		PIX_EVENT(copy_scene_water);

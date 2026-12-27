@@ -9,6 +9,7 @@
 #include "r4_native_lighting.h"
 #include "r4_native_world_gi.h"
 #include "r4_native_shells.h"
+#include "r4_native_fracture.h"
 #include "r4_upscaler.h"
 #include "svp_stats.h" // pip combine sub timers for the breakdown panel
 void bus_readback_capture(u32 source, ID3D11Resource* res);
@@ -732,8 +733,10 @@ void CRenderTarget::phase_combine()
 		&& CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler)
 		&& m_native_gfx && rt_Generic_temp && rt_Generic_0);
 	const bool want_shells = (!_menu_pp && Device.m_rt_env.valid && Device.m_rt_env.physical_shell_count > 0u);
+	const bool want_fracture = (!_menu_pp && Device.m_rt_env.valid &&
+		Device.m_rt_env.fracture_shard_count > 0u && !Device.m_rt_env.fracture_verts.empty());
 	const bool do_copy_scene_water = ((RImplementation.o.ssfx_glass && !lean_glass) || want_fwd_particle_lights);
-	const bool pre_fwd_delta_captured = (need_upscaler_reactive_delta && (do_copy_scene_water || (want_shells && gen0_dirty)));
+	const bool pre_fwd_delta_captured = (need_upscaler_reactive_delta && (do_copy_scene_water || ((want_shells || want_fracture) && gen0_dirty)));
 	if (pre_fwd_delta_captured)
 	{
 		// Capture SSR reflections, water surface, and rain streak delta BEFORE shells & rt_Generic_temp refresh
@@ -775,8 +778,49 @@ void CRenderTarget::phase_combine()
 		}
 	}
 
+	// Opt-in Manifold-Validated Planar Mesh Fracture Shards (Main + SVP, opaque + cold rt_Heat + MV)
+	bool fracture_rendered = false;
+	if (want_fracture)
+	{
+		ID3D11RenderTargetView* fracColorRtv = (!RImplementation.o.dx10_msaa)
+			? (rt_Generic_0 ? rt_Generic_0->pRT : nullptr)
+			: (rt_Generic_0_r ? rt_Generic_0_r->pRT : nullptr);
+		ID3D11RenderTargetView* fracHeatRtv = rt_Heat ? rt_Heat->pRT : nullptr;
+		ID3D11RenderTargetView* fracMvRtv   = rt_ssfx_motion_vectors ? rt_ssfx_motion_vectors->pRT : nullptr;
+		ID3D11DepthStencilView* fracDsv = (!RImplementation.o.dx10_msaa)
+			? HW.pBaseZB
+			: (RImplementation.Target->rt_MSAADepth ? RImplementation.Target->rt_MSAADepth->pZRT : nullptr);
+		const bool on_rt = CRenderThread::IsOnRenderThread();
+		Fmatrix prevVp;
+		if (svp_pass)
+		{
+			const auto& svpPrev = on_rt ? Device.m_rt_view.matrices_previous[1] : Device.matrices_previous[1];
+			if (_abs(svpPrev.mProject._11) > 1e-5f && _abs(svpPrev.mProject._22) > 1e-5f)
+				prevVp.mul(svpPrev.mProject, svpPrev.mView);
+			else
+				prevVp = Device.m_rt_view.mFullTransform;
+		}
+		else
+		{
+			const Fmatrix& prevV = on_rt ? Device.m_rt_view.mView_prev : Device.mView_prev;
+			const Fmatrix& prevP = on_rt ? Device.m_rt_view.mProject_prev : Device.mProject_prev;
+			prevVp.mul(prevP, prevV);
+		}
+		if (prevVp._44 == 0.0f && prevVp._34 == 0.0f)
+			prevVp = Device.m_rt_view.mFullTransform;
+		if (CNativeFractureDX11::Instance().Render(
+			fracColorRtv, fracHeatRtv, fracMvRtv, fracDsv,
+			Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, svp_pass,
+			Device.m_rt_view.mView, Device.m_rt_view.mFullTransform, prevVp,
+			Device.m_rt_view.vCameraPosition, RImplementation.is_sun()))
+		{
+			fracture_rendered = true;
+			gen0_dirty = true;
+		}
+	}
+
 	const bool run_copy_scene_water = (do_copy_scene_water || pre_fwd_delta_captured ||
-		(shells_rendered && (need_upscaler_reactive_delta || RImplementation.o.ssfx_glass)));
+		((shells_rendered || fracture_rendered) && (need_upscaler_reactive_delta || RImplementation.o.ssfx_glass)));
 	if (run_copy_scene_water)
 	{
 		PIX_EVENT(copy_scene_water);
