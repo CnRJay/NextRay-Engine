@@ -531,6 +531,23 @@ public:
 		float nozzleRadius = 0.055f, float nozzleSpeed = 8.5f, float intensity = 1.0f) { return false; }
 	virtual void RemoveFluidFireEmitter(u64 emitterId) {}
 
+	// Explicit temporal history invalidation across DXR / SHaRC / Froxels / Sky / Native Gfx / TAA / Upscalers / FG.
+	virtual void InvalidateTemporalHistory() {}
+
+	// Photo Mode multi-frame converged capture (DX12 R5 native FP32 accumulation + PNG/EXR export; DX11 falls back to Screenshot).
+	enum EPhotoCaptureFormat : u32
+	{
+		PHOTO_FMT_PNG  = 0,
+		PHOTO_FMT_EXR  = 1,
+		PHOTO_FMT_BOTH = 2,
+	};
+	virtual bool SupportsPhotoAccumCapture() const { return false; }
+	virtual bool BeginPhotoAccumCapture(u32 /*sampleCount*/, EPhotoCaptureFormat /*format*/) { return false; }
+	virtual void CancelPhotoAccumCapture() {}
+	virtual bool IsPhotoCaptureInProgress() const { return false; }
+	virtual void GetPhotoCaptureProgress(u32& outCurrent, u32& outTotal) const { outCurrent = 0; outTotal = 0; }
+	virtual bool ConsumePhotoCaptureResult(string512& outStatusMsg) { outStatusMsg[0] = 0; return false; }
+
 	// Constructor/destructor
 	virtual ~IRender_interface();
 protected:

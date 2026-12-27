@@ -1773,7 +1773,7 @@ bool CNativeGraphics::DispatchAndExportHistogramExposure(CDx12RenderTarget* bloo
 		return false;
 
 	m_cbData.vExposureParams.set(
-		clampr(middleGray, 0.05f, 2.0f),
+		clampr(middleGray, 0.01f, 32.0f),
 		clampr(lowLum, 0.01f, 1.0f),
 		clampr(adaptDt, 0.0f, 1.0f),
 		clampr(tonemapAmount, 0.0f, 1.0f));

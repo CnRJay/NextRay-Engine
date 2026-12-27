@@ -6,6 +6,7 @@
 #include "device.h"
 #include "IGame_Persistent.h"
 #include "XR_IOConsole.h"
+#include "FDemoRecord.h"
 
 static const char* GetCustomCompressedFontDataTTF(int* out_size);
 static const char* GetIconCompressedFontDataTTF(int* out_size);
@@ -177,8 +178,12 @@ namespace xr_imgui
 
         // Unique group draws every frame here, main thread inside the open frame
         // replaces the script side AddUniqueCall pump which races render with mt_level_call
-        if (g_pGamePersistent)
+        if (g_pGamePersistent && !CDemoRecord::IsPhotoCaptureActive())
             g_pGamePersistent->ImGui_OnRender("Unique");
+
+        // Photo Mode overlay (composition guides + interactive panel), strictly suppressed while capturing
+        if (CDemoRecord::IsPhotoModeActive() && !CDemoRecord::IsPhotoCaptureActive())
+            CDemoRecord::OnImGuiFrame();
 
         if (io.WantSetMousePos)
         {

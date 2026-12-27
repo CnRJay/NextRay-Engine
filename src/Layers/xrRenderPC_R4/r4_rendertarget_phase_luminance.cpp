@@ -30,10 +30,13 @@ void CRenderTarget::phase_luminance()
 		const float optic_adapt = optic_config.typed_route ? optic_config.adapt_speed : ps_s3ds_adapt_speed;
 		const float optic_mgrey = optic_config.typed_route ? optic_config.middle_grey : ps_s3ds_middle_grey;
 		const float tm_adapt = (svp_tm && optic_adapt > 0.f) ? optic_adapt : ps_r2_tonemap_adaptation;
-		const float tm_mgrey = (svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray;
+		const float photoEvScale = (!svp_tm && Device.m_rt_env.valid && Device.m_rt_env.photo_active)
+			? exp2f(clampr(Device.m_rt_env.photo_exposure_ev, -4.0f, 4.0f)) : 1.0f;
+		const float tm_mgrey = ((svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray) * photoEvScale;
 		const float dtClamped = clampr(Device.m_rt_view.fTimeDelta, 0.0f, 0.05f);
 		f_luminance_adapt = 0.9f * f_luminance_adapt + 0.1f * dtClamped * tm_adapt;
-		const float adaptDt = clampr(f_luminance_adapt, 0.0f, 0.25f);
+		const bool photoPausedSnap = (!svp_tm && Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.Paused());
+		const float adaptDt = photoPausedSnap ? 0.35f : clampr(f_luminance_adapt, 0.0f, 0.25f);
 		const float amount = ps_r2_ls_flags.test(R2FLAG_TONEMAP) ? ps_r2_tonemap_amount : 0.0f;
 
 		if (m_native_gfx->DispatchAndExportHistogramExposure(
@@ -183,17 +186,21 @@ void CRenderTarget::phase_luminance()
 		const float optic_adapt = optic_config.typed_route ? optic_config.adapt_speed : ps_s3ds_adapt_speed;
 		const float optic_mgrey = optic_config.typed_route ? optic_config.middle_grey : ps_s3ds_middle_grey;
 		const float tm_adapt = (svp_tm && optic_adapt > 0.f) ? optic_adapt : ps_r2_tonemap_adaptation;
-		const float tm_mgrey = (svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray;
+		const float photoEvScale = (!svp_tm && Device.m_rt_env.valid && Device.m_rt_env.photo_active)
+			? exp2f(clampr(Device.m_rt_env.photo_exposure_ev, -4.0f, 4.0f)) : 1.0f;
+		const float tm_mgrey = ((svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray) * photoEvScale;
 		f_luminance_adapt = .9f * f_luminance_adapt + .1f * Device.m_rt_view.fTimeDelta * tm_adapt;
+		const float legacyAdapt = (!svp_tm && Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.Paused())
+			? 0.35f : f_luminance_adapt;
 		float amount = ps_r2_ls_flags.test(R2FLAG_TONEMAP) ? ps_r2_tonemap_amount : 0;
 		Fvector3 _none, _full, _result;
-		_none.set(1, 0, 1);
+		_none.set(photoEvScale, 0, 1);
 		_full.set(tm_mgrey, 1.f, ps_r2_tonemap_low_lum);
 		_result.lerp(_none, _full, amount);
 
 		RCache.set_Element(s_luminance->E[2]);
 		RCache.set_Geometry(g_bloom_filter);
-		RCache.set_c("MiddleGray", _result.x, _result.y, _result.z, f_luminance_adapt);
+		RCache.set_c("MiddleGray", _result.x, _result.y, _result.z, legacyAdapt);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 

@@ -16,6 +16,8 @@
 #include "r4_grass_trails.h"
 #include "r4_native_shells.h"
 #include "r4_fluid_fire.h"
+#include "r4_volumetric_froxels.h"
+#include "r4_native_graphics.h"
 #include "svp_stats.h" // pip render-stats overlay, query pool release on reset/destroy
 
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
@@ -2608,4 +2610,29 @@ float CRender::GetLiveWindGustFactor() const
 	if (TargetMain && TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
 		return TargetMain->m_native_wind->GetLiveGustFactor();
 	return 1.0f;
+}
+
+void CRender::InvalidateTemporalHistory()
+{
+	m_pendingTemporalInvalidation.store(true, std::memory_order_release);
+	if (CRenderThread::IsOnRenderThread() || !Device.IsDecoupledRenderActive())
+		DrainPendingTemporalInvalidation();
+}
+
+void CRender::DrainPendingTemporalInvalidation()
+{
+	if (!m_pendingTemporalInvalidation.exchange(false, std::memory_order_acq_rel))
+		return;
+
+	smap_cache_invalidate();
+	m_cascade1_cache.valid = false;
+	m_cascade2_cache.valid = false;
+	if (TargetMain)
+	{
+		if (TargetMain->m_froxels)
+			TargetMain->m_froxels->InvalidateHistory();
+		if (TargetMain->m_native_gfx)
+			TargetMain->m_native_gfx->InvalidateHistory(true);
+		TargetMain->m_taa_seed_history = true;
+	}
 }

@@ -777,6 +777,223 @@ void CEnvironment::calculate_config_sun_dir()
 	R_ASSERT(_valid(CurrentEnv->sun_dir));
 }
 
+void CEnvironment::EvaluatePhotoPreview(const CRenderDevice::SPhotoEnvOverride& ov, CRenderDevice::SRenderEnvSnapshot& outEnv) const
+{
+	if (!ov.active || !ov.env_override)
+		return;
+
+	auto normTime = [](float tm) -> float
+	{
+		if (!_valid(tm)) return 0.f;
+		tm = fmodf(tm, DAY_LENGTH);
+		if (tm < 0.f) tm += DAY_LENGTH;
+		if (tm >= DAY_LENGTH) tm = 0.f;
+		return tm;
+	};
+	auto timeDiff = [](float prev, float cur) -> float
+	{
+		return (prev > cur) ? ((DAY_LENGTH - prev) + cur) : (cur - prev);
+	};
+	auto timeWeight = [&](float val, float min_t, float max_t) -> float
+	{
+		float w = 0.f;
+		const float len = timeDiff(min_t, max_t);
+		if (!fis_zero(len, EPS))
+		{
+			if (min_t > max_t)
+			{
+				if ((val >= min_t) || (val <= max_t)) w = timeDiff(min_t, val) / len;
+			}
+			else
+			{
+				if ((val >= min_t) && (val <= max_t)) w = timeDiff(min_t, val) / len;
+			}
+			clamp(w, 0.f, 1.f);
+		}
+		return w;
+	};
+
+	float fogDist = outEnv.fog_far / 0.99f;
+
+	if (ov.override_time && CurrentWeather && !CurrentWeather->empty())
+	{
+		const float previewGt = normTime(ov.time_of_day_hours * (DAY_LENGTH / 24.f));
+
+		CEnvDescriptor* e0 = nullptr;
+		CEnvDescriptor* e1 = nullptr;
+		auto it = std::lower_bound(CurrentWeather->begin(), CurrentWeather->end(), previewGt, lb_env_pred);
+		if (it == CurrentWeather->end())
+		{
+			e0 = *(CurrentWeather->end() - 1);
+			e1 = CurrentWeather->front();
+		}
+		else
+		{
+			e1 = *it;
+			e0 = (it == CurrentWeather->begin()) ? *(CurrentWeather->end() - 1) : *(it - 1);
+		}
+
+		if (e0 && e1)
+		{
+			const float f = timeWeight(previewGt, e0->exec_time, e1->exec_time);
+			const float fi = 1.f - f;
+
+			outEnv.weight = f;
+			outEnv.game_time = previewGt;
+
+			outEnv.clouds_color.lerp(e0->clouds_color, e1->clouds_color, f);
+			outEnv.sky_rotation = fi * e0->sky_rotation + f * e1->sky_rotation;
+			outEnv.far_plane = (fi * e0->far_plane + f * e1->far_plane) * psVisDistance;
+			outEnv.fog_color.lerp(e0->fog_color, e1->fog_color, f);
+			outEnv.fog_density = fi * e0->fog_density + f * e1->fog_density;
+			fogDist = clampr(fi * e0->fog_distance + f * e1->fog_distance, 1.f, _max(2.f, outEnv.far_plane - 10.f));
+
+			outEnv.rain_density = fi * e0->rain_density + f * e1->rain_density;
+			outEnv.rain_color.lerp(e0->rain_color, e1->rain_color, f);
+			outEnv.sky_color.lerp(e0->sky_color, e1->sky_color, f);
+			outEnv.ambient.lerp(e0->ambient, e1->ambient, f);
+			outEnv.hemi_color.lerp(e0->hemi_color, e1->hemi_color, f);
+			outEnv.sun_color.lerp(e0->sun_color, e1->sun_color, f);
+			outEnv.bloom_threshold = fi * e0->bloom_threshold + f * e1->bloom_threshold;
+			outEnv.bloom_exposure = fi * e0->bloom_exposure + f * e1->bloom_exposure;
+			outEnv.bloom_sky_intensity = fi * e0->bloom_sky_intensity + f * e1->bloom_sky_intensity;
+
+			if (e0->phys_cloud_coverage >= 0.f && e1->phys_cloud_coverage >= 0.f)
+				outEnv.phys_cloud_coverage = fi * e0->phys_cloud_coverage + f * e1->phys_cloud_coverage;
+			else if (e0->phys_cloud_coverage >= 0.f)
+				outEnv.phys_cloud_coverage = e0->phys_cloud_coverage;
+			else if (e1->phys_cloud_coverage >= 0.f)
+				outEnv.phys_cloud_coverage = e1->phys_cloud_coverage;
+			else
+				outEnv.phys_cloud_coverage = -1.f;
+
+			if (e0->phys_mie_turbidity >= 0.f && e1->phys_mie_turbidity >= 0.f)
+				outEnv.phys_mie_turbidity = fi * e0->phys_mie_turbidity + f * e1->phys_mie_turbidity;
+			else if (e0->phys_mie_turbidity >= 0.f)
+				outEnv.phys_mie_turbidity = e0->phys_mie_turbidity;
+			else if (e1->phys_mie_turbidity >= 0.f)
+				outEnv.phys_mie_turbidity = e1->phys_mie_turbidity;
+			else
+				outEnv.phys_mie_turbidity = -1.f;
+
+			if (e0->phys_ozone_tint.x >= 0.f && e1->phys_ozone_tint.x >= 0.f)
+				outEnv.phys_ozone_tint.lerp(e0->phys_ozone_tint, e1->phys_ozone_tint, f);
+			else
+				outEnv.phys_ozone_tint.set(-1.f, -1.f, -1.f);
+
+			outEnv.env0_rain_density = e0->rain_density;
+			outEnv.env1_rain_density = e1->rain_density;
+			outEnv.env0_clouds_alpha = e0->clouds_color.w;
+			outEnv.env1_clouds_alpha = e1->clouds_color.w;
+			outEnv.env0_fog_density  = e0->fog_density;
+			outEnv.env1_fog_density  = e1->fog_density;
+			outEnv.env_pair_valid    = true;
+
+			// Apply user env_boost (mirrors CEnvDescriptorMixer::boost without touching CurrentEnv)
+#ifndef _EDITOR
+			if (env_boost.sky_color != 0.f)
+			{
+				outEnv.sky_color.add(env_boost.sky_color);
+				outEnv.sky_color.clamp({ 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f });
+			}
+			if (env_boost.clouds_color != 0.f)
+			{
+				outEnv.clouds_color.add(env_boost.clouds_color);
+				outEnv.clouds_color.clamp({ 0.f, 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f, 1.f });
+			}
+			if (env_boost.ambient != 0.f)
+			{
+				outEnv.ambient.add(env_boost.ambient);
+				outEnv.ambient.clamp({ 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f });
+			}
+			if (env_boost.hemi != 0.f)
+			{
+				const float adj = outEnv.hemi_color.w;
+				outEnv.hemi_color.add(env_boost.hemi);
+				outEnv.hemi_color.w = adj;
+				clamp(outEnv.hemi_color.x, 0.f, 1.f);
+				clamp(outEnv.hemi_color.y, 0.f, 1.f);
+				clamp(outEnv.hemi_color.z, 0.f, 1.f);
+			}
+			if (env_boost.sun_color != 0.f)
+			{
+				outEnv.sun_color.add(env_boost.sun_color);
+				outEnv.sun_color.clamp({ 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f });
+			}
+			if (env_boost.fog_color != 0.f)
+			{
+				outEnv.fog_color.add(env_boost.fog_color);
+				outEnv.fog_color.clamp({ 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f });
+			}
+			if (env_boost.rain_color != 0.f)
+			{
+				outEnv.rain_color.add(env_boost.rain_color);
+				outEnv.rain_color.clamp({ 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f });
+			}
+
+			// Compute sun_dir from sun_hp[24] for previewGt (mirrors calculate_config_sun_dir)
+			const float currentHour = previewGt / (DAY_LENGTH / 24.f);
+			int h0 = static_cast<int>(floorf(currentHour));
+			const float sw = currentHour - static_cast<float>(h0);
+			h0 = ((h0 % 24) + 24) % 24;
+			const int h1 = (h0 == 23) ? 0 : (h0 + 1);
+			const float alt = _lerp(sun_hp[h0].x, sun_hp[h1].x, sw);
+			const float lng = _lerp(sun_hp[h0].y, sun_hp[h1].y, sw);
+			if (_valid(alt) && _valid(lng))
+			{
+				outEnv.sun_dir.setHP(deg2rad(alt), deg2rad(lng));
+				if (outEnv.sun_dir.y > -0.02f)
+					outEnv.sun_dir.y = -0.02f;
+				outEnv.sun_dir.normalize_safe();
+			}
+#endif
+			outEnv.base_sun_dir   = outEnv.sun_dir;
+			outEnv.base_sun_color = outEnv.sun_color;
+			outEnv.base_sky_color = outEnv.sky_color;
+			outEnv.base_fog_color = outEnv.fog_color;
+		}
+	}
+
+	// Optional sun azimuth offset rotation around +Y
+	if (fabsf(ov.sun_azimuth_deg) > 1e-4f)
+	{
+		const float rad = deg2rad(clampr(ov.sun_azimuth_deg, -180.f, 180.f));
+		const float cs = cosf(rad);
+		const float sn = sinf(rad);
+		auto rotY = [&](Fvector3& d)
+		{
+			const float nx = d.x * cs - d.z * sn;
+			const float nz = d.x * sn + d.z * cs;
+			d.x = nx;
+			d.z = nz;
+			if (d.y > -0.02f)
+				d.y = -0.02f;
+			d.normalize_safe();
+		};
+		rotY(outEnv.sun_dir);
+		rotY(outEnv.base_sun_dir);
+	}
+
+	// Fog density multiplier (drives both classic distance fog and volumetric froxels)
+	const float fogScale = clampr(ov.fog_density_scale, 0.0f, 4.0f);
+	outEnv.fog_density = clampr(outEnv.fog_density * fogScale, 0.0f, 2.5f);
+	outEnv.env0_fog_density = clampr(outEnv.env0_fog_density * fogScale, 0.0f, 2.5f);
+	outEnv.env1_fog_density = clampr(outEnv.env1_fog_density * fogScale, 0.0f, 2.5f);
+	const float effFogDist = clampr(fogDist, 1.f, _max(2.f, outEnv.far_plane - 10.f));
+	outEnv.fog_near = clampr((1.0f - clampr(outEnv.fog_density, 0.f, 0.98f)) * 0.85f * effFogDist, 0.f, effFogDist * 0.95f);
+	outEnv.fog_far  = 0.99f * effFogDist;
+
+	// Cloud coverage override (drives both CR5PhysicalSky volumetric clouds & classic skybox clouds)
+	if (ov.cloud_coverage >= 0.0f)
+	{
+		const float cc = clampr(ov.cloud_coverage, 0.0f, 1.0f);
+		outEnv.phys_cloud_coverage = cc;
+		outEnv.clouds_color.w = cc;
+		outEnv.env0_clouds_alpha = cc;
+		outEnv.env1_clouds_alpha = cc;
+	}
+}
+
 void CEnvironment::calculate_dynamic_sun_dir()
 {
 	float g = (360.0f / 365.25f) * (180.0f + fGameTime / DAY_LENGTH);

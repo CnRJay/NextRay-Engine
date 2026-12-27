@@ -1076,7 +1076,8 @@ void CRenderTarget::phase_combine()
 
 	extern Fvector4 ps_dev_param_8;
 	const bool nvg_or_hv = (ps_r2_nightvision > 0 || ps_r2_heatvision > 0 || floorf(ps_dev_param_8.x) >= 1.0f);
-	const bool run_legacy_dof = (ps_r2_ls_flags.test(R2FLAG_DOF) && !(svp_pass_now && ps_r__svp_skip_dof));
+	const bool photo_dof_on = (Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.m_rt_env.photo_dof_override);
+	const bool run_legacy_dof = ((ps_r2_ls_flags.test(R2FLAG_DOF) || photo_dof_on) && !(svp_pass_now && ps_r__svp_skip_dof));
 	const bool run_legacy_pp_bloom = (!RImplementation.o.ssfx_bloom && !native_bloom_active);
 	const bool scope_needs_blur = (!svp_pass_now) && (scope_fake_enabled || Device.IsRenderSVPActive() || !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty());
 

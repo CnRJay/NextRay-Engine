@@ -799,6 +799,41 @@ public:
 	}
 };
 
+class CCC_PhotoMode : public IConsole_Command
+{
+public:
+	CCC_PhotoMode(LPCSTR N) : IConsole_Command(N)
+	{
+		bEmptyArgsHandled = true;
+	}
+
+	virtual void Execute(LPCSTR /*args*/)
+	{
+		if (!g_pGameLevel)
+		{
+			Msg("! %s requires a loaded level.", cName);
+			return;
+		}
+		Console->Hide();
+
+		// Toggle off cleanly if Photo Mode or freecam is already active
+		if (!pDemoRecords.empty())
+		{
+			for (auto pDemoRecord : pDemoRecords)
+				pDemoRecord->StopDemo();
+			pDemoRecords.clear();
+			return;
+		}
+
+		string_path fn;
+		FS.update_path(fn, "$game_saves$", "photo_mode.xrdemo");
+
+		auto pDemoRecord = xr_new<CDemoRecord>(fn, &pDemoRecords);
+		g_pGameLevel->Cameras().AddCamEffector(pDemoRecord);
+		pDemoRecord->EnterPhotoMode();
+	}
+};
+
 class CCC_DemoRecordReturnCtrlInputs : public IConsole_Command
 {
 public:
@@ -2854,6 +2889,7 @@ void CCC_RegisterCommands()
 	CMD1(CCC_DemoPlay, "demo_play");
 	CMD1(CCC_DemoRecord, "demo_record");
 	CMD1(CCC_DemoRecord, "freecam");
+	CMD1(CCC_PhotoMode, "photo_mode");
 	CMD1(CCC_DemoRecordBlockedInput, "demo_record_blocked_input");
 	CMD1(CCC_DemoRecordStop, "demo_record_stop");
 	CMD1(CCC_DemoRecordReturnCtrlInputs, "demo_record_return_ctrl_inputs");

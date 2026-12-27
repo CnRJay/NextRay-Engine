@@ -21,8 +21,11 @@
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_crt_analog.h"
+#include "r5_photo_capture.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
+#include "r5_volumetric_froxels.h"
+#include "r5_native_graphics.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRenderPC_R4/svp_stats.h"
 #include "../xrRenderDX12/dx12_device.h"
@@ -417,6 +420,7 @@ void CRender::destroy()
 	CR5NativeTonemap::Instance().Destroy();
 	CR5VolumetricVfx::Instance().Destroy();
 	CR5CrtAnalog::Instance().Destroy();
+	CR5PhotoCapture::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
@@ -481,6 +485,7 @@ void CRender::reset_begin()
 	CR5NativeTonemap::Instance().OnDeviceReset();
 	CR5VolumetricVfx::Instance().OnDeviceReset();
 	CR5CrtAnalog::Instance().OnDeviceReset();
+	CR5PhotoCapture::Instance().OnDeviceResetBegin();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();
@@ -1275,4 +1280,62 @@ float CRender::GetLiveWindGustFactor() const
 	if (TargetMain && TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
 		return TargetMain->m_native_wind->GetLiveGustFactor();
 	return 1.0f;
+}
+
+void CRender::InvalidateTemporalHistory()
+{
+	m_pendingTemporalInvalidation.store(true, std::memory_order_release);
+	if (CRenderThread::IsOnRenderThread() || !Device.IsDecoupledRenderActive())
+		DrainPendingTemporalInvalidation();
+}
+
+void CRender::DrainPendingTemporalInvalidation()
+{
+	if (!m_pendingTemporalInvalidation.exchange(false, std::memory_order_acq_rel))
+		return;
+
+	CDxrManagerDX12::Instance().InvalidateHistory();
+	CR5PhysicalSky::Instance().NotifyCameraCut(false);
+	smap_cache_invalidate();
+	m_cascade1_cache.valid = false;
+	m_cascade2_cache.valid = false;
+	if (TargetMain)
+	{
+		if (TargetMain->m_froxels)
+			TargetMain->m_froxels->InvalidateHistory();
+		if (TargetMain->m_native_gfx)
+			TargetMain->m_native_gfx->InvalidateHistory(true);
+		TargetMain->m_taa_seed_history = true;
+	}
+}
+
+bool CRender::SupportsPhotoAccumCapture() const
+{
+	auto& dev = xrDX12::CDx12Device::Instance();
+	return dev.IsCreated() && !dev.IsDeviceRemoved() && dev.GetCaps().supportsShaderModel66;
+}
+
+bool CRender::BeginPhotoAccumCapture(u32 sampleCount, EPhotoCaptureFormat format)
+{
+	return CR5PhotoCapture::Instance().BeginCapture(sampleCount, format);
+}
+
+void CRender::CancelPhotoAccumCapture()
+{
+	CR5PhotoCapture::Instance().CancelCapture();
+}
+
+bool CRender::IsPhotoCaptureInProgress() const
+{
+	return CR5PhotoCapture::Instance().IsCapturing();
+}
+
+void CRender::GetPhotoCaptureProgress(u32& outCurrent, u32& outTotal) const
+{
+	CR5PhotoCapture::Instance().GetProgress(outCurrent, outTotal);
+}
+
+bool CRender::ConsumePhotoCaptureResult(string512& outStatusMsg)
+{
+	return CR5PhotoCapture::Instance().ConsumeResult(outStatusMsg);
 }

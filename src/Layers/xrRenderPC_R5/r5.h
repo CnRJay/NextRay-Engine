@@ -526,6 +526,16 @@ public:
 	virtual void TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding) override;
 	void DrainPendingScreenshots(bool discardOnly = false);
 
+	virtual void InvalidateTemporalHistory() override;
+	void DrainPendingTemporalInvalidation();
+
+	virtual bool SupportsPhotoAccumCapture() const override;
+	virtual bool BeginPhotoAccumCapture(u32 sampleCount, EPhotoCaptureFormat format) override;
+	virtual void CancelPhotoAccumCapture() override;
+	virtual bool IsPhotoCaptureInProgress() const override;
+	virtual void GetPhotoCaptureProgress(u32& outCurrent, u32& outTotal) const override;
+	virtual bool ConsumePhotoCaptureResult(string512& outStatusMsg) override;
+
 	virtual void rmNear() override;
 	virtual void rmFar() override;
 	virtual void rmNormal() override;
@@ -565,6 +575,7 @@ private:
 	std::mutex m_pendingScreenshotsLock;
 	xr_vector<SPendingScreenshot> m_pendingScreenshots;
 	std::atomic<bool> m_hasPendingScreenshots{ false };
+	std::atomic<bool> m_pendingTemporalInvalidation{ false };
 
 	xr_vector<D3D_SHADER_MACRO> m_ShaderOptions;
 	s32 m_skinning = -1;

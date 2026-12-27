@@ -10,8 +10,12 @@
 #include "render.h"
 #include "CustomHUD.h"
 #include "CameraManager.h"
+#include "Environment.h"
+#include "IGame_Persistent.h"
 #include "../xrGame/UICursor.h"
+#include <imgui.h>
 #include <cstdarg>
+#include <cmath>
 
 extern BOOL g_bDisableRedText;
 extern ENGINE_API BOOL bShowPauseString;
@@ -23,8 +27,11 @@ BOOL stored_cross;
 BOOL stored_red_text;
 
 CDemoRecord* xrDemoRecord = 0;
+CDemoRecord* CDemoRecord::s_activePhotoMode = nullptr;
 CDemoRecord::force_position CDemoRecord::g_position = { false, {0, 0, 0} };
 CDemoRecord::force_direction CDemoRecord::g_direction = {false, {0, 0, 0}};
+
+static constexpr u32 kPhotoSamplePresets[5] = { 1u, 8u, 16u, 32u, 64u };
 
 Fbox curr_lm_fbox;
 
@@ -139,6 +146,13 @@ CDemoRecord::CDemoRecord(const char* name, float life_time, BOOL return_ctrl_inp
 	m_fToastTimer = 0.f;
 	m_szToast[0] = 0;
 
+	m_bPhotoMode = false;
+	m_bPhotoUiOpen = false;
+	m_bPhotoUiWasOpenBeforeCapture = false;
+	m_iPhotoSamplePreset = 2; // 16 samples default on DX12
+	m_iPhotoFormat = 0;       // PNG default
+	m_szPhotoStatus[0] = 0;
+
 	_unlink(name);
 	file = FS.w_open(name);
 	if (file)
@@ -241,6 +255,22 @@ void CDemoRecord::SetCameraBoundary(float boundary)
 
 CDemoRecord::~CDemoRecord()
 {
+	if (::Render && ::Render->IsPhotoCaptureInProgress())
+		::Render->CancelPhotoAccumCapture();
+
+	if (m_bPhotoMode || s_activePhotoMode == this)
+	{
+		if (m_bPhotoUiOpen && !Device.imgui_shown())
+			Device.imgui().EnableInput(false);
+		m_bPhotoUiOpen = false;
+		m_bPhotoMode = false;
+		if (s_activePhotoMode == this)
+			s_activePhotoMode = nullptr;
+		Device.m_photo_override.Reset();
+		if (::Render)
+			::Render->InvalidateTemporalHistory();
+	}
+
 	if (m_bHudHidden)
 	{
 		psHUD_Flags.assign(m_SavedHudFlags);
@@ -265,6 +295,393 @@ CDemoRecord::~CDemoRecord()
 	g_bDisableRedText = stored_red_text;
 
 	Device.seqRender.Remove(this);
+}
+
+void CDemoRecord::EnterPhotoMode()
+{
+	if (m_bPhotoMode)
+	{
+		SetPhotoUiOpen(true);
+		return;
+	}
+
+	m_bPhotoMode = true;
+	s_activePhotoMode = this;
+	m_bShowHelp = false;
+
+	Device.m_photo_override.Reset();
+	Device.m_photo_override.active = true;
+	if (g_pGamePersistent)
+	{
+		const float gt = g_pGamePersistent->Environment().GetGameTime();
+		float hrs = fmodf(gt / (DAY_LENGTH / 24.f), 24.f);
+		if (hrs < 0.f) hrs += 24.f;
+		Device.m_photo_override.time_of_day_hours = hrs;
+	}
+
+	if (!Device.Paused())
+		ToggleWorldPause();
+	if (!m_bHudHidden)
+		ToggleHudHidden();
+
+	m_fTargetFov = clampr(m_fFov, 20.f, 120.f);
+	m_fFov = m_fTargetFov;
+	clamp(m_HPB.z, -deg2rad(45.f), deg2rad(45.f));
+	m_szPhotoStatus[0] = 0;
+
+	SetPhotoUiOpen(true);
+	SetToast("Photo Mode | Tab/F2: Panel | WASD+Space/Ctrl: Fly | Q/E: Roll | F12: Capture | ESC: Exit");
+}
+
+void CDemoRecord::SetPhotoUiOpen(bool open)
+{
+	m_bPhotoUiOpen = open;
+	if (!Device.imgui_shown())
+		Device.imgui().EnableInput(open);
+}
+
+bool CDemoRecord::IsPhotoModeActive()
+{
+	return s_activePhotoMode != nullptr && s_activePhotoMode->m_bPhotoMode;
+}
+
+bool CDemoRecord::IsPhotoCaptureActive()
+{
+	const bool renderCapturing = (::Render != nullptr) && ::Render->IsPhotoCaptureInProgress();
+	const bool legacySnap = (s_activePhotoMode != nullptr) &&
+		(s_activePhotoMode->m_bMakeScreenshot || s_activePhotoMode->m_bMakeCubeMap || s_activePhotoMode->m_bMakeLevelMap);
+	return renderCapturing || legacySnap;
+}
+
+void CDemoRecord::TogglePhotoModeUI()
+{
+	if (!s_activePhotoMode || !s_activePhotoMode->m_bPhotoMode)
+		return;
+	if (IsPhotoCaptureActive())
+		return;
+	s_activePhotoMode->SetPhotoUiOpen(!s_activePhotoMode->m_bPhotoUiOpen);
+}
+
+void CDemoRecord::TriggerPhotoCapture()
+{
+	if (!s_activePhotoMode || !s_activePhotoMode->m_bPhotoMode)
+		return;
+	s_activePhotoMode->StartPhotoCapture();
+}
+
+void CDemoRecord::StartPhotoCapture()
+{
+	if (IsPhotoCaptureActive())
+		return;
+
+	if (::Render && ::Render->SupportsPhotoAccumCapture())
+	{
+		const int idx = clampr(m_iPhotoSamplePreset, 0, 4);
+		const u32 samples = kPhotoSamplePresets[idx];
+		const auto fmt = static_cast<IRender_interface::EPhotoCaptureFormat>(clampr(m_iPhotoFormat, 0, 2));
+
+		m_bPhotoUiWasOpenBeforeCapture = m_bPhotoUiOpen;
+		if (m_bPhotoUiOpen)
+			SetPhotoUiOpen(false);
+		m_vVelocity.set(0.f, 0.f, 0.f);
+		m_vAngularVelocity.set(0.f, 0.f, 0.f);
+		m_fMouseDeltaX = 0.f;
+		m_fMouseDeltaY = 0.f;
+
+		if (::Render->BeginPhotoAccumCapture(samples, fmt))
+		{
+			Device.m_photo_override.capture_in_progress = true;
+			xr_sprintf(m_szPhotoStatus, sizeof(m_szPhotoStatus), "Capturing 0/%u...", samples);
+		}
+		else
+		{
+			Device.m_photo_override.capture_in_progress = false;
+			if (m_bPhotoUiWasOpenBeforeCapture)
+				SetPhotoUiOpen(true);
+			string512 errMsg;
+			if (::Render->ConsumePhotoCaptureResult(errMsg) && errMsg[0])
+			{
+				xr_strcpy(m_szPhotoStatus, sizeof(m_szPhotoStatus), errMsg);
+				SetToast("%s", errMsg);
+			}
+			else
+			{
+				xr_strcpy(m_szPhotoStatus, sizeof(m_szPhotoStatus), "Failed to start capture.");
+				SetToast("Photo capture failed to start");
+			}
+		}
+	}
+	else
+	{
+		// DX11 / non-R5 fallback: clean instant HUD-less PNG/screenshot
+		m_bPhotoUiWasOpenBeforeCapture = m_bPhotoUiOpen;
+		if (m_bPhotoUiOpen)
+			SetPhotoUiOpen(false);
+		MakeScreenshot();
+		xr_strcpy(m_szPhotoStatus, sizeof(m_szPhotoStatus), "Capturing screenshot...");
+	}
+}
+
+void CDemoRecord::OnImGuiFrame()
+{
+	if (!s_activePhotoMode || !s_activePhotoMode->m_bPhotoMode)
+		return;
+	if (IsPhotoCaptureActive())
+		return;
+	s_activePhotoMode->DrawCompositionGuides();
+	if (s_activePhotoMode->m_bPhotoUiOpen)
+		s_activePhotoMode->RenderPhotoModePanel();
+}
+
+void CDemoRecord::DrawCompositionGuides()
+{
+	const int mode = Device.m_photo_override.guide_mode;
+	if (mode <= 0)
+		return;
+
+	ImDrawList* dl = ImGui::GetForegroundDrawList();
+	if (!dl)
+		return;
+
+	const ImVec2 sz = ImGui::GetIO().DisplaySize;
+	if (sz.x < 16.f || sz.y < 16.f)
+		return;
+
+	const ImU32 colShadow = IM_COL32(0, 0, 0, 110);
+	const ImU32 colLine   = IM_COL32(255, 255, 255, 135);
+	const ImU32 colDot    = IM_COL32(255, 225, 130, 185);
+
+	auto drawGuideLine = [&](ImVec2 a, ImVec2 b)
+	{
+		dl->AddLine(ImVec2(a.x + 1.f, a.y + 1.f), ImVec2(b.x + 1.f, b.y + 1.f), colShadow, 1.0f);
+		dl->AddLine(a, b, colLine, 1.0f);
+	};
+
+	if (mode == 1) // Rule of Thirds
+	{
+		const float x1 = sz.x / 3.f, x2 = sz.x * (2.f / 3.f);
+		const float y1 = sz.y / 3.f, y2 = sz.y * (2.f / 3.f);
+		drawGuideLine(ImVec2(x1, 0.f), ImVec2(x1, sz.y));
+		drawGuideLine(ImVec2(x2, 0.f), ImVec2(x2, sz.y));
+		drawGuideLine(ImVec2(0.f, y1), ImVec2(sz.x, y1));
+		drawGuideLine(ImVec2(0.f, y2), ImVec2(sz.x, y2));
+		dl->AddCircleFilled(ImVec2(x1, y1), 3.0f, colDot);
+		dl->AddCircleFilled(ImVec2(x2, y1), 3.0f, colDot);
+		dl->AddCircleFilled(ImVec2(x1, y2), 3.0f, colDot);
+		dl->AddCircleFilled(ImVec2(x2, y2), 3.0f, colDot);
+	}
+	else if (mode == 2) // Golden Ratio (Phi = 0.618034)
+	{
+		const float x1 = sz.x * 0.381966f, x2 = sz.x * 0.618034f;
+		const float y1 = sz.y * 0.381966f, y2 = sz.y * 0.618034f;
+		drawGuideLine(ImVec2(x1, 0.f), ImVec2(x1, sz.y));
+		drawGuideLine(ImVec2(x2, 0.f), ImVec2(x2, sz.y));
+		drawGuideLine(ImVec2(0.f, y1), ImVec2(sz.x, y1));
+		drawGuideLine(ImVec2(0.f, y2), ImVec2(sz.x, y2));
+		dl->AddCircleFilled(ImVec2(x1, y1), 3.0f, colDot);
+		dl->AddCircleFilled(ImVec2(x2, y1), 3.0f, colDot);
+		dl->AddCircleFilled(ImVec2(x1, y2), 3.0f, colDot);
+		dl->AddCircleFilled(ImVec2(x2, y2), 3.0f, colDot);
+	}
+	else if (mode == 3) // Center Crosshair + Diagonals
+	{
+		const float cx = sz.x * 0.5f, cy = sz.y * 0.5f;
+		drawGuideLine(ImVec2(0.f, 0.f), ImVec2(sz.x, sz.y));
+		drawGuideLine(ImVec2(sz.x, 0.f), ImVec2(0.f, sz.y));
+		drawGuideLine(ImVec2(cx - 28.f, cy), ImVec2(cx + 28.f, cy));
+		drawGuideLine(ImVec2(cx, cy - 28.f), ImVec2(cx, cy + 28.f));
+		dl->AddCircle(ImVec2(cx, cy), 12.f, colLine, 24, 1.0f);
+	}
+}
+
+void CDemoRecord::RenderPhotoModePanel()
+{
+	auto& ov = Device.m_photo_override;
+	bool temporalDirty = false;
+
+	ImGui::SetNextWindowPos(ImVec2(18.f, 18.f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(345.f, 0.f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowBgAlpha(0.84f);
+
+	bool open = true;
+	const ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
+	if (!ImGui::Begin("Photo Mode  [Tab/F2: Fly Cam]", &open, flags))
+	{
+		ImGui::End();
+		if (!open) SetPhotoUiOpen(false);
+		return;
+	}
+	if (!open)
+	{
+		ImGui::End();
+		SetPhotoUiOpen(false);
+		return;
+	}
+
+	// Quick toolbar
+	if (ImGui::Button(Device.Paused() ? "Resume World (P)" : "Pause World (P)"))
+		ToggleWorldPause();
+	ImGui::SameLine();
+	if (ImGui::Button(m_bHudHidden ? "Show HUD (H)" : "Hide HUD (H)"))
+		ToggleHudHidden();
+	ImGui::SameLine();
+	if (ImGui::Button("Exit"))
+	{
+		ImGui::End();
+		StopDemo();
+		return;
+	}
+
+	ImGui::Separator();
+
+	// 1. Camera
+	if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		if (ImGui::SliderFloat("FOV", &m_fTargetFov, 20.f, 120.f, "%.1f deg"))
+			m_fFov = m_fTargetFov;
+
+		float rollDeg = rad2deg(m_HPB.z);
+		if (ImGui::SliderFloat("Roll", &rollDeg, -45.f, 45.f, "%.1f deg"))
+			m_HPB.z = deg2rad(clampr(rollDeg, -45.f, 45.f));
+
+		ImGui::SliderFloat("Fly Speed", &m_fFlySpeed, 0.25f, 120.f, "%.2f m/s", ImGuiSliderFlags_Logarithmic);
+		ImGui::Checkbox("Smooth Inertia (M)", &m_bSmoothMode);
+
+		static const char* kGuideNames[] = {
+			"Off",
+			"Rule of Thirds",
+			"Golden Ratio",
+			"Crosshair + Diagonals"
+		};
+		ImGui::Combo("Composition Guide", &ov.guide_mode, kGuideNames, IM_ARRAYSIZE(kGuideNames));
+
+		if (ImGui::SmallButton("Reset FOV & Roll"))
+		{
+			m_fTargetFov = clampr(m_fDefaultFov, 20.f, 120.f);
+			m_fFov = m_fTargetFov;
+			m_HPB.z = 0.f;
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled("Pos: %.1f, %.1f, %.1f", m_Position.x, m_Position.y, m_Position.z);
+	}
+
+	// 2. Exposure & DoF
+	if (ImGui::CollapsingHeader("Exposure & Depth of Field", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		if (ImGui::SliderFloat("Exposure Bias", &ov.exposure_ev, -4.0f, 4.0f, "%+.2f EV"))
+			temporalDirty = true;
+
+		if (ImGui::Checkbox("Override Depth of Field", &ov.dof_override))
+			temporalDirty = true;
+
+		if (ov.dof_override)
+		{
+			if (ImGui::SliderFloat("Focus Distance", &ov.dof_focus_dist, 0.5f, 200.f, "%.1f m", ImGuiSliderFlags_Logarithmic))
+				temporalDirty = true;
+			if (ImGui::SliderFloat("Aperture / Bokeh", &ov.dof_aperture, 0.05f, 1.0f, "%.2f"))
+				temporalDirty = true;
+		}
+
+		if (ImGui::SmallButton("Reset Exposure & DoF"))
+		{
+			ov.exposure_ev = 0.0f;
+			ov.dof_override = false;
+			ov.dof_focus_dist = 8.0f;
+			ov.dof_aperture = 0.35f;
+			temporalDirty = true;
+		}
+	}
+
+	// 3. Isolated Environment Preview (NEVER mutates CEnvironment / A-Life)
+	if (ImGui::CollapsingHeader("Environment Preview (Isolated)", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		ImGui::TextDisabled("Preview-only: A-Life clock & weather stay untouched.");
+		if (ImGui::Checkbox("Enable Environment Override", &ov.env_override))
+			temporalDirty = true;
+
+		if (ov.env_override)
+		{
+			if (ImGui::Checkbox("Scrub Time of Day", &ov.override_time))
+				temporalDirty = true;
+
+			if (ov.override_time)
+			{
+				const int hh = static_cast<int>(floorf(ov.time_of_day_hours)) % 24;
+				const int mm = static_cast<int>(floorf((ov.time_of_day_hours - floorf(ov.time_of_day_hours)) * 60.f)) % 60;
+				char timeFmt[32];
+				xr_sprintf(timeFmt, sizeof(timeFmt), "%02d:%02d (%%.2fh)", hh, mm);
+				if (ImGui::SliderFloat("Time of Day", &ov.time_of_day_hours, 0.0f, 23.99f, timeFmt))
+					temporalDirty = true;
+			}
+
+			if (ImGui::SliderFloat("Sun Azimuth", &ov.sun_azimuth_deg, -180.f, 180.f, "%+.1f deg"))
+				temporalDirty = true;
+
+			if (ImGui::SliderFloat("Fog Density", &ov.fog_density_scale, 0.0f, 4.0f, "%.2fx"))
+				temporalDirty = true;
+
+			bool overrideClouds = (ov.cloud_coverage >= 0.0f);
+			if (ImGui::Checkbox("Override Cloud Coverage", &overrideClouds))
+			{
+				ov.cloud_coverage = overrideClouds ? 0.5f : -1.0f;
+				temporalDirty = true;
+			}
+			if (overrideClouds)
+			{
+				if (ImGui::SliderFloat("Cloud Coverage", &ov.cloud_coverage, 0.0f, 1.0f, "%.2f"))
+					temporalDirty = true;
+			}
+
+			if (ImGui::SmallButton("Reset Environment Preview"))
+			{
+				ov.override_time = false;
+				ov.sun_azimuth_deg = 0.0f;
+				ov.fog_density_scale = 1.0f;
+				ov.cloud_coverage = -1.0f;
+				if (g_pGamePersistent)
+				{
+					const float gt = g_pGamePersistent->Environment().GetGameTime();
+					float hrs = fmodf(gt / (DAY_LENGTH / 24.f), 24.f);
+					if (hrs < 0.f) hrs += 24.f;
+					ov.time_of_day_hours = hrs;
+				}
+				temporalDirty = true;
+			}
+		}
+	}
+
+	// 4. Multi-Frame Converged Capture & Export
+	if (ImGui::CollapsingHeader("Capture & Export", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		const bool hasAccum = (::Render != nullptr) && ::Render->SupportsPhotoAccumCapture();
+		if (hasAccum)
+		{
+			static const char* kSampleLabels[] = { "1 (Instant)", "8 Samples", "16 Samples", "32 Samples", "64 Samples" };
+			ImGui::Combo("Accumulation", &m_iPhotoSamplePreset, kSampleLabels, IM_ARRAYSIZE(kSampleLabels));
+
+			static const char* kFormatLabels[] = { "PNG (Tonemapped)", "EXR (Linear HDR)", "Both (PNG + EXR)" };
+			ImGui::Combo("Output Format", &m_iPhotoFormat, kFormatLabels, IM_ARRAYSIZE(kFormatLabels));
+
+			if (ImGui::Button("Capture Photo (F12)", ImVec2(-1.f, 28.f)))
+				StartPhotoCapture();
+		}
+		else
+		{
+			ImGui::TextDisabled("Multi-frame EXR accumulation is DX12-only.");
+			if (ImGui::Button("Capture PNG Screenshot (F12)", ImVec2(-1.f, 28.f)))
+				StartPhotoCapture();
+		}
+
+		if (m_szPhotoStatus[0])
+			ImGui::TextWrapped("%s", m_szPhotoStatus);
+	}
+
+	ImGui::Separator();
+	ImGui::TextDisabled("Tab/F2: Toggle Panel | WASD+Space/Ctrl: Fly | Q/E: Roll | F12: Capture");
+	ImGui::End();
+
+	if (temporalDirty && ::Render)
+		::Render->InvalidateTemporalHistory();
 }
 
 // +X, -X, +Y, -Y, +Z, -Z
@@ -420,11 +837,63 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 	if (m_fToastTimer > 0.f)
 		m_fToastTimer = _max(0.f, m_fToastTimer - dt);
 
+	// Poll multi-frame converged capture status & restore Photo Mode UI cleanly on completion
+	if (m_bPhotoMode && ::Render)
+	{
+		string512 resultMsg;
+		if (::Render->ConsumePhotoCaptureResult(resultMsg))
+		{
+			Device.m_photo_override.capture_in_progress = false;
+			xr_strcpy(m_szPhotoStatus, sizeof(m_szPhotoStatus), resultMsg);
+			SetToast("%s", resultMsg);
+			if (m_bPhotoUiWasOpenBeforeCapture)
+			{
+				m_bPhotoUiWasOpenBeforeCapture = false;
+				SetPhotoUiOpen(true);
+			}
+		}
+		else
+		{
+			const bool inProg = ::Render->IsPhotoCaptureInProgress();
+			Device.m_photo_override.capture_in_progress = inProg;
+			if (inProg)
+			{
+				u32 cur = 0, tot = 0;
+				::Render->GetPhotoCaptureProgress(cur, tot);
+				xr_sprintf(m_szPhotoStatus, sizeof(m_szPhotoStatus), "Capturing %u/%u...", cur, tot);
+			}
+		}
+	}
+
 	m_Starting_Position.set(m_Position.x, m_Position.y, m_Position.z);
+
+	if (m_bPhotoMode && ::Render && ::Render->IsPhotoCaptureInProgress())
+	{
+		// Lock camera rigidly during multi-frame convergence so all N samples share exact view
+		m_vVelocity.set(0.f, 0.f, 0.f);
+		m_vAngularVelocity.set(0.f, 0.f, 0.f);
+		m_fMouseDeltaX = 0.f;
+		m_fMouseDeltaY = 0.f;
+		info.n.set(m_Camera.j);
+		info.d.set(m_Camera.k);
+		info.p.set(m_Camera.c);
+		info.fFov = m_fFov;
+		return TRUE;
+	}
 
 	if (m_bMakeScreenshot)
 	{
 		MakeScreenshotFace();
+		if (!m_bMakeScreenshot && m_bPhotoMode)
+		{
+			xr_strcpy(m_szPhotoStatus, sizeof(m_szPhotoStatus), "Saved screenshot.");
+			SetToast("Saved screenshot.");
+			if (m_bPhotoUiWasOpenBeforeCapture)
+			{
+				m_bPhotoUiWasOpenBeforeCapture = false;
+				SetPhotoUiOpen(true);
+			}
+		}
 		info.n.set(m_Camera.j);
 		info.d.set(m_Camera.k);
 		info.p.set(m_Camera.c);
@@ -444,7 +913,7 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 	else
 	{
 		const bool acceptControls = !isInputBlocked && !m_b_redirect_input_to_level &&
-			(!Console || !Console->bVisible) && !Device.imgui_shown();
+			(!Console || !Console->bVisible) && !Device.imgui_shown() && !Device.imgui().is_input();
 
 		// --------------------------------------------------------------------
 		// 1. Crisp 1:1 UE5-style Mouse Look + Optional Roll & Live FOV
@@ -461,17 +930,18 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 			pitchDelta = m_fMouseDeltaY * fovSensScale;
 
 			const float rollSpeed = 1.35f; // rad/sec
-			if (IR_GetKeyState(DIK_LBRACKET) || IR_GetKeyState(DIK_NUMPAD7))
+			if (IR_GetKeyState(DIK_LBRACKET) || IR_GetKeyState(DIK_NUMPAD7) || (m_bPhotoMode && IR_GetKeyState(DIK_Q)))
 				rollDelta += rollSpeed * dt;
-			if (IR_GetKeyState(DIK_RBRACKET) || IR_GetKeyState(DIK_NUMPAD9))
+			if (IR_GetKeyState(DIK_RBRACKET) || IR_GetKeyState(DIK_NUMPAD9) || (m_bPhotoMode && IR_GetKeyState(DIK_E)))
 				rollDelta -= rollSpeed * dt;
 
 			// Live FOV zoom: Z / = / Numpad+ zooms in, X / - / Numpad- zooms out
+			const float minFov = m_bPhotoMode ? 20.f : 15.f;
 			const float fovRate = 45.f * dt;
 			if (IR_GetKeyState(DIK_Z) || IR_GetKeyState(DIK_EQUALS) || IR_GetKeyState(DIK_ADD))
-				m_fTargetFov = clampr(m_fTargetFov - fovRate, 15.f, 120.f);
+				m_fTargetFov = clampr(m_fTargetFov - fovRate, minFov, 120.f);
 			if (IR_GetKeyState(DIK_X) || IR_GetKeyState(DIK_MINUS) || IR_GetKeyState(DIK_SUBTRACT))
-				m_fTargetFov = clampr(m_fTargetFov + fovRate, 15.f, 120.f);
+				m_fTargetFov = clampr(m_fTargetFov + fovRate, minFov, 120.f);
 		}
 		m_fMouseDeltaX = 0.f;
 		m_fMouseDeltaY = 0.f;
@@ -495,17 +965,22 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 			m_HPB.z += rollDelta;
 		}
 
-		// Clamp pitch to [-89 deg, +89 deg] to prevent gimbal flip; wrap yaw cleanly
+		// Clamp pitch to [-89 deg, +89 deg] to prevent gimbal flip; wrap yaw cleanly; clamp roll in Photo Mode
 		const float maxPitch = PI_DIV_2 - 0.017f;
 		clamp(m_HPB.y, -maxPitch, maxPitch);
+		if (m_bPhotoMode)
+			clamp(m_HPB.z, -deg2rad(45.f), deg2rad(45.f));
 		while (m_HPB.x < 0.f) m_HPB.x += PI_MUL_2;
 		while (m_HPB.x >= PI_MUL_2) m_HPB.x -= PI_MUL_2;
 
 		const float fovAlpha = 1.f - expf(-dt * 14.f);
 		m_fFov = m_fFov + (m_fTargetFov - m_fFov) * fovAlpha;
 
+		bool camJumped = false;
 		if (g_position.set_position)
 		{
+			if (m_Position.distance_to_sqr(g_position.p) > 4.0f)
+				camJumped = true;
 			m_Position.set(g_position.p);
 			g_position.set_position = false;
 		}
@@ -518,11 +993,14 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 		{
 			m_HPB.set(g_direction.d);
 			g_direction.set_direction = false;
+			camJumped = true;
 		}
 		else
 		{
 			g_direction.d.set(m_HPB);
 		}
+		if (camJumped && ::Render)
+			::Render->InvalidateTemporalHistory();
 
 		// Build orientation before translating so WASD uses the exact current frame's aim direction
 		m_Camera.setHPB(m_HPB.x, m_HPB.y, m_HPB.z);
@@ -530,8 +1008,8 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 		// --------------------------------------------------------------------
 		// 2. UE5 Viewport Flight Controls:
 		//    WASD (or Arrows) = Fly Forward/Back + Strafe Left/Right
-		//    E / Space        = World Up (+Y)
-		//    Q / C / LCtrl    = World Down (-Y)
+		//    E / Space        = World Up (+Y)   (Photo Mode: Space = Up, Q/E = Roll)
+		//    Q / C / LCtrl    = World Down (-Y) (Photo Mode: C/LCtrl = Down)
 		//    LShift           = 3.5x Sprint Boost
 		//    LAlt             = 0.20x Precision Slow
 		//    Mouse Wheel      = Live Fly Speed (0.25 .. 300 m/s)
@@ -549,8 +1027,8 @@ BOOL CDemoRecord::ProcessCam(SCamEffectorInfo& info)
 			if (IR_GetKeyState(DIK_S) || IR_GetKeyState(DIK_DOWN)) moveFwd -= 1.f;
 			if (IR_GetKeyState(DIK_D) || IR_GetKeyState(DIK_RIGHT)) moveRight += 1.f;
 			if (IR_GetKeyState(DIK_A) || IR_GetKeyState(DIK_LEFT)) moveRight -= 1.f;
-			if (IR_GetKeyState(DIK_E) || IR_GetKeyState(DIK_SPACE)) moveUp += 1.f;
-			if (IR_GetKeyState(DIK_Q) || IR_GetKeyState(DIK_C) || IR_GetKeyState(DIK_LCONTROL)) moveUp -= 1.f;
+			if ((!m_bPhotoMode && IR_GetKeyState(DIK_E)) || IR_GetKeyState(DIK_SPACE)) moveUp += 1.f;
+			if ((!m_bPhotoMode && IR_GetKeyState(DIK_Q)) || IR_GetKeyState(DIK_C) || IR_GetKeyState(DIK_LCONTROL)) moveUp -= 1.f;
 
 			if (IR_GetKeyState(DIK_LSHIFT))
 				speedMult = 3.5f;
@@ -626,7 +1104,7 @@ void CDemoRecord::IR_OnMousePress(int btn)
 		return;
 	}
 	// Middle mouse button resets FOV & camera roll cleanly
-	if (!isInputBlocked && (!Console || !Console->bVisible) && !Device.imgui_shown() && btn == 2)
+	if (!isInputBlocked && (!Console || !Console->bVisible) && !Device.imgui_shown() && !Device.imgui().is_input() && !IsPhotoCaptureActive() && btn == 2)
 	{
 		m_fTargetFov = m_fDefaultFov;
 		m_HPB.z = 0.f;
@@ -654,7 +1132,7 @@ void CDemoRecord::IR_OnMouseWheel(int direction)
 		g_pGameLevel->IR_OnMouseWheel(direction);
 		return;
 	}
-	if ((Console && Console->bVisible) || Device.imgui_shown())
+	if ((Console && Console->bVisible) || Device.imgui_shown() || Device.imgui().is_input() || IsPhotoCaptureActive())
 		return;
 
 	// UE5-style mouse wheel live camera speed scaling (0.25 .. 300 m/s)
@@ -708,6 +1186,19 @@ void CDemoRecord::IR_OnKeyboardPress(int dik)
 	}
 	if (dik == DIK_ESCAPE)
 	{
+		if (m_bPhotoMode && ::Render && ::Render->IsPhotoCaptureInProgress())
+		{
+			::Render->CancelPhotoAccumCapture();
+			Device.m_photo_override.capture_in_progress = false;
+			xr_strcpy(m_szPhotoStatus, sizeof(m_szPhotoStatus), "Capture cancelled.");
+			SetToast("Photo capture cancelled");
+			if (m_bPhotoUiWasOpenBeforeCapture)
+			{
+				m_bPhotoUiWasOpenBeforeCapture = false;
+				SetPhotoUiOpen(true);
+			}
+			return;
+		}
 		StopDemo();
 		if (return_ctrl_inputs)
 		{
@@ -717,12 +1208,35 @@ void CDemoRecord::IR_OnKeyboardPress(int dik)
 		return;
 	}
 
-	if (Device.imgui_shown())
+	if (Device.imgui_shown() || Device.imgui().is_input())
 		return;
 
-	// Enter: Teleport player cleanly upright to current debug camera position and exit
+	if (m_bPhotoMode && ::Render && ::Render->IsPhotoCaptureInProgress())
+		return;
+
+	// F2 enters Photo Mode from regular freecam or toggles the Photo Mode UI panel; Tab also toggles panel in Photo Mode
+	if (dik == DIK_F2)
+	{
+		if (!m_bPhotoMode)
+			EnterPhotoMode();
+		else
+			SetPhotoUiOpen(!m_bPhotoUiOpen);
+		return;
+	}
+	if (m_bPhotoMode && !return_ctrl_inputs && dik == DIK_TAB)
+	{
+		SetPhotoUiOpen(!m_bPhotoUiOpen);
+		return;
+	}
+
+	// Enter: In Photo Mode triggers capture; in Debug Cam teleports player cleanly upright and exits
 	if (dik == DIK_RETURN || dik == DIK_NUMPADENTER)
 	{
+		if (m_bPhotoMode)
+		{
+			StartPhotoCapture();
+			return;
+		}
 		if (!m_CameraBoundaryEnabled || Core.isDebug())
 		{
 			if (g_pGameLevel && g_pGameLevel->CurrentEntity())
@@ -779,7 +1293,14 @@ void CDemoRecord::IR_OnKeyboardPress(int dik)
 	if (dik == DIK_K) { RecordKey(); SetToast("Recorded Keyframe #%d", iCount); return; }
 	if (dik == DIK_BACK) { MakeCubemap(); return; }
 	if (dik == DIK_F11) { MakeLevelMapScreenshot(IR_GetKeyState(DIK_LCONTROL)); return; }
-	if (dik == DIK_F12) { MakeScreenshot(); return; }
+	if (dik == DIK_F12)
+	{
+		if (m_bPhotoMode)
+			StartPhotoCapture();
+		else
+			MakeScreenshot();
+		return;
+	}
 }
 
 void CDemoRecord::IR_OnKeyboardRelease(int dik)
@@ -815,7 +1336,7 @@ void CDemoRecord::IR_OnMouseMove(int dx, int dy)
 		g_pGameLevel->IR_OnMouseMove(dx, dy);
 		return;
 	}
-	if ((Console && Console->bVisible) || Device.imgui_shown())
+	if ((Console && Console->bVisible) || Device.imgui_shown() || Device.imgui().is_input() || IsPhotoCaptureActive())
 		return;
 
 	if (dx || dy)
@@ -876,7 +1397,7 @@ void CDemoRecord::OnRender()
 {
 	if (!pApp || !pApp->pFontSystem)
 		return;
-	if (m_bMakeScreenshot || m_bMakeCubeMap || m_bMakeLevelMap)
+	if (m_bMakeScreenshot || m_bMakeCubeMap || m_bMakeLevelMap || IsPhotoCaptureActive())
 		return;
 	if (!m_bShowHelp && m_fToastTimer <= 0.f)
 		return;

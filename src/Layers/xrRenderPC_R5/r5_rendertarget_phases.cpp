@@ -17,6 +17,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_grav_lensing.h"
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
+#include "r5_photo_capture.h"
 #include "r5_fluid_fire.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
@@ -1638,10 +1639,13 @@ void CRenderTarget::phase_luminance()
 		const float optic_adapt = optic_config.typed_route ? optic_config.adapt_speed : ps_s3ds_adapt_speed;
 		const float optic_mgrey = optic_config.typed_route ? optic_config.middle_grey : ps_s3ds_middle_grey;
 		const float tm_adapt = (svp_tm && optic_adapt > 0.f) ? optic_adapt : ps_r2_tonemap_adaptation;
-		const float tm_mgrey = (svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray;
+		const float photoEvScale = (!svp_tm && Device.m_rt_env.valid && Device.m_rt_env.photo_active)
+			? exp2f(clampr(Device.m_rt_env.photo_exposure_ev, -4.0f, 4.0f)) : 1.0f;
+		const float tm_mgrey = ((svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray) * photoEvScale;
 		const float dtClamped = clampr(GetActiveTimeDelta(), 0.0f, 0.05f);
 		f_luminance_adapt = 0.9f * f_luminance_adapt + 0.1f * dtClamped * tm_adapt;
-		const float adaptDt = clampr(f_luminance_adapt, 0.0f, 0.25f);
+		const bool photoPausedSnap = (!svp_tm && Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.Paused());
+		const float adaptDt = photoPausedSnap ? 0.35f : clampr(f_luminance_adapt, 0.0f, 0.25f);
 		const float amount = ps_r2_ls_flags.test(R2FLAG_TONEMAP) ? ps_r2_tonemap_amount : 0.0f;
 
 		if (m_native_gfx->DispatchAndExportHistogramExposure(
@@ -1745,14 +1749,18 @@ void CRenderTarget::phase_luminance()
 
 		f_luminance_adapt = 0.9f * f_luminance_adapt + 0.1f * GetActiveTimeDelta() * ps_r2_tonemap_adaptation;
 		const float amount = ps_r2_ls_flags.test(R2FLAG_TONEMAP) ? ps_r2_tonemap_amount : 0.0f;
-		Fvector3 _none{ 1.0f, 0.0f, 1.0f };
-		Fvector3 _full{ ps_r2_tonemap_middlegray, 1.0f, ps_r2_tonemap_low_lum };
+		const float photoEvScale = (Device.m_rt_env.valid && Device.m_rt_env.photo_active)
+			? exp2f(clampr(Device.m_rt_env.photo_exposure_ev, -4.0f, 4.0f)) : 1.0f;
+		Fvector3 _none{ photoEvScale, 0.0f, 1.0f };
+		Fvector3 _full{ ps_r2_tonemap_middlegray * photoEvScale, 1.0f, ps_r2_tonemap_low_lum };
 		Fvector3 _result;
 		_result.lerp(_none, _full, amount);
+		const float legacyAdapt = (Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.Paused())
+			? 0.35f : f_luminance_adapt;
 
 		RCache.set_Element(s_luminance->E[2]);
 		RCache.set_Geometry(g_bloom_filter);
-		RCache.set_c("MiddleGray", _result.x, _result.y, _result.z, f_luminance_adapt);
+		RCache.set_c("MiddleGray", _result.x, _result.y, _result.z, legacyAdapt);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
@@ -2800,7 +2808,8 @@ void CRenderTarget::phase_combine()
 	// 4b3. Blur Pyramid (runs only when an active consumer reads rt_blur_2/4/8: NVG, HeatVision, scopes, legacy DoF/PP bloom, gasmask)
 	extern Fvector4 ps_dev_param_8;
 	const bool nvg_or_hv = (ps_r2_nightvision > 0 || ps_r2_heatvision > 0 || floorf(ps_dev_param_8.x) >= 1.0f);
-	const bool run_legacy_dof = (ps_r2_ls_flags.test(R2FLAG_DOF) && !(svp_pass && ps_r__svp_skip_dof));
+	const bool photo_dof_on = (Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.m_rt_env.photo_dof_override);
+	const bool run_legacy_dof = ((ps_r2_ls_flags.test(R2FLAG_DOF) || photo_dof_on) && !(svp_pass && ps_r__svp_skip_dof));
 	const bool run_legacy_pp_bloom = (!RImplementation.o.ssfx_bloom && !native_bloom_active);
 	const bool scope_needs_blur = (!svp_pass) && (scope_fake_enabled || Device.IsRenderSVPActive() || !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty());
 	// Atmospherics v2.69 combine_2_naa.ps samples s_blur_2 when USE_DISTORT + ATMOS_BLOOM_PHYS is active
@@ -3261,6 +3270,16 @@ void CRenderTarget::phase_combine()
 		(isScaledMain ? rt_scene_final != nullptr : rt_Color != nullptr) &&
 		CR5NativeTonemap::Instance().IsReadyForSdrTonemap());
 	const bool combine2_to_offscreen = (run_engine_pp || run_sdr_native_tonemap);
+	const bool photo_want_linear = (isMain && !_menu_pp && CR5PhotoCapture::Instance().WantsLinearCapture());
+	// When legacy SDR combine_2 tonemaps inline (!hdr10_output && !run_sdr_native_tonemap),
+	// tap the pre-tonemap scene right before combine_2 for linear EXR accumulation.
+	if (photo_want_linear && !hdr10_output && !run_sdr_native_tonemap)
+	{
+		const ref_rt& preC2Rt = isScaledMain ? rt_scene_aa : rt_Generic_0;
+		const u32 capW = isScaledMain ? DisplayWidth : Width;
+		const u32 capH = isScaledMain ? DisplayHeight : Height;
+		CR5PhotoCapture::Instance().AccumulateLinear(rtPtr(preC2Rt), capW, capH, true);
+	}
 	if (isScaledMain)
 	{
 		if (combine2_to_offscreen)
@@ -3381,6 +3400,15 @@ void CRenderTarget::phase_combine()
 
 	phase_bus(ShaderBus::stage_post);
 
+	// Photo Mode linear HDR accumulation tap (post-combine_2 + bloom/flares, strictly pre-tonemap & pre-UI)
+	if (photo_want_linear && (hdr10_output || run_sdr_native_tonemap))
+	{
+		const ref_rt& linearPostC2Rt = isScaledMain ? rt_scene_final : rt_Color;
+		const u32 capW = isScaledMain ? DisplayWidth : Width;
+		const u32 capH = isScaledMain ? DisplayHeight : Height;
+		CR5PhotoCapture::Instance().AccumulateLinear(rtPtr(linearPostC2Rt), capW, capH, true);
+	}
+
 	// Wave 5.4a: Unified SDR Tonemapper (r4_tonemap_mode 1..4) via SM 6.6 Bindless r5_native_tonemap.hlsl.
 	// Auto-bypassed if an MO2 mod overrides combine_2_naa.ps without @nextray_linear_out.
 	if (run_sdr_native_tonemap)
@@ -3423,6 +3451,14 @@ void CRenderTarget::phase_combine()
 		phase_pp();
 	}
 
+	// Photo Mode converged display accumulation tap (post-tonemap/phase_pp, strictly BEFORE 2D UI & ImGui)
+	if (isMain && !_menu_pp && CR5PhotoCapture::Instance().WantsDisplayCapture())
+	{
+		const u32 capW = DisplayWidth > 0 ? DisplayWidth : Width;
+		const u32 capH = DisplayHeight > 0 ? DisplayHeight : Height;
+		CR5PhotoCapture::Instance().AccumulateDisplayFromBackBuffer(capW, capH, hdr10_output);
+	}
+
 	// Wave 5.4a: Split HDR10 visual calibration checkerboard (r4_hdr10_calibrate 1), rendered onto HDR10 backbuffer
 	// before 2D UI & ImGui so console remains legible while tuning r4_hdr10_paper_white_nits & r4_hdr10_peak_nits.
 	if (isMain && hdr10_output && ps_r4_hdr10_calibrate != 0)
@@ -3456,8 +3492,9 @@ void CRenderTarget::phase_combine()
 		if (!svpActiveNow && m_fg_pip_hold_frames > 0)
 			--m_fg_pip_hold_frames;
 
-		int effectiveDlssFg = slMgr.IsFgDisableRequested() ? 0 : ps_r5_dlss_fg;
-		bool effectiveFsrFg = !fsrMgr.IsFgDisableRequested() && (ps_r5_fsr_fg > 0);
+		const bool photoCapturing = CR5PhotoCapture::Instance().IsCapturing();
+		int effectiveDlssFg = (slMgr.IsFgDisableRequested() || photoCapturing) ? 0 : ps_r5_dlss_fg;
+		bool effectiveFsrFg = !fsrMgr.IsFgDisableRequested() && !photoCapturing && (ps_r5_fsr_fg > 0);
 		if (scopedForFg)
 		{
 			const int pipFgMode = clampr(ps_r5_fg_pip_mode, 0, 4);

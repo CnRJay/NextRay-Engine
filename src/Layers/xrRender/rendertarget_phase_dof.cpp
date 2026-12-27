@@ -25,12 +25,24 @@ void CRenderTarget::phase_dof()
 	p1.set((w + 0.5f) / w, (h + 0.5f) / h);
 #endif
 
-	//DoF vectors
+	//DoF vectors (respect non-destructive Photo Mode DoF override when active)
+	Fvector3 dof;
+	float dofKernelSize = ps_r2_dof_kernel_size;
+	if (Device.m_rt_env.valid && Device.m_rt_env.photo_active && Device.m_rt_env.photo_dof_override)
+	{
+		const float focus = clampr(Device.m_rt_env.photo_dof_focus, 0.5f, 200.f);
+		const float aperture = clampr(Device.m_rt_env.photo_dof_aperture, 0.05f, 1.0f);
+		const float sharpBand = _max(0.25f, focus * (0.65f - 0.50f * aperture));
+		dof.set(_max(-1.0f, focus - sharpBand), focus, focus + sharpBand * 2.5f);
+		dofKernelSize = aperture;
+	}
+	else
+	{
+		g_pGamePersistent->GetCurrentDof(dof);
+	}
 	Fvector2 vDofKernel;
 	vDofKernel.set(0.5f / Device.m_rt_view.dwWidth, 0.5f / Device.m_rt_view.dwHeight);
-	vDofKernel.mul(ps_r2_dof_kernel_size);
-	Fvector3 dof;
-	g_pGamePersistent->GetCurrentDof(dof);
+	vDofKernel.mul(dofKernelSize);
 
 	//////////////////////////////////////////////////////////////////////////
 	//Set MSAA/NonMSAA rendertarget
@@ -53,7 +65,7 @@ void CRenderTarget::phase_dof()
 	//Set paramterers
 	//RCache.set_c("taa_params", ps_taa_params.x, ps_taa_params.y, 0, 0);
 	RCache.set_c("dof_params", dof.x, dof.y, dof.z, ps_r2_dof_sky);	
-	RCache.set_c("dof_kernel", vDofKernel.x, vDofKernel.y, ps_r2_dof_kernel_size, 0);
+	RCache.set_c("dof_kernel", vDofKernel.x, vDofKernel.y, dofKernelSize, 0);
 	
 	//Set geometry
 	RCache.set_Geometry(g_combine);

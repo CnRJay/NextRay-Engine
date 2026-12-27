@@ -842,6 +842,7 @@ namespace xrDX12
 		const uint8_t* srcBase = static_cast<const uint8_t*>(mapped) + fp.Offset;
 		const bool isBGRA = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
 			desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM);
+		const bool isRGBA32F = (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT);
 		const bool isFP16 = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
 		const bool isR10G10B10A2 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
 		const bool isHdr10Pq = isR10G10B10A2 && dev.IsHdr10Active() && (srcRes == dev.GetLastPresentedBackBuffer());
@@ -889,7 +890,21 @@ namespace xrDX12
 		{
 			const uint8_t* sRow = srcBase + size_t(y) * fp.Footprint.RowPitch;
 			uint8_t* dRow = outRGBA.data() + size_t(y) * outW * 4;
-			if (isFP16)
+			if (isRGBA32F)
+			{
+				const float* fRow = reinterpret_cast<const float*>(sRow);
+				for (UINT x = 0; x < outW; ++x)
+				{
+					for (UINT c = 0; c < 4u; ++c)
+					{
+						float v = fRow[x * 4u + c];
+						if (!std::isfinite(v)) v = 0.0f;
+						v = std::clamp(v, 0.0f, 1.0f);
+						dRow[x * 4u + c] = static_cast<uint8_t>(v * 255.0f + 0.5f);
+					}
+				}
+			}
+			else if (isFP16)
 			{
 				const uint16_t* hRow = reinterpret_cast<const uint16_t*>(sRow);
 				for (uint32_t x = 0; x < outW; ++x)
@@ -1041,6 +1056,7 @@ namespace xrDX12
 		const uint8_t* srcBase = static_cast<const uint8_t*>(mapped) + fp.Offset;
 		const bool isBGRA = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
 			desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM);
+		const bool isRGBA32F = (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT);
 		const bool isFP16 = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
 		const bool isR10G10B10A2 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
 		(void)isR10G10B10A2;
@@ -1069,7 +1085,11 @@ namespace xrDX12
 		{
 			const uint8_t* sRow = srcBase + size_t(y) * fp.Footprint.RowPitch;
 			float* dRow = outRGBA.data() + size_t(y) * outW * 4u;
-			if (isFP16)
+			if (isRGBA32F)
+			{
+				memcpy(dRow, sRow, size_t(outW) * 4u * sizeof(float));
+			}
+			else if (isFP16)
 			{
 				const uint16_t* hRow = reinterpret_cast<const uint16_t*>(sRow);
 				for (uint32_t x = 0; x < outW; ++x)

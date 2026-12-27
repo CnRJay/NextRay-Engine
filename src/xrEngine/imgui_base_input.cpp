@@ -10,6 +10,7 @@
 #include "../xrCore/os_clipboard.h"
 
 #include "render.h"
+#include "FDemoRecord.h"
 #include "../xrGame/UICursor.h"
 
 namespace xr_imgui
@@ -154,6 +155,22 @@ namespace xr_imgui
     void ide::IR_OnKeyboardPress(int key)
     {
         ImGuiIO& io = ImGui::GetIO();
+
+        // When Photo Mode panel holds ImGui input (without the dev IDE bar shown),
+        // let Tab / F2 / ESC release cursor back to fly-cam and F12 trigger capture.
+        if (!m_shown && CDemoRecord::IsPhotoModeActive() && !io.WantTextInput)
+        {
+            if (key == DIK_TAB || key == DIK_F2 || key == DIK_ESCAPE)
+            {
+                CDemoRecord::TogglePhotoModeUI();
+                return;
+            }
+            if (key == DIK_F12)
+            {
+                CDemoRecord::TriggerPhotoCapture();
+                return;
+            }
+        }
 
         switch (get_binded_action(key))
         {

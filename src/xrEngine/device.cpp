@@ -748,6 +748,19 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.vol_brush_fire_count = g_pGamePersistent->CopyVolBrushFires(
 			m_rt_env.vol_brush_fires, SRenderEnvSnapshot::kMaxVolBrushFires);
 
+		// Snapshot Photo Mode overrides & apply non-destructive isolated environment preview
+		// (NEVER mutates CEnvironment::fGameTime, Current[0..1], CurrentEnv, bWFX, or A-Life).
+		m_rt_env.photo_active = m_photo_override.active;
+		m_rt_env.photo_capture_in_progress = m_photo_override.capture_in_progress;
+		m_rt_env.photo_exposure_ev = m_photo_override.active ? clampr(m_photo_override.exposure_ev, -4.0f, 4.0f) : 0.0f;
+		m_rt_env.photo_dof_override = m_photo_override.active && m_photo_override.dof_override;
+		m_rt_env.photo_dof_focus = clampr(m_photo_override.dof_focus_dist, 0.5f, 200.0f);
+		m_rt_env.photo_dof_aperture = clampr(m_photo_override.dof_aperture, 0.05f, 1.0f);
+		if (m_photo_override.active && m_photo_override.env_override)
+		{
+			env.EvaluatePhotoPreview(m_photo_override, m_rt_env);
+		}
+
 		m_rt_env.valid = true;
 	}
 	else
@@ -760,6 +773,10 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.vol_fire_emitter_count = 0;
 		m_rt_env.vol_brush_fire_count = 0;
 		m_rt_env.lightning = SLightningFlashState{};
+		m_rt_env.photo_active = false;
+		m_rt_env.photo_capture_in_progress = false;
+		m_rt_env.photo_exposure_ev = 0.0f;
+		m_rt_env.photo_dof_override = false;
 		m_rt_env.valid = false;
 	}
 }

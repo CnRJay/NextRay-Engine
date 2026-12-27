@@ -225,15 +225,23 @@ void CLight_DB::Update()
 		light* _sun_original = (light*)sun_original._get();
 		light* _sun_adapted = (light*)sun_adapted._get();
 		CEnvDescriptor& E = *g_pGamePersistent->Environment().CurrentEnv;
-		VERIFY(_valid(E.sun_dir));
+		const bool useSnap = Device.m_rt_env.valid;
+		Fvector3 sunDir = useSnap ? Device.m_rt_env.sun_dir : E.sun_dir;
+		const Fvector3& sunCol = useSnap ? Device.m_rt_env.sun_color : E.sun_color;
+		VERIFY(_valid(sunDir));
+		if (useSnap && Device.m_rt_env.photo_active && sunDir.y >= -0.005f)
+		{
+			sunDir.y = -0.005f;
+			sunDir.normalize_safe();
+		}
 #ifdef DEBUG
-		if(E.sun_dir.y>=0)
+		if(sunDir.y>=0)
 		{
 //			Log("sect_name", E.sect_name.c_str());
-			Log("E.sun_dir", E.sun_dir);
+			Log("E.sun_dir", sunDir);
 			Log("E.wind_direction",E.wind_direction);
 			Log("E.wind_velocity",E.wind_velocity);
-			Log("E.sun_color",E.sun_color);
+			Log("E.sun_color",sunCol);
 			Log("E.rain_color",E.rain_color);
 			Log("E.rain_density",E.rain_density);
 			Log("E.fog_distance",E.fog_distance);
@@ -245,24 +253,24 @@ void CLight_DB::Update()
 		}
 #endif
 
-		VERIFY2(E.sun_dir.y<0, "Invalid sun direction settings in evironment-config");
+		VERIFY2(sunDir.y<0, "Invalid sun direction settings in evironment-config");
 		Fvector OD, OP, AD, AP;
-		OD.set(E.sun_dir).normalize();
+		OD.set(sunDir).normalize();
 		OP.mad(Device.vCameraPosition, OD, -500.f);
-		AD.set(0, -.75f, 0).add(E.sun_dir);
+		AD.set(0, -.75f, 0).add(sunDir);
 
-		// for some reason E.sun_dir can point-up
+		// for some reason sunDir can point-up
 		int counter = 0;
 		while (AD.magnitude() < 0.001 && counter < 10)
 		{
-			AD.add(E.sun_dir);
+			AD.add(sunDir);
 			counter++;
 		}
 		AD.normalize();
 		AP.mad(Device.vCameraPosition, AD, -500.f);
 		sun_original->set_rotation(OD, _sun_original->right);
 		sun_original->set_position(OP);
-		sun_original->set_color(E.sun_color.x, E.sun_color.y, E.sun_color.z);
+		sun_original->set_color(sunCol.x, sunCol.y, sunCol.z);
 		sun_original->set_range(600.f);
 
 		for (auto& s : sun_cascades)
@@ -270,9 +278,9 @@ void CLight_DB::Update()
 			light* _sun_c = (light*)s._get();
 			s->set_rotation(AD, _sun_c->right);
 			s->set_position(AP);
-			s->set_color(E.sun_color.x * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.x,
-			             E.sun_color.y * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.y,
-			             E.sun_color.z * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.z);
+			s->set_color(sunCol.x * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.x,
+			             sunCol.y * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.y,
+			             sunCol.z * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.z);
 			s->set_range(600.f);
 
 			if (!::Render->is_sun_static())

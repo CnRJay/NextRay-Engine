@@ -650,6 +650,7 @@ void CRender::RenderSubmit()
 	dx10_annotate_frame();
 
 	rmNormal();
+	DrainPendingTemporalInvalidation();
 
 	if (!m_rt_extracted)
 		return;
@@ -800,6 +801,7 @@ void CRender::Render()
 		Target->SnapshotPostprocess();
 
 	rmNormal();
+	DrainPendingTemporalInvalidation();
 
 	bool _menu_pp = g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
 	if (_menu_pp)

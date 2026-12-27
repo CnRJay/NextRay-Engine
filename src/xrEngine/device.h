@@ -679,6 +679,35 @@ public:
 	CRenderThread m_render_thread;
 	xrCriticalSection m_bones_destroy_cs;
 
+	// Non-destructive Photo Mode preview override (NEVER mutates CEnvironment::fGameTime,
+	// CurrentWeather, Current[0..1], bWFX, or A-Life clocks/emissions). Applied purely as
+	// an isolated overlay when building m_rt_env during SnapshotRenderFrame().
+	struct SPhotoEnvOverride
+	{
+		bool  active = false;             // True while Photo Mode is active
+		bool  env_override = false;       // Master enable for isolated weather/time preview
+		bool  override_time = false;      // Enable time-of-day scrub (0..24h)
+		float time_of_day_hours = 12.0f;  // Preview time-of-day in [0, 24)
+		float sun_azimuth_deg = 0.0f;     // Preview sun azimuth rotation offset [-180, +180] deg
+		float fog_density_scale = 1.0f;   // Multiplier on preview fog density [0, 4]
+		float cloud_coverage = -1.0f;     // < 0 = weather default; [0, 1] = explicit override
+
+		// Non-destructive camera/post overrides (restored 100% cleanly on Photo Mode exit)
+		float exposure_ev = 0.0f;         // Exposure bias in EV [-4.0, +4.0]
+		bool  dof_override = false;       // Override DoF while in Photo Mode
+		float dof_focus_dist = 8.0f;      // Focus distance in meters [0.5, 200]
+		float dof_aperture = 0.35f;       // Bokeh/blur strength [0.05, 1.0]
+
+		int   guide_mode = 0;             // 0=Off, 1=Rule of Thirds, 2=Golden Ratio, 3=Crosshair + Diagonals
+		bool  capture_in_progress = false;
+
+		void Reset()
+		{
+			*this = SPhotoEnvOverride{};
+		}
+	};
+	SPhotoEnvOverride m_photo_override;
+
 	// Frozen environment & shader-constant snapshot published to the Render Thread at each frame sync barrier.
 	struct SRenderEnvSnapshot
 	{
@@ -779,6 +808,14 @@ public:
 		u32                    vol_brush_fire_count = 0;
 
 		SLightningFlashState lightning{};
+
+		// Frozen Photo Mode per-frame overrides (race-free for decoupled Render Thread)
+		bool  photo_active = false;
+		bool  photo_capture_in_progress = false;
+		float photo_exposure_ev = 0.0f;
+		bool  photo_dof_override = false;
+		float photo_dof_focus = 8.0f;
+		float photo_dof_aperture = 0.35f;
 	};
 	SRenderEnvSnapshot m_rt_env;
 

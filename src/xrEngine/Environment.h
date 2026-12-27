@@ -382,6 +382,10 @@ public:
 	void ChangeGameTime(float game_time);
 	void SetGameTime(float game_time, float time_factor);
 
+	// Strictly read-only preview evaluation for Photo Mode: populates outEnv from ov without
+	// mutating fGameTime, Current[0..1], CurrentEnv, bWFX, or any A-Life / weather clock state.
+	void EvaluatePhotoPreview(const CRenderDevice::SPhotoEnvOverride& ov, CRenderDevice::SRenderEnvSnapshot& outEnv) const;
+
 	void OnDeviceCreate();
 	void OnDeviceDestroy();
 

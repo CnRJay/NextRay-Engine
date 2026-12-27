@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include "../xrRender/r__dsgraph_manager.h"
 #include "../xrRender/r__sector.h"
 #include "../xrRender/r__occlusion.h"
@@ -565,6 +566,9 @@ public:
 	xr_vector<IRender_ObjectSpecific*> m_deferred_ros;
 	void FlushDeferredROS();
 	void FlushDeferredDeletes();
+	virtual void InvalidateTemporalHistory() override;
+	void DrainPendingTemporalInvalidation();
+	std::atomic<bool> m_pendingTemporalInvalidation{ false };
 	virtual void Screenshot(ScreenshotMode mode = SM_NORMAL, LPCSTR name = 0);
 	virtual void Screenshot(ScreenshotMode mode, CMemoryWriter& memory_writer);
 	virtual void ScreenshotAsyncBegin();

@@ -7,6 +7,7 @@ static std::atomic<u32> s_r5_last_frame_polys{ 0 };
 #include "../xrRender/ResourceManager.h"
 #include "r5.h"
 #include "r5_rendertarget.h"
+#include "r5_photo_capture.h"
 #include "r5_console.h"
 #include "r5_ui_render.h"
 #include "../xrRender/D3DUtils.h"
@@ -433,6 +434,7 @@ void dxRenderDeviceRender::End()
 	const uint32_t syncInterval = psDeviceFlags.test(rsVSync) ? 1u : 0u;
 	dev.EndFrameAndPresent(syncInterval, 0);
 	CNvReflex::Instance().OnPostPresent(dev.GetDevice());
+	CR5PhotoCapture::Instance().OnPostPresent();
 	RImplementation.DrainPendingScreenshots();
 	bus_readback_poll();
 }

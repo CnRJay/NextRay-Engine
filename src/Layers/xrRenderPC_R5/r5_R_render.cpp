@@ -1073,6 +1073,7 @@ void CRender::Render()
 void CRender::RenderSubmit()
 {
 	rmNormal();
+	DrainPendingTemporalInvalidation();
 	if (!CR5CrtAnalog::Instance().IsEnabled())
 		CR5CrtAnalog::Instance().ReleaseScratchIfDisabled();
 

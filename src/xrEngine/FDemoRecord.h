@@ -74,6 +74,15 @@ private:
 	float m_fToastTimer;
 	string128 m_szToast;
 
+	// Photo Mode state (non-destructive preview overrides live in Device.m_photo_override)
+	bool m_bPhotoMode;
+	bool m_bPhotoUiOpen;
+	bool m_bPhotoUiWasOpenBeforeCapture;
+	int  m_iPhotoSamplePreset; // index into {1, 8, 16, 32, 64}
+	int  m_iPhotoFormat;       // 0=PNG, 1=EXR, 2=Both
+	string512 m_szPhotoStatus;
+	static CDemoRecord* s_activePhotoMode;
+
 	BOOL isInputBlocked;
 	xr_unordered_set<CDemoRecord*>* pDemoRecords;
 
@@ -87,10 +96,21 @@ private:
 	void SetToast(const char* fmt, ...);
 	void ToggleWorldPause();
 	void ToggleHudHidden();
+	void DrawCompositionGuides();
+	void RenderPhotoModePanel();
+	void StartPhotoCapture();
+	void SetPhotoUiOpen(bool open);
 public:
 	CDemoRecord(const char* name, float life_time = 60 * 60 * 1000, BOOL return_ctrl_inputs = 0);
 	CDemoRecord(const char* name, xr_unordered_set<CDemoRecord*>* pDemoRecords, BOOL isInputBlocked = 0, float life_time = 60 * 60 * 1000, BOOL return_ctrl_inputs = 0);
 	virtual ~CDemoRecord();
+
+	void EnterPhotoMode();
+	static bool IsPhotoModeActive();
+	static bool IsPhotoCaptureActive();
+	static void TogglePhotoModeUI();
+	static void TriggerPhotoCapture();
+	static void OnImGuiFrame();
 
 	virtual void IR_OnKeyboardPress(int dik);
 	virtual void IR_OnKeyboardRelease(int dik);
