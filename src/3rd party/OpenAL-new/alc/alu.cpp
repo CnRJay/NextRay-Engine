@@ -768,8 +768,14 @@ void CalcPanningAndFilters(Voice *voice, const float xpos, const float ypos, con
     {
     case FmtMono:
         chans = MonoMap;
-        /* Mono buffers are never played direct. */
-        DirectChannels = DirectMode::Off;
+        /* Mono buffers are never played direct under AL_TRUE (DropMismatch) or
+         * when spatialized at a non-zero distance. Allow AL_REMIX_UNMATCHED_SOFT
+         * for non-spatialized (Distance == 0) 2D mono sources so they bypass
+         * HRTF virtual-speaker HRIR coloration and output clean equal-power center.
+         */
+        if(DirectChannels != DirectMode::RemixMismatch
+            || !(Distance <= std::numeric_limits<float>::epsilon()))
+            DirectChannels = DirectMode::Off;
         break;
 
     case FmtStereo:
@@ -988,14 +994,38 @@ void CalcPanningAndFilters(Voice *voice, const float xpos, const float ypos, con
             }
         }
     }
-    else if(DirectChannels != DirectMode::Off && !Device->RealOut.RemixMap.empty())
+    else if(DirectChannels != DirectMode::Off
+        && (!Device->RealOut.RemixMap.empty()
+            || (voice->mFmtChannels == FmtMono && Device->FmtChans == DevFmtMono)))
     {
         /* Direct source channels always play local. Skip the virtual channels
          * and write inputs to the matching real outputs.
          */
         voice->mDirect.Buffer = Device->RealOut.Buffer;
 
-        for(size_t c{0};c < num_channels;c++)
+        if(voice->mFmtChannels == FmtMono && DirectChannels == DirectMode::RemixMismatch)
+        {
+            /* Non-spatialized 2D mono direct bypass: route to FrontCenter at
+             * unity gain when a physical center channel exists (e.g. Mono, 5.1,
+             * 6.1, 7.1), otherwise split equally to FrontLeft/FrontRight with
+             * equal-power center gain (1/sqrt(2), matching OpenAL Soft's omni
+             * pass-through and mono-to-stereo upmix instead of -6 dB half-gain).
+             */
+            const uint cidx{Device->channelIdxByName(FrontCenter)};
+            if(cidx != InvalidChannelIndex)
+                voice->mChans[0].mDryParams.Gains.Target[cidx] = DryGain.Base;
+            else
+            {
+                static constexpr float inv_sqrt2{static_cast<float>(1.0 / al::numbers::sqrt2)};
+                const uint lidx{Device->channelIdxByName(FrontLeft)};
+                const uint ridx{Device->channelIdxByName(FrontRight)};
+                if(lidx != InvalidChannelIndex)
+                    voice->mChans[0].mDryParams.Gains.Target[lidx] = DryGain.Base * inv_sqrt2;
+                if(ridx != InvalidChannelIndex)
+                    voice->mChans[0].mDryParams.Gains.Target[ridx] = DryGain.Base * inv_sqrt2;
+            }
+        }
+        else for(size_t c{0};c < num_channels;c++)
         {
             uint idx{Device->channelIdxByName(chans[c].channel)};
             if(idx != InvalidChannelIndex)

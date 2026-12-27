@@ -156,16 +156,16 @@ void CSoundRender_TargetA::update_bus_routing()
 	const bool is_direct_bus = (m_pEmitter->b2D != FALSE) || m_pEmitter->bIntro || is_music || is_multichannel;
 
 	// Separate Direct 2D/Music/UI/Stereo Bus from the 3D Spatialized World Bus:
-	// - Multi-channel stems (stereo music, UI, rain/wind beds) set AL_DIRECT_CHANNELS_SOFT = AL_REMIX_UNMATCHED_SOFT
-	//   and AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE so OpenAL Soft bypasses HRTF virtual speakers completely
-	//   and outputs direct 1:1 L->L, R->R stereo (while remixing safely if output layout differs).
-	// - Mono 2D/intro/music emitters keep AL_DIRECT_CHANNELS_SOFT = AL_FALSE (mono is never direct-channel
-	//   in OpenAL Soft) and AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE to skip 3D attenuation, Doppler, and panning.
+	// - All Direct Bus emitters (stereo music/UI/ambient stems AND 2D mono player footsteps, HUD weapon
+	//   foley, UI clicks, intro/music) set AL_DIRECT_CHANNELS_SOFT = AL_REMIX_UNMATCHED_SOFT and
+	//   AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE so OpenAL Soft bypasses HRTF virtual-speaker HRIR filters
+	//   completely and outputs clean dry audio identical to HRTF-off (1:1 L->L/R->R for stereo, equal-power
+	//   1/sqrt(2) center on stereo or unity FrontCenter when present for 2D mono).
 	// - 3D mono world emitters use AL_SOURCE_SPATIALIZE_SOFT = AL_TRUE, AL_DIRECT_CHANNELS_SOFT = AL_FALSE,
 	//   and route into the EFX room reverb auxiliary slot.
-	// - All Direct Bus emitters (2D, intro, music, and multi-channel stems) bind AL_EFFECTSLOT_NULL so EFX
-	//   room reverb never colors menu music, UI sounds, or stereo ambient stems.
-	const ALint target_direct_channels = is_multichannel ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE;
+	// - All Direct Bus emitters bind AL_EFFECTSLOT_NULL so EFX room reverb never colors menu music, UI
+	//   sounds, 2D footsteps/HUD foley, or stereo ambient stems.
+	const ALint target_direct_channels = is_direct_bus ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE;
 	const ALint target_spatialize = is_direct_bus ? AL_FALSE : AL_TRUE;
 	const ALuint target_aux_slot = (!is_direct_bus && Slot != u32(-1)) ? Slot : AL_EFFECTSLOT_NULL;
 
