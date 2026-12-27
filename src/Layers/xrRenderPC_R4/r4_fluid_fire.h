@@ -49,6 +49,7 @@ public:
 		ID3D11ShaderResourceView* tonemapSrv,
 		u32 width, u32 height,
 		bool msaa,
+		bool isFp16Target,
 		const Fmatrix& invViewProj,
 		const Fmatrix& viewProj,
 		const Fvector& camPos,
@@ -155,7 +156,7 @@ private:
 	void ReleaseVolumeResources();
 	void ClearSlotTextures(SFluidSlot& slot);
 	void UploadCB(const SFluidFireCB& cb);
-	void StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb);
+	void StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 pressureIters);
 
 	bool m_initAttempted = false;
 	bool m_shadersReady = false;
@@ -168,11 +169,12 @@ private:
 	u32   m_raymarchSteps = 96;
 	u32   m_activeSlotCount = 0;
 	u32   m_frameCounter = 0;
+	Fvector m_cachedSmokeAmbient{ 0.14f, 0.15f, 0.18f };
 
 	std::mutex m_emitterMtx;
 	std::vector<SSubmittedEmitter> m_submittedEmitters;
 	u64 m_ownedIds[MAX_SLOTS]{};
-	std::atomic<u32> m_ownedCount{ 0 };
+	u32 m_ownedCount = 0;
 	std::atomic<bool> m_readyAtomic{ false };
 	SShockwaveEvent m_shockwave{};
 

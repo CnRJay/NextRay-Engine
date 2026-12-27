@@ -429,8 +429,9 @@ public:
 	bool               m_pp_bloom_cleared = false;
 	uint64_t           m_asyncAoGiFence = 0;    // async batch holding this frame's AO and Wind
 	uint64_t           m_asyncClusterFence = 0; // async batch holding this frame's Native Light Clusters
-	uint64_t           m_asyncSharcFence = 0;   // async batch holding this frame's SHARC radiance cache update
-	uint64_t           m_asyncFroxelFence = 0;  // async batch holding this frame's 3D Froxel volumetric solve
+	uint64_t           m_asyncSharcFence = 0;     // async batch holding this frame's SHARC radiance cache update
+	uint64_t           m_asyncFroxelFence = 0;    // async batch holding this frame's 3D Froxel volumetric solve
+	uint64_t           m_asyncFluidFireFence = 0; // async batch holding this frame's 3D Eulerian fluid fire solve
 
 	// Deferred frame state
 	bool     m_bHasActiveVolumetric = false;

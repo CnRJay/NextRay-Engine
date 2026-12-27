@@ -5,11 +5,13 @@
 // Convective Cooling, Thermal Buoyancy, World Wind & Disturbance Forces
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn      : register(t0);
 Texture3D<float4>   g_ScalarIn   : register(t1);
 
 RWTexture3D<float4> g_VelOut     : register(u0);
 RWTexture3D<float4> g_ScalarOut  : register(u1);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -19,7 +21,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (any(id >= dim))
         return;
 
-    float dx = vGridDim.w;
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_VelIn     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float4>   g_ScalarIn  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4> g_VelOut    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    RWTexture3D<float4> g_ScalarOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
+
     float dt = vSimParams.x;
     float t  = vSimParams.y;
     float intensity = saturate(vBoxMin.w);
@@ -27,8 +35,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint  flags = uint(vPassParams.z + 0.5f);
     float seed  = vPassParams.w;
 
-    float4 velData = g_VelIn.Load(int4(id, 0));
-    float4 sc      = g_ScalarIn.Load(int4(id, 0));
+    float4 velData = SanitizeFinite4(g_VelIn.Load(int4(id, 0)),    float4(0.0f, 0.0f, 0.0f, 0.0f));
+    float4 sc      = SanitizeFinite4(g_ScalarIn.Load(int4(id, 0)), float4(0.0f, 0.0f, 1.0f, 0.0f));
 
     float3 vel  = velData.xyz;
     float  temp = max(sc.x, 0.0f);          // Normalized temperature above ambient (1.0 = +1000 K)
@@ -64,7 +72,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float3 nPos = float3(localM.x * 7.2f, localM.y * 5.2f - t * 2.55f, localM.z * 7.2f)
                     + float3(seed * 17.3f, 0.0f, seed * 31.7f);
         float turb = FluidFbm3D(nPos);
-        float filament = pow(saturate(turb * 1.15f), 1.35f);
+        float filament = pow(max(saturate(turb * 1.15f), 1e-6f), 1.35f);
 
         // Secondary radial lobes simulate 3-4 crossed campfire logs emitting fuel plumes
         float angle = atan2(localM.z, localM.x) + seed * 6.28318f;
@@ -178,22 +186,23 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // ------------------------------------------------------------------------
     float buoyancy = vSimParams.w;
     // Boussinesq approximation: hot gases rise strongly, cool dense soot weighs down slightly
-    float fy = buoyancy * temp - 0.32f * soot;
+    float fy = buoyancy * temp - 0.16f * soot;
     vel.y += fy * dt;
 
     // Height-profiled world wind (anchored near logs/ground, bends rising flames & smoke!)
     float windHeightProfile = smoothstep(0.06f, 0.42f, uvw.y);
-    float3 windTarget = vWindRain.xyz * windHeightProfile;
-    // Drag toward ambient wind proportional to air coupling
-    vel.xz += (windTarget.xz - vel.xz * 0.22f) * (1.65f * windHeightProfile * dt);
+    float2 windTargetXZ = vWindRain.xz * windHeightProfile;
+    vel.xz += (windTargetXZ - vel.xz * 0.22f) * (1.65f * windHeightProfile * dt);
 
-    // Optional explosion / player shockwave velocity impulse
+    // Optional explosion / player shockwave velocity impulse (zero-vector guarded against NaN)
     if (vDisturbPos.w > 0.001f)
     {
         float3 toCell = uvw - vDisturbPos.xyz;
         float distSq = dot(toCell, toCell);
         float impulse = exp(-distSq * 14.0f) * vDisturbPos.w;
-        float3 dir = normalize(toCell + float3(0.0f, 0.15f, 0.0f));
+        float3 dVec = toCell + float3(0.0f, 0.15f, 0.0f);
+        float dLen = length(dVec);
+        float3 dir = (dLen > 1e-4f) ? (dVec / dLen) : float3(0.0f, 1.0f, 0.0f);
         vel += dir * impulse * dt * 12.0f;
     }
 
@@ -207,6 +216,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
         fuel *= 0.5f;
     }
 
-    g_VelOut[id]    = float4(vel, thermalExpansion);
-    g_ScalarOut[id] = float4(temp, fuel, oxy, soot);
+    g_VelOut[id]    = SanitizeFinite4(float4(vel, thermalExpansion), float4(0.0f, 0.0f, 0.0f, 0.0f));
+    g_ScalarOut[id] = SanitizeFinite4(float4(temp, fuel, oxy, soot), float4(0.0f, 0.0f, 1.0f, 0.0f));
 }

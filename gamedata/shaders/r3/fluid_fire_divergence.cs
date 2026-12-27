@@ -5,8 +5,10 @@
 // Computes rhs = div(u) - thermalExpansion for Poisson pressure projection.
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>  g_VelIn         : register(t0);
 RWTexture3D<float> g_DivergenceOut : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -15,6 +17,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     int3 id  = int3(dtid);
     if (any(id >= dim))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>  g_VelIn         = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture3D<float> g_DivergenceOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
 
     if (id.y == 0)
     {
@@ -37,5 +44,5 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // Subtract thermal expansion rate packed into vC.w during Pass 1
     // (positive expansion -> negative rhs -> positive pressure -> outward radial expansion!)
     float thermalExpansion = vC.w;
-    g_DivergenceOut[id] = div - thermalExpansion;
+    g_DivergenceOut[id] = SanitizeFinite1(div - thermalExpansion, 0.0f);
 }

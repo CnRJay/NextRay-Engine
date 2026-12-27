@@ -5,11 +5,13 @@
 // Supports both Velocity (isVelocity = 1) and Scalars (isVelocity = 0).
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn    : register(t0);
 Texture3D<float4>   g_FieldIn  : register(t1);
 RWTexture3D<float4> g_FieldOut : register(u0);
 
 SamplerState g_SmpLinear : register(s0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -18,6 +20,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     int3 id  = int3(dtid);
     if (any(id >= dim))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_VelIn     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float4>   g_FieldIn   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4> g_FieldOut  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    SamplerState        g_SmpLinear = SamplerDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+#endif
 
     float dt         = vSimParams.x;
     float dir        = vPassParams.x; // +1.0 for forward (backtrace), -1.0 for backward (forwardtrace)
@@ -56,5 +65,5 @@ void main(uint3 dtid : SV_DispatchThreadID)
         sampled.w = g_FieldIn.Load(int4(id, 0)).w;
     }
 
-    g_FieldOut[id] = sampled;
+    g_FieldOut[id] = SanitizeFinite4(sampled, isVelocity ? float4(0.0f, 0.0f, 0.0f, 0.0f) : float4(0.0f, 0.0f, 1.0f, 0.0f));
 }

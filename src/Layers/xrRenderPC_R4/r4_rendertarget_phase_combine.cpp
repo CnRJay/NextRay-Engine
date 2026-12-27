@@ -837,19 +837,21 @@ void CRenderTarget::phase_combine()
 		CNativeFluidFire* fluidFire = !svp_pass
 			? m_fluid_fire
 			: (RImplementation.TargetMain ? RImplementation.TargetMain->m_fluid_fire : nullptr);
-		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes())
+		ref_rt& tmRt = (svp_pass && RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
+			? RImplementation.TargetMain->rt_LUM_pool[0]
+			: rt_LUM_pool[0];
+		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes() &&
+			rt_Position && tmRt)
 		{
 			ID3D11RenderTargetView* targetRtv = RImplementation.o.dx10_msaa ? rt_Generic_0_r->pRT : rt_Generic_0->pRT;
-			ID3D11ShaderResourceView* tmSrv = (svp_pass && RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
-				? RImplementation.TargetMain->rt_LUM_pool[0]->pTexture->get_SRView()
-				: rt_LUM_pool[0]->pTexture->get_SRView();
 			const Fmatrix& vp = Device.m_rt_view.mFullTransform;
 			Fmatrix invVP = Fidentity;
 			if (!D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&invVP), nullptr, reinterpret_cast<const D3DXMATRIX*>(&vp)))
 				invVP = Device.m_rt_view.mInvFullTransform;
 			fluidFire->RenderToScene(
-				targetRtv, rt_Position->pTexture->get_SRView(), tmSrv,
-				Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0,
+				targetRtv, rt_Position->pTexture->get_SRView(), tmRt->pTexture->get_SRView(),
+				Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight,
+				RImplementation.o.dx10_msaa != 0, RImplementation.o.dx11_hdr10 != 0,
 				invVP, vp, Device.m_rt_view.vCameraPosition, Device.m_rt_view.vCameraDirection);
 		}
 	}

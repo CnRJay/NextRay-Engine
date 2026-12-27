@@ -40,7 +40,7 @@ void CZoneCampfire::Load(LPCSTR section)
 	{
 		string256 lowerSect;
 		xr_strcpy(lowerSect, section);
-		strlwr(lowerSect);
+		xr_strlwr(lowerSect);
 		if (strstr(lowerSect, "barrel") || strstr(lowerSect, "stove") || strstr(lowerSect, "brazier"))
 			m_uFluidFireFlags |= 1u;
 	}
@@ -203,7 +203,7 @@ void CZoneCampfire::shedule_Update(u32 dt)
 			}
 			else if (IsEnabled() && m_turned_on && !m_pIdleParticles && m_zone_flags.test(eFastMode))
 			{
-				if (m_turn_time == 0 || m_turn_time - Device.dwTimeGlobal < (OVL_TIME - 2000))
+				if (m_turn_time <= Device.dwTimeGlobal || (m_turn_time - Device.dwTimeGlobal) < (OVL_TIME - 2000))
 					inherited::PlayIdleParticles(false);
 			}
 		}

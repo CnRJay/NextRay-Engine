@@ -10,15 +10,16 @@
 // ============================================================================
 // Real-Time 3D Eulerian GPU Fluid Fire Simulation (CNativeFluidFire — DX12 R5)
 // ============================================================================
-// Simulates physical fire in GPU-resident 3D textures:
+// Simulates physical fire in GPU-resident 3D textures (SM 6.6 bindless + SM 5.0):
 //   - MacCormack advection for velocity, temperature, fuel, oxygen & soot
 //   - Oxygen-limited stoichiometry combustion & fuel-rich soot production
 //   - Thermal expansion (divergence source) & Boussinesq buoyancy
 //   - Vorticity confinement (Fedkiw et al.)
-//   - In-place Red-Black Gauss-Seidel SOR pressure projection
+//   - In-place Red-Black Gauss-Seidel SOR pressure projection (R32_FLOAT UAV)
 //   - Radiative (Stefan-Boltzmann T^4) & convective cooling
 //   - Volumetric ray marching with Planck blackbody radiation & soot absorption
 //   - Fixed-timestep simulation (up to 90 Hz on High: 80x144x80 = 921,600 cells)
+//   - Surgical DX12 AsyncCompute chaining (m_asyncFluidFireFence)
 //   - DXR 1.1 multi-bounce SHARC GI & soft area-light volumetric firelight coupling
 // ============================================================================
 
@@ -42,13 +43,21 @@ public:
 	void RemoveEmitter(u64 emitterId);
 	void PushShockwave(const Fvector& worldPos, float maxRadius, float strength);
 
+	// CPU-only per-frame slot assignment & RT-safe environment capture.
+	// Safe to call before PackNativeClusterAndDxrLights_R5 so DXR firelight bounce has 0-frame latency.
+	void PrepareFrame(const SR5ViewContext& vc);
+
 	// DXR 1.1 multi-bounce GI & soft area-light shadow coupling:
-	// Widens area-light sourceRadius for campfires and injects upper-plume bounce radiance into SHARC GI.
+	// Widens area-light sourceRadius for campfires and prioritizes upper-plume bounce radiance in SHARC GI.
 	bool TryMatchCampfireAreaRadius(const Fvector& lightPos, float& outRadius) const;
 	void AppendDxrFireLights(std::vector<CDxrManagerDX12::SDxrWorldLightGPU>& outLights) const;
 
-	// Step all active 3D fluid fire grids on the GPU (decoupled fixed-timestep substeps).
-	void UpdateSimulation(const SR5ViewContext& vc, float frameDt, bool allowAsyncCompute = false);
+	// Prepare GPU textures, clear newly assigned slots, and transition to COMMON for AsyncCompute chaining.
+	// Returns true when there is async compute work to execute on asyncCmd.
+	bool PrepareAsyncSimulation(ID3D12GraphicsCommandList* directCmd, const SR5ViewContext& vc);
+
+	// Step all active 3D fluid fire grids on the GPU (either on shared asyncCmd or Direct queue when nullptr).
+	void DispatchSimulation(const SR5ViewContext& vc, ID3D12GraphicsCommandList* asyncCmd = nullptr);
 
 	// Composite all visible 3D fluid fire volumes via volumetric ray marching (Main & True PIP SVP).
 	void RenderToScene(
@@ -62,7 +71,7 @@ public:
 		const Fvector& camDir);
 
 private:
-	// Layout MUST match gamedata/shaders/r3/fluid_fire_common.hlsli (cbuffer FluidFireCB : register(b0)) 1:1
+	// Layout MUST match gamedata/shaders/r3/fluid_fire_common.hlsli (cbuffer FluidFireCB) 1:1
 	struct alignas(16) SFluidFireCB
 	{
 		Fmatrix  mInvViewProj;
@@ -146,7 +155,7 @@ private:
 	bool EnsureSlotTextures(u32 slotIdx);
 	void ReleaseVolumeResources();
 	void ClearSlotTextures(SFluidSlot& slot, ID3D12GraphicsCommandList* cmd);
-	void StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, ID3D12GraphicsCommandList* execCmd);
+	void StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 pressureIters, ID3D12GraphicsCommandList* execCmd);
 
 	bool m_initAttempted = false;
 	bool m_shadersReady = false;
@@ -159,12 +168,21 @@ private:
 	u32   m_raymarchSteps = 96;
 	u32   m_activeSlotCount = 0;
 	u32   m_frameCounter = 0;
+	u32   m_preparedFrameId = u32(-1);
+	u32   m_slotSubsteps[MAX_SLOTS]{};
+	u32   m_totalSubsteps = 0;
+	bool  m_anyNeedsClear = false;
+	float m_preparedTimeSec = 0.0f;
+	Fvector m_cachedWorldWind{ 0.f, 0.f, 0.f };
+	float   m_cachedRainDensity = 0.0f;
+	Fvector m_cachedSmokeAmbient{ 0.14f, 0.15f, 0.18f };
+	SShockwaveEvent m_frameShock{};
 
 	// Thread-safe emitter & shockwave ingestion from Game Thread
 	std::mutex m_emitterMtx;
 	std::vector<SSubmittedEmitter> m_submittedEmitters;
 	u64 m_ownedIds[MAX_SLOTS]{};
-	std::atomic<u32> m_ownedCount{ 0 };
+	u32 m_ownedCount = 0;
 	std::atomic<bool> m_readyAtomic{ false };
 	SShockwaveEvent m_shockwave{};
 

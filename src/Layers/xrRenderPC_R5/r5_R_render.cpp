@@ -387,6 +387,8 @@ namespace
 		auto* targetMain = RImplementation.TargetMain;
 		if (!targetMain || !targetMain->m_native_gfx || !targetMain->m_native_gfx->HasHiZThisFrame())
 			return;
+		if (targetMain->m_fluid_fire)
+			targetMain->m_fluid_fire->PrepareFrame(targetMain->m_native_gfx->GetViewContext());
 
 		const Fmatrix& mView = Device.m_rt_view.mView;
 		const float camFar = Device.m_rt_env.valid
@@ -1139,6 +1141,7 @@ void CRender::RenderSubmit()
 	TargetMain->m_asyncClusterFence = 0;
 	TargetMain->m_asyncSharcFence = 0;
 	TargetMain->m_asyncFroxelFence = 0;
+	TargetMain->m_asyncFluidFireFence = 0;
 	if (TargetMain->m_native_lighting)
 		TargetMain->m_native_lighting->BeginFrame();
 	if (svp && TargetSVP && TargetSVP->m_native_lighting)
@@ -1554,10 +1557,14 @@ void CRender::RenderSubmit()
 	if (wantSharc || CRainSystemDX12::Instance().IsActive())
 		TargetMain->SyncLiveEnvmapsForDxr();
 
+	const bool wantFluidFire = (ps_r4_native_graphics != 0 && ps_r4_fluid_fire != 0 &&
+		TargetMain && TargetMain->m_fluid_fire && TargetMain->m_native_gfx);
+
 	bool asyncSharcReady = false;
 	bool asyncFroxelsReady = false;
+	bool asyncFluidFireReady = false;
 	if (ps_r5_async_compute != 0 && dxDev.IsAsyncComputeAvailable() &&
-		(wantSharc || (native_froxels_active && !froxelRtShadowsActive)))
+		(wantSharc || (native_froxels_active && !froxelRtShadowsActive) || wantFluidFire))
 	{
 		if (ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList())
 		{
@@ -1566,24 +1573,28 @@ void CRender::RenderSubmit()
 					directCmd, posRt, colRt, accRt, mvRt, stbnTex, TargetMain->m_native_gfx->GetViewContext());
 			if (native_froxels_active && !froxelRtShadowsActive)
 				asyncFroxelsReady = TargetMain->m_froxels->PrepareAsyncVolumePasses(directCmd, windSrv);
+			if (wantFluidFire)
+				asyncFluidFireReady = TargetMain->m_fluid_fire->PrepareAsyncSimulation(
+					directCmd, TargetMain->m_native_gfx->GetViewContext());
 		}
 	}
 
 	bool sharcDone = false;
 	bool froxelsDone = false;
-	if (asyncSharcReady || asyncFroxelsReady)
+	bool fluidFireDone = false;
+	if (asyncSharcReady || asyncFroxelsReady || asyncFluidFireReady)
 	{
 		if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
 		{
 			PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
 
-			// 1. SHARC Radiance Cache Update -> own surgical fence (before Froxels)
+			// 1. SHARC Radiance Cache Update -> own surgical fence (before Froxels & Fluid Fire)
 			if (asyncSharcReady && asyncCmd)
 			{
 				const bool sharcDispatched = CDxrManagerDX12::Instance().DispatchSharcUpdate(
 					posRt, colRt, accRt, mvRt, stbnTex,
 					TargetMain->m_native_gfx->GetViewContext(), TargetMain->Width, TargetMain->Height, asyncCmd);
-				const uint64_t f = asyncFroxelsReady
+				const uint64_t f = (asyncFroxelsReady || asyncFluidFireReady)
 					? dxDev.SplitAsyncComputeFence(asyncCmd)
 					: dxDev.EndAsyncCompute();
 				if (sharcDispatched && f != 0)
@@ -1597,8 +1608,18 @@ void CRender::RenderSubmit()
 			if (asyncFroxelsReady && asyncCmd)
 			{
 				TargetMain->m_froxels->DispatchVolumePasses(windSrv, windOrigin, false, asyncCmd);
-				TargetMain->m_asyncFroxelFence = dxDev.EndAsyncCompute();
+				TargetMain->m_asyncFroxelFence = asyncFluidFireReady
+					? dxDev.SplitAsyncComputeFence(asyncCmd)
+					: dxDev.EndAsyncCompute();
 				froxelsDone = (TargetMain->m_asyncFroxelFence != 0);
+			}
+
+			// 3. 3D Eulerian Fluid Fire Solve -> own surgical fence (overlaps SVP, combine_1, SSR, Water, Forward)
+			if (asyncFluidFireReady && asyncCmd)
+			{
+				TargetMain->m_fluid_fire->DispatchSimulation(TargetMain->m_native_gfx->GetViewContext(), asyncCmd);
+				TargetMain->m_asyncFluidFireFence = dxDev.EndAsyncCompute();
+				fluidFireDone = (TargetMain->m_asyncFluidFireFence != 0);
 			}
 			else if (dxDev.IsAsyncComputeOpen())
 			{
@@ -1629,7 +1650,7 @@ void CRender::RenderSubmit()
 
 	// If no new AsyncCompute batch opened above, sync any lingering prior async work (e.g. Async Wind)
 	// before proceeding to Direct-queue combine passes.
-	if (dxDev.HasPendingAsyncCompute() && !sharcDone && !froxelsDone)
+	if (dxDev.HasPendingAsyncCompute() && !sharcDone && !froxelsDone && !fluidFireDone)
 	{
 		dxDev.SyncDirectAfterAsyncCompute();
 		RCache.MarkRTDirty();
@@ -1662,12 +1683,10 @@ void CRender::RenderSubmit()
 		TargetMain->phase_ssfx_volumetric_blur();
 	}
 
-	// Step 3D Eulerian GPU Fluid Fire simulation once on TargetMain BEFORE SVP and Main combine.
-	// Chains cleanly on the AsyncCompute queue when enabled, synchronized before ray marching.
-	if (ps_r4_native_graphics && ps_r4_fluid_fire && TargetMain && TargetMain->m_fluid_fire && TargetMain->m_native_gfx)
+	// Direct-queue fallback for 3D Eulerian GPU Fluid Fire when AsyncCompute is disabled or unavailable
+	if (wantFluidFire && !fluidFireDone)
 	{
-		const auto& vc = TargetMain->m_native_gfx->GetViewContext();
-		TargetMain->m_fluid_fire->UpdateSimulation(vc, vc.fDeltaTime, ps_r5_async_compute != 0);
+		TargetMain->m_fluid_fire->DispatchSimulation(TargetMain->m_native_gfx->GetViewContext(), nullptr);
 		RCache.MarkRTDirty();
 	}
 

@@ -6,12 +6,14 @@
 // preserving crisp billowing tongues of flame and curling smoke plumes.
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn      : register(t0);
 Texture3D<float4>   g_PhiN       : register(t1);
 Texture3D<float4>   g_PhiHat     : register(t2);
 Texture3D<float4>   g_PhiHat2    : register(t3);
 
 RWTexture3D<float4> g_FieldOut   : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -21,11 +23,20 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (any(id >= dim))
         return;
 
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_VelIn    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float4>   g_PhiN     = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    Texture3D<float4>   g_PhiHat   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture3D<float4>   g_PhiHat2  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
+    RWTexture3D<float4> g_FieldOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(4)];
+#endif
+
     float dt         = vSimParams.x;
     bool  isVelocity = (vPassParams.y > 0.5f);
+    float4 fallback  = isVelocity ? float4(0.0f, 0.0f, 0.0f, 0.0f) : float4(0.0f, 0.0f, 1.0f, 0.0f);
 
-    float4 phiN    = g_PhiN.Load(int4(id, 0));
-    float4 phiHat  = g_PhiHat.Load(int4(id, 0));
+    float4 phiN   = SanitizeFinite4(g_PhiN.Load(int4(id, 0)), fallback);
+    float4 phiHat = SanitizeFinite4(g_PhiHat.Load(int4(id, 0)), fallback);
 
     if (id.y == 0)
     {
@@ -44,7 +55,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float4 result = phiHat;
     if (safeInterior)
     {
-        float4 phiHat2 = g_PhiHat2.Load(int4(id, 0));
+        float4 phiHat2 = SanitizeFinite4(g_PhiHat2.Load(int4(id, 0)), phiHat);
         float4 phiMC   = phiHat + 0.5f * (phiN - phiHat2);
 
         // Compute component-wise min/max of the 8 surrounding texels at the departure point
@@ -65,6 +76,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
         result = clamp(phiMC, minVal, maxVal);
     }
+
+    result = SanitizeFinite4(result, fallback);
 
     if (isVelocity)
     {

@@ -199,6 +199,12 @@ float4 main(PSIn i) : SV_Target
     if (any(isnan(accumRadiance)) || any(isinf(accumRadiance)))
         accumRadiance = float3(0.0f, 0.0f, 0.0f);
 
+    // When targeting 8-bit UNORM SDR rt_Generic_0 (vPassParams.x < 0.5f), apply a smooth
+    // Reinhard shoulder matching native_volumetric_vfx.hlsl so hot filaments preserve rich
+    // fiery orange-to-gold gradients instead of hard-clipping to flat white/yellow.
+    if (vPassParams.x < 0.5f)
+        accumRadiance = accumRadiance / (1.0f + accumRadiance * 0.30f);
+
     // Hardware blend state is BeerLambert (Src = ONE, Dest = SRC_ALPHA):
     // OutRGB = accumRadiance + SceneRGB * transmittance
     return float4(clamp(accumRadiance, 0.0f, 48.0f), saturate(transmittance));

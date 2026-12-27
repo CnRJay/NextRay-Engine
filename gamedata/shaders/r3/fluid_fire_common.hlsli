@@ -3,10 +3,26 @@
 
 // ============================================================================
 // Real-Time 3D Eulerian GPU Fluid Fire Simulation — Shared Constants & Math
-// Matches C++ SFluidFireCB 1:1 across DX11 (R4) and DX12 (R5).
+// Matches C++ SFluidFireCB 1:1 across DX11 (R4) and DX12 (R5 SM 5.0 + SM 6.6 Bindless).
 // ============================================================================
 
-cbuffer FluidFireCB : register(b0)
+#ifndef NATIVE_BINDLESS_CB_DEFINED
+#define NATIVE_BINDLESS_CB_DEFINED
+#ifdef USE_DX12_BINDLESS
+#define NATIVE_CB_FRAME register(b1)
+#define NATIVE_CB_PASS  register(b2)
+cbuffer NativeBindlessIndices : register(b0)
+{
+    uint4 g_Bindless[4];
+};
+#define NATIVE_BINDLESS_IDX(i) (g_Bindless[uint(i) >> 2u][uint(i) & 3u])
+#else
+#define NATIVE_CB_FRAME register(b0)
+#define NATIVE_CB_PASS  register(b1)
+#endif
+#endif
+
+cbuffer FluidFireCB : NATIVE_CB_FRAME
 {
     row_major float4x4 mInvViewProj;
     row_major float4x4 mViewProj;
@@ -19,7 +35,7 @@ cbuffer FluidFireCB : register(b0)
     float4 vSimParams;     // x = dt_sim, y = timeGlobal, z = vorticityStrength, w = buoyancyScale
     float4 vCombustParams; // x = burnRate, y = heatRelease, z = radiativeCooling, w = convectiveCooling
     float4 vWindRain;      // xyz = localWindVec (m/s), w = rainDensity (0..1)
-    float4 vPassParams;    // x = advectDir (+1/-1) or rbParity (0/1), y = isVelocity (0/1) or sorOmega, z = emitterFlags, w = emitterSeed
+    float4 vPassParams;    // x = advectDir/rbParity/isFp16Target, y = isVelocity/sorOmega, z = emitterFlags, w = emitterSeed
 
     float4 vCameraPos;     // xyz = camera world pos, w = distanceFade (0..1)
     float4 vCameraDir;     // xyz = camera world dir, w = raymarchSteps
@@ -37,7 +53,18 @@ static const float FLUID_T_SCALE    = 1000.0f;  // Normalized temperature scale 
 // Emitter flags packed into vPassParams.z
 static const uint FLUID_FLAG_BARREL = 1u;
 
-// Fast, artifact-free 3D hash and smooth value noise (SM 5.0 compatible)
+// NaN / Inf sanitization helpers so a single bad impulse can never poison a 3D grid
+float SanitizeFinite1(float v, float fallback)
+{
+    return (isnan(v) || isinf(v)) ? fallback : v;
+}
+
+float4 SanitizeFinite4(float4 v, float4 fallback)
+{
+    return (any(isnan(v)) || any(isinf(v))) ? fallback : v;
+}
+
+// Fast, artifact-free 3D hash and smooth value noise (SM 5.0 / SM 6.6 compatible)
 float FluidHash31(float3 p)
 {
     p = frac(p * 0.1031f);
@@ -128,18 +155,16 @@ float3 BlackbodyRadiation(float tempK)
     float3 spectral = invLambda5 / max(exp(exponent) - 1.0f, 1e-12f);
 
     // Preserve physically accurate chromaticity while scaling luminance with a
-    // well-behaved HDR curve (physical T^4 dynamic range spans ~10^4x from
-    // 700 K embers to 2400 K cores; soft compression keeps red tongues vivid
-    // alongside bright golden-white cores without clipping to flat white).
+    // well-behaved HDR curve (keeps deep fiery orange tongues vivid alongside
+    // bright golden-white filaments without collapsing to flat white).
     float maxComp = max(spectral.r, max(spectral.g, spectral.b));
     float3 chromaticity = spectral / max(maxComp, 1e-12f);
 
     // Normalized incandescent luminance anchored at T_ref = 1650 K (~yellow-orange flame)
-    float tRatio = max((T - 600.0f) / 1050.0f, 0.0f);
+    float tRatio = max((T - 600.0f) / 1050.0f, 1e-6f);
     float luminance = pow(tRatio, 2.65f) * visGate;
 
-    // Slight warm perceptual refinement for wood soot emissivity (soot absorbs
-    // slightly stronger in shorter wavelengths -> richer deep orange/red edges)
+    // Slight warm perceptual refinement for wood soot emissivity
     chromaticity *= float3(1.06f, 0.96f, 0.84f);
 
     return chromaticity * luminance;

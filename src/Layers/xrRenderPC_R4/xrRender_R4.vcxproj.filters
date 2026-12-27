@@ -432,6 +432,9 @@
     <ClInclude Include="r4_volumetric_froxels.h">
       <Filter>Core_Target</Filter>
     </ClInclude>
+    <ClInclude Include="r4_fluid_fire.h">
+      <Filter>Core_Target</Filter>
+    </ClInclude>
     <ClInclude Include="r4_native_graphics.h">
       <Filter>Core_Target</Filter>
     </ClInclude>
@@ -1150,6 +1153,9 @@
       <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="r4_volumetric_froxels.cpp">
+      <Filter>Core_Target</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_fluid_fire.cpp">
       <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="r4_native_graphics.cpp">
