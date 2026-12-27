@@ -253,7 +253,7 @@ namespace
 					return m_queue.empty() && !m_active;
 				});
 			}
-			SyncSavesFolderToVfs();
+			PollCompleted();
 		}
 
 		void Shutdown()
@@ -273,16 +273,17 @@ namespace
 				std::lock_guard<std::mutex> lock(m_mutex);
 				m_stop = false;
 			}
-			SyncSavesFolderToVfs();
+			PollCompleted();
 		}
 
 		void PollCompleted()
 		{
-			if (m_pendingCount.load(std::memory_order_relaxed) != 0)
+			if (!m_hasCompletedWork.load(std::memory_order_acquire) &&
+				!m_fsNeedsRescan.load(std::memory_order_acquire))
+			{
 				return;
-			if (!m_fsNeedsRescan.load(std::memory_order_acquire))
-				return;
-			SyncSavesFolderToVfs();
+			}
+			DrainCompletedOnMainThread();
 		}
 
 		bool HasPending() const
@@ -306,6 +307,44 @@ namespace
 						FS.rescan_path(P->m_Path, P->m_Flags.is(FS_Path::flRecurse));
 				}
 			}
+		}
+
+		void DrainCompletedOnMainThread()
+		{
+			std::string pendingLastSaved;
+			bool hasPendingLastSaved = false;
+			std::deque<std::string> completedCallbacks;
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				if (m_hasPendingLastSavedGame)
+				{
+					pendingLastSaved = std::move(m_pendingLastSavedGame);
+					m_pendingLastSavedGame.clear();
+					m_hasPendingLastSavedGame = false;
+					hasPendingLastSaved = true;
+				}
+				if (!m_completedSaveCallbacks.empty())
+					completedCallbacks.swap(m_completedSaveCallbacks);
+				m_hasCompletedWork.store(false, std::memory_order_release);
+			}
+
+			if (hasPendingLastSaved && !pendingLastSaved.empty())
+				xr_strcpy(g_last_saved_game, pendingLastSaved.c_str());
+
+			// Rescan VFS before running Lua CALifeStorageManager_save so newly written .scop is visible
+			SyncSavesFolderToVfs();
+
+#ifdef ENGINE_LUA_ALIFE_STORAGE_MANAGER_CALLBACKS
+			if (!completedCallbacks.empty() && g_pGameLevel && ai().get_script_engine())
+			{
+				::luabind::functor<void> funct2;
+				if (ai().script_engine().functor("alife_storage_manager.CALifeStorageManager_save", funct2))
+				{
+					for (const std::string& saveNameWithExt : completedCallbacks)
+						funct2(saveNameWithExt.c_str());
+				}
+			}
+#endif
 		}
 
 		void WorkerLoop()
@@ -388,7 +427,13 @@ namespace
 					if (scopOk)
 					{
 						if (job.updateLastSavedGame && !job.saveNameNoExt.empty())
-							xr_strcpy(g_last_saved_game, job.saveNameNoExt.c_str());
+						{
+							m_pendingLastSavedGame = job.saveNameNoExt;
+							m_hasPendingLastSavedGame = true;
+						}
+						if (!job.saveNameWithExt.empty())
+							m_completedSaveCallbacks.push_back(job.saveNameWithExt);
+						m_hasCompletedWork.store(true, std::memory_order_release);
 						m_fsNeedsRescan.store(true, std::memory_order_release);
 						m_completedEpoch.fetch_add(1, std::memory_order_release);
 					}
@@ -408,7 +453,11 @@ namespace
 		bool m_stop = false;
 		bool m_active = false;
 		std::string m_activeSaveName;
+		std::string m_pendingLastSavedGame;
+		bool m_hasPendingLastSavedGame = false;
+		std::deque<std::string> m_completedSaveCallbacks;
 		std::atomic<u32> m_pendingCount{0};
+		std::atomic<bool> m_hasCompletedWork{false};
 		std::atomic<bool> m_fsNeedsRescan{false};
 		std::atomic<u64> m_completedEpoch{0};
 	};
@@ -551,8 +600,10 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 		return;
 	}
 
-	// Async path: serialize + sidecar snapshot + Lua callbacks on Main Thread; compress + atomic disk I/O on Worker Thread.
+	// Async path: serialize + sidecar snapshot + before_save on Main Thread; compress + atomic disk I/O on Worker Thread;
+	// g_last_saved_game + VFS rescan + Lua CALifeStorageManager_save run on Main Thread ONLY after .scop commits.
 	CAsyncSaveWorker::Instance().WaitOrCoalesceSameName(m_save_name);
+	CAsyncSaveWorker::Instance().PollCompleted();
 
 	//Alundaio: To get the savegame fname to make our own custom save states
 #ifdef ENGINE_LUA_ALIFE_STORAGE_MANAGER_CALLBACKS
@@ -599,18 +650,7 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 		}
 	}
 
-	// Ensure any older in-flight async save for the same filename has committed before Lua writes .scoc
-	CAsyncSaveWorker::Instance().WaitOrCoalesceSameName(m_save_name);
-
-	//Alundaio: To get the savegame fname to make our own custom save states
-#ifdef ENGINE_LUA_ALIFE_STORAGE_MANAGER_CALLBACKS
-	::luabind::functor<void> funct2;
-	if (ai().script_engine().functor("alife_storage_manager.CALifeStorageManager_save", funct2))
-		funct2((LPCSTR)m_save_name);
-#endif
-	//-Alundaio
-
-	// Hand off to worker (g_last_saved_game is updated ONLY when the worker commits the .scop file)
+	// Hand off to worker (g_last_saved_game & CALifeStorageManager_save run on Main Thread only after .scop commits)
 	CAsyncSaveWorker::Instance().Enqueue(std::move(job));
 
 	if (!update_name)
