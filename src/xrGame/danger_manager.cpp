@@ -15,6 +15,7 @@
 #include "enemy_manager.h"
 #include "actor.h"
 #include "object_broker.h"
+#include "witness_stealth.h"
 
 // Danger perception multipliers. 1.0 = original engine behaviour.
 // Applied as: base_score * multiplier. 0.0 disables that danger type entirely.
@@ -320,6 +321,8 @@ void CDangerManager::add(const CVisibleObject& object)
 	{
 		add(CDangerObject(obj, obj->Position(), object.m_level_time, CDangerObject::eDangerTypeFreshEntityCorpse,
 		                  CDangerObject::eDangerPerceiveTypeVisual));
+		if (g_witness_stealth)
+			CWitnessStealthManager::Instance().OnCorpseDiscovered(m_object, obj);
 		return;
 	}
 }

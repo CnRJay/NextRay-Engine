@@ -20,6 +20,7 @@
 #include "Level_Bullet_Manager.h"
 #include "physical_shells.h"
 #include "mesh_fracture.h"
+#include "witness_stealth.h"
 #include "CustomZone.h"
 #include "script_process.h"
 #include "script_engine.h"
@@ -314,6 +315,7 @@ CLevel::~CLevel()
     PROF_EVENT("CLevel::~CLevel", PROF_CAT(Scene));
     CPhysicalShellManager::Instance().Clear();
     CMeshFractureManager::Instance().Clear();
+    CWitnessStealthManager::Instance().Clear();
     CALifeStorageManager::ShutdownAsyncSaver();
     //crash_saving::save_impl = nullptr; // CLevel not available, disable crash save
     xr_delete(g_player_hud);
@@ -1278,6 +1280,9 @@ extern std::atomic<u32> g_prof_binder_updates;
 #endif
 void CLevel::OnSoundEventRegistered(CObject* who, int type, const Fvector& position, float range, float volume)
 {
+	if (g_witness_stealth)
+		CWitnessStealthManager::Instance().OnSoundEvent(who, type, position, range, volume);
+
 	if (const CALifeSimulator* sim = ai().get_alife())
 	{
 		if (CALifeWorldEngine* we = sim->get_world_engine())
@@ -1375,6 +1380,9 @@ void CLevel::OnFrame()
 
 	// Opt-in Manifold-Validated Planar Mesh Fracture shard simulation & snapshot publish
 	CMeshFractureManager::Instance().Update(Device.fTimeDelta);
+
+	// Opt-in Safe-Zone & Quest-Safe Witness Stealth manager
+	CWitnessStealthManager::Instance().Update();
 
 	// Wave 5.3d: Gravitational anomaly snapshot publish for post-upscale lensing
 	CCustomZone::PublishActiveGravAnomalies();

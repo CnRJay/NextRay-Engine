@@ -3080,6 +3080,9 @@ void CCC_RegisterCommands()
 
     CMD4(CCC_Integer, "g_enemy_manager_useful_cache_time", &enemy_manager_useful_cache_time, -1, 5000);
 
+    extern BOOL g_witness_stealth;
+    CMD4(CCC_Integer, "g_witness_stealth", &g_witness_stealth, 0, 1);
+
     CMD4(CCC_Integer, "ai_enemy_inertia_time_to_somebody", (int*)&ENEMY_INERTIA_TIME_TO_SOMEBODY, 0, 120000);
     CMD4(CCC_Integer, "ai_enemy_inertia_time_to_actor", (int*)&ENEMY_INERTIA_TIME_TO_ACTOR, 0, 120000);
     CMD4(CCC_Integer, "ai_enemy_inertia_time_from_actor", (int*)&ENEMY_INERTIA_TIME_FROM_ACTOR, 0, 120000);

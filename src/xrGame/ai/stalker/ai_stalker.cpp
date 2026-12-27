@@ -64,6 +64,7 @@
 #include "../../alife_simulator.h"
 #include "../../alife_object_registry.h"
 #include "../../alife_world_engine.h"
+#include "../../witness_stealth.h"
 
 #ifdef DEBUG
 #	include "../../level.h"
@@ -615,6 +616,9 @@ void CAI_Stalker::Die(CObject* who)
 	movement().on_death();
 
 	notify_on_wounded_or_killed(who);
+
+	if (g_witness_stealth)
+		CWitnessStealthManager::Instance().OnEntityKilled(this, who);
 
 	SelectAnimation(XFORM().k, movement().detail().direction(), movement().speed());
 

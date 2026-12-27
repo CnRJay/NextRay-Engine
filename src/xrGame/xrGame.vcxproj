@@ -1113,6 +1113,7 @@
     <ClInclude Include="danger_location_inline.h" />
     <ClInclude Include="danger_manager.h" />
     <ClInclude Include="danger_manager_inline.h" />
+    <ClInclude Include="witness_stealth.h" />
     <ClInclude Include="danger_object.h" />
     <ClInclude Include="danger_object_inline.h" />
     <ClInclude Include="danger_object_location.h" />
@@ -2832,6 +2833,10 @@
     <ClCompile Include="danger_explosive.cpp" />
     <ClCompile Include="danger_location.cpp" />
     <ClCompile Include="danger_manager.cpp">
+      <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
+    </ClCompile>
+    <ClCompile Include="witness_stealth.cpp">
       <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
     </ClCompile>

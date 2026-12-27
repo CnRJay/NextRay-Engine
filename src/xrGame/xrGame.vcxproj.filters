@@ -2634,6 +2634,9 @@
     <ClInclude Include="danger_manager.h">
       <Filter>AI\AComponents\MemoryManager\clsuterized_data_managers\DangerManager</Filter>
     </ClInclude>
+    <ClInclude Include="witness_stealth.h">
+      <Filter>AI\AComponents\MemoryManager\clsuterized_data_managers\DangerManager</Filter>
+    </ClInclude>
     <ClInclude Include="danger_manager_inline.h">
       <Filter>AI\AComponents\MemoryManager\clsuterized_data_managers\DangerManager</Filter>
     </ClInclude>
@@ -7469,6 +7472,9 @@
       <Filter>AI\AComponents\MemoryManager\clsuterized_data_managers\ItemManager</Filter>
     </ClCompile>
     <ClCompile Include="danger_manager.cpp">
+      <Filter>AI\AComponents\MemoryManager\clsuterized_data_managers\DangerManager</Filter>
+    </ClCompile>
+    <ClCompile Include="witness_stealth.cpp">
       <Filter>AI\AComponents\MemoryManager\clsuterized_data_managers\DangerManager</Filter>
     </ClCompile>
     <ClCompile Include="danger_object.cpp">

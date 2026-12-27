@@ -54,6 +54,7 @@
 #include "../../trajectories.h"
 #include "script_hit.h"
 #include "../../xrServerEntities/script_engine.h"
+#include "../../witness_stealth.h"
 
 using namespace StalkerSpace;
 
@@ -364,6 +365,9 @@ void CAI_Stalker::Hit(SHit* pHDS)
 			//			else
 			//				sound().play		(eStalkerSoundInjuringByFriend);
 		}
+
+		if (g_witness_stealth)
+			CWitnessStealthManager::Instance().OnEntityHit(this, HDS);
 
 		int weapon_type = -1;
 		if (best_weapon())
