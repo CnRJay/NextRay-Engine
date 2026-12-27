@@ -224,6 +224,23 @@ CLocatorAPI::~CLocatorAPI()
 	_dump_open_files(1);
 }
 
+// Set while this thread allocates with the exclusive file lock held
+static thread_local bool file_add_allocates = false;
+
+struct SFileAddAllocScope
+{
+	SFileAddAllocScope() { file_add_allocates = true; }
+	~SFileAddAllocScope() { file_add_allocates = false; }
+};
+
+void CLocatorAPI::unlock_failed_file_add()
+{
+	if (!file_add_allocates)
+		return;
+	file_add_allocates = false;
+	m_files_lock.ReleaseExclusive();
+}
+
 void CLocatorAPI::RegisterNoLock(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, u32 modif, u64 modif64)
 {
 	string_path temp_file_name;
@@ -301,6 +318,7 @@ void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real
 {
 	check_pathes();
 	xrSRWLockGuard guard(m_files_lock);
+	SFileAddAllocScope alloc_scope;
 	RegisterNoLock(name, vfs, crc, ptr, size_real, size_compressed, modif, modif64);
 }
 
@@ -934,6 +952,7 @@ bool CLocatorAPI::Recurse(const char* path)
 				{
 					check_pathes();
 					xrSRWLockGuard guard(m_files_lock);
+					SFileAddAllocScope alloc_scope;
 					RegisterNoLock(full, 0xffffffff, 0, 0, e.size, e.size, e.mtime);
 				}
 				if (e.childIdx >= 0 && node->children[e.childIdx])
@@ -1003,6 +1022,7 @@ bool CLocatorAPI::Recurse(const char* path)
 			{
 				check_pathes();
 				xrSRWLockGuard guard(m_files_lock);
+				SFileAddAllocScope alloc_scope;
 				RegisterNoLock(full, 0xffffffff, 0, 0, e.size, e.size, e.mtime, e.mtime64);
 			}
 		}
@@ -1011,6 +1031,7 @@ bool CLocatorAPI::Recurse(const char* path)
 		{
 			check_pathes();
 			xrSRWLockGuard guard(m_files_lock);
+			SFileAddAllocScope alloc_scope;
 			RegisterNoLock(node->path.c_str(), 0xffffffff, 0, 0, 0, 0, 0);
 			if (!bNoRecurse && !m_Flags.is(flReady))
 				m_init_scanned[node->path.c_str()] = nodeArchives;
@@ -2235,8 +2256,11 @@ void CLocatorAPI::file_rename(LPCSTR src, LPCSTR dest, bool bOwerwrite)
 			m_files.erase(S);
 			xr_free(str);
 			// insert updated item
-			new_desc.name = xr_strlwr(xr_strdup(dest));
-			m_files.insert(new_desc);
+			{
+				SFileAddAllocScope alloc_scope;
+				new_desc.name = xr_strlwr(xr_strdup(dest));
+				m_files.insert(new_desc);
+			}
 			renamed = true;
 		}
 	}
