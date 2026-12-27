@@ -54,7 +54,7 @@ void CRenderTarget::phase_nightvision()
 #if defined(USE_DX11) || defined(USE_DX12)
 	post_commit(dest_rt);
 #elif defined(USE_DX10)
-	HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), dest_rt->pTexture->surface_get());
+	HW.pContext->CopyResource(rt_Generic_0->pSurface, dest_rt->pSurface);
 #endif
 };
 
@@ -111,7 +111,7 @@ void CRenderTarget::phase_fakescope()
 #if defined(USE_DX11) || defined(USE_DX12)
 	post_commit(dest_rt);
 #else
-	HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), dest_rt->pTexture->surface_get());
+	HW.pContext->CopyResource(rt_Generic_0->pSurface, dest_rt->pSurface);
 #endif
 #else
 	//Main pass (we avoid write-read from the same buffer)
@@ -212,7 +212,7 @@ void CRenderTarget::phase_heatvision()
 #if defined(USE_DX11) || defined(USE_DX12)
 	post_commit(dest_rt);
 #elif defined(USE_DX10)
-	HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), dest_rt->pTexture->surface_get());
+	HW.pContext->CopyResource(rt_Generic_0->pSurface, dest_rt->pSurface);
 #endif
 };
 //--DSR-- HeatVision_start
