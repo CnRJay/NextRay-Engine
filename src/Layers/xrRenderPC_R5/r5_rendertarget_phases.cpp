@@ -4661,7 +4661,53 @@ void CRenderTarget::phase_ssfx_taa()
 }
 
 void CRenderTarget::phase_menu_pp() { RImplementation.render_menu(); }
-void CRenderTarget::phase_copy_to_backbuffer(const ref_rt& /*src*/) {}
+void CRenderTarget::phase_copy_to_backbuffer(const ref_rt& src)
+{
+	PIX_EVENT(phase_copy_to_backbuffer);
+	auto& dev = xrDX12::CDx12Device::Instance();
+	if (!dev.IsFrameActive() || !src || !src->pSurface || !src->pSurface->renderTarget || !src->pSurface->renderTarget->IsValid())
+		return;
+
+	auto* srcRt = src->pSurface->renderTarget;
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	ID3D12Resource* backBuf = dev.GetCurrentBackBuffer();
+	if (!cmd || !backBuf)
+		return;
+
+	const D3D12_RESOURCE_DESC bbDesc = backBuf->GetDesc();
+	if (srcRt->GetWidth() == u32(bbDesc.Width) &&
+		srcRt->GetHeight() == bbDesc.Height &&
+		srcRt->GetFormat() == bbDesc.Format)
+	{
+		srcRt->TransitionTo(cmd, xrDX12::EResourceState::CopySrc);
+		dev.TransitionTexture(cmd, backBuf, xrDX12::EResourceState::RenderTarget, xrDX12::EResourceState::CopyDst);
+		dev.FlushBarriers(cmd);
+		cmd->CopyResource(backBuf, srcRt->GetResource());
+		dev.TransitionTexture(cmd, backBuf, xrDX12::EResourceState::CopyDst, xrDX12::EResourceState::RenderTarget);
+		dev.FlushBarriers(cmd);
+		RCache.MarkRTDirty();
+		return;
+	}
+
+	// Format or resolution mismatch (e.g., FP16 scene RT -> RGBA8 swapchain): fullscreen blit via neutral phase_pp()
+	if (src->pTexture && s_postprocess && s_postprocess->E[0])
+	{
+		static const shared_str s_rtNameAlbedo(r2_RT_albedo);
+		static const shared_str s_rtNameGeneric(r2_RT_generic);
+		RCache.override_Texture(s_rtNameAlbedo, src->pTexture);
+		RCache.override_Texture(s_rtNameGeneric, src->pTexture);
+
+		const SPostprocessState savedPp = m_pp_render;
+		m_pp_render = SPostprocessState{};
+		phase_pp();
+		m_pp_render = savedPp;
+
+		if (rt_Color && rt_Color->pTexture)
+			RCache.override_Texture(s_rtNameAlbedo, rt_Color->pTexture);
+		if (rt_Generic && rt_Generic->pTexture)
+			RCache.override_Texture(s_rtNameGeneric, rt_Generic->pTexture);
+	}
+}
 
 void CRenderTarget::phase_heat_emitters(const SR5ViewContext& vc, const SThermalEmitterGPU* emitters, u32 count)
 {

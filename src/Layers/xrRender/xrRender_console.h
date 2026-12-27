@@ -356,6 +356,7 @@ extern ECORE_API int ps_r__anim_lod;
 extern ECORE_API int ps_r__anim_smooth_blend;
 extern ECORE_API float ps_r4_volumetric_multiscatter;
 extern ECORE_API float ps_r4_volumetric_height_fog;
+extern ECORE_API int ps_r4_froxel_legacy_fire_smoke;
 extern ECORE_API int ps_r4_clustered_lights;
 extern ECORE_API int ps_r4_static_shadow_cache;
 extern ECORE_API int ps_r4_native_wind;

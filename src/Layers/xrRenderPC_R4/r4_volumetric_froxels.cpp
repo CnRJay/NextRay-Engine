@@ -727,7 +727,7 @@ void CVolumetricFroxels::DispatchVolumePasses(ID3D11ShaderResourceView* windFiel
 	}
 
 	m_cbData.vCascadeAndLights.z = float(numLights);
-	m_cbData.vSunCascadeUVClip.z = 0.0f; // Explicitly clear cascadeIndex before froxel_inject (0 = explicit 4-bit VFX tags)
+	m_cbData.vSunCascadeUVClip.z = (ps_r4_froxel_legacy_fire_smoke != 0) ? 1.0f : 0.0f; // 1.0 = opt-in warm-fire plume heuristic for untagged mod lights
 	if (windFieldSrv && windOriginParams.z > 1.0f)
 		m_cbData.vWindFieldOrigin.set(windOriginParams.x, windOriginParams.y, 1.0f / windOriginParams.z, 1.0f);
 	else

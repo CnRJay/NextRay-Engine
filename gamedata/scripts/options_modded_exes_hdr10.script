@@ -27,9 +27,9 @@ PAGE = page {
 	track {
 		id = "whitepoint_nits",
 		tag = "hdr10",
-		def = 400,
+		def = 203,
 		step = 10,
-		cmd = "r4_hdr10_whitepoint_nits",
+		cmd = "r4_hdr10_paper_white_nits",
 	},
 	track {
 		id = "ui_nits",

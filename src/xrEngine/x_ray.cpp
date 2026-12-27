@@ -336,8 +336,8 @@ void destroyEngine()
 
 extern int psEngineCfgVer;
 extern int psEngineCfgVerR5;
-static constexpr int CURRENT_ENGINE_CFG_VER = 18;
-static constexpr int CURRENT_ENGINE_CFG_VER_R5 = 1;
+static constexpr int CURRENT_ENGINE_CFG_VER = 19;
+static constexpr int CURRENT_ENGINE_CFG_VER_R5 = 2;
 
 static void migrateCvar(LPCSTR name, LPCSTR value)
 {
@@ -488,6 +488,31 @@ static void migrateUserConfig()
 			psEngineCfgVer = 18;
 		}
 
+		if (psEngineCfgVer < 19)
+		{
+			// v19: Migrate HDR10 paper white from legacy 400-nit default to BT.2408 203 nits (keep custom user values),
+			// and align 3D fluid fire defaults to Medium (quality 1, max 3 volumes) if still at old High defaults.
+			if (Console->Commands.find("r4_hdr10_paper_white_nits") != Console->Commands.end())
+			{
+				float mn = 0.f, mx = 0.f;
+				if (fsimilar(Console->GetFloat("r4_hdr10_paper_white_nits", mn, mx), 400.0f, 0.5f))
+					migrateCvar("r4_hdr10_paper_white_nits", "203");
+			}
+			if (Console->Commands.find("r4_fluid_fire_quality") != Console->Commands.end())
+			{
+				int mn = 0, mx = 0;
+				if (Console->GetInteger("r4_fluid_fire_quality", mn, mx) == 2)
+					migrateCvar("r4_fluid_fire_quality", "1");
+			}
+			if (Console->Commands.find("r4_fluid_fire_max_volumes") != Console->Commands.end())
+			{
+				int mn = 0, mx = 0;
+				if (Console->GetInteger("r4_fluid_fire_max_volumes", mn, mx) == 4)
+					migrateCvar("r4_fluid_fire_max_volumes", "3");
+			}
+			psEngineCfgVer = 19;
+		}
+
 		Msg("* [ConfigMigration] Migrated %s config v%d -> v%d", Console->ConfigFile, oldVer, psEngineCfgVer);
 	}
 
@@ -504,6 +529,13 @@ static void migrateUserConfig()
 			migrateCvar("r5_dxr_dyn_lights", "1");
 			migrateCvar("r5_dxr_dynamic_tlas", "1");
 			psEngineCfgVerR5 = 1;
+		}
+		if (psEngineCfgVerR5 < 2)
+		{
+			// r5 v2: Default rain DXR shelter queries off so r5_dxr 0 builds zero BLAS/TLAS on 8 GB GPUs.
+			if (Console->Commands.find("r5_rt_rain_shelter_dxr") != Console->Commands.end())
+				migrateCvar("r5_rt_rain_shelter_dxr", "0");
+			psEngineCfgVerR5 = 2;
 		}
 		Msg("* [ConfigMigration] Migrated %s DX12 config v%d -> v%d", Console->ConfigFile, oldR5Ver, psEngineCfgVerR5);
 	}

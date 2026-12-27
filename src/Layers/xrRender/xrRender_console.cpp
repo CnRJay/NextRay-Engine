@@ -379,15 +379,16 @@ int ps_r__anim_lod = 1;
 int ps_r__anim_smooth_blend = 1;
 float ps_r4_volumetric_multiscatter = 1.0f;
 float ps_r4_volumetric_height_fog = 0.75f;
+int ps_r4_froxel_legacy_fire_smoke = 1;
 int ps_r4_clustered_lights = 1;
 int ps_r4_static_shadow_cache = 1;
 int ps_r4_native_wind = 1;
 float ps_r4_native_wind_strength = 1.0f;
 int ps_r4_fluid_fire = 1;
-int ps_r4_fluid_fire_quality = 2;       // 0=Low (48x80x48 @60Hz), 1=Med (64x112x64 @75Hz), 2=High (80x144x80 @90Hz)
+int ps_r4_fluid_fire_quality = 1;       // 0=Low (48x80x48 @60Hz), 1=Med (64x112x64 @75Hz), 2=High (80x144x80 @90Hz)
 int ps_r4_fluid_fire_replace = 1;       // 1=replace legacy campfire sprites in range, 0=augment alongside particles
 float ps_r4_fluid_fire_range = 38.0f;   // max simulation & render distance (m)
-int ps_r4_fluid_fire_max_volumes = 4;   // max simultaneous active 3D fluid fire grids
+int ps_r4_fluid_fire_max_volumes = 3;   // max simultaneous active 3D fluid fire grids
 float ps_r4_fluid_fire_intensity = 1.0f;
 float ps_r4_fluid_fire_vorticity = 7.2f;
 float ps_r4_fluid_fire_buoyancy = 6.2f;
@@ -1952,6 +1953,9 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__anim_smooth_blend", &ps_r__anim_smooth_blend, 0, 1);
 	CMD4(CCC_Float, "r4_volumetric_multiscatter", &ps_r4_volumetric_multiscatter, 0.0f, 2.0f);
 	CMD4(CCC_Float, "r4_volumetric_height_fog", &ps_r4_volumetric_height_fog, 0.0f, 2.0f);
+#if !defined(USE_DX12)
+	CMD4(CCC_Integer, "r4_froxel_legacy_fire_smoke", &ps_r4_froxel_legacy_fire_smoke, 0, 1);
+#endif
 	CMD4(CCC_Integer, "r4_clustered_lights", &ps_r4_clustered_lights, 0, 1);
 	CMD4(CCC_Integer, "r4_static_shadow_cache", &ps_r4_static_shadow_cache, 0, 1);
 	CMD4(CCC_Integer, "r4_native_wind", &ps_r4_native_wind, 0, 1);

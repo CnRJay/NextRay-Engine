@@ -221,14 +221,18 @@ void CGrassTrails::DispatchRing(ID3D11DeviceContext* ctx,
 
 	ID3D11UnorderedAccessView* nullUav[1] = { nullptr };
 	ID3D11ShaderResourceView* nullSrvs[2] = { nullptr, nullptr };
+	ID3D11Buffer* nullCb[1] = { nullptr };
 	ctx->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
 	ctx->CSSetShaderResources(0, 2, nullSrvs);
+	ctx->CSSetConstantBuffers(0, 1, nullCb);
+	ctx->CSSetShader(nullptr, nullptr, 0);
+	RCache.InvalidateCSResources(2);
 }
 
 void CGrassTrails::Update(ID3D11DeviceContext* ctx, const Fvector& camPos, float dt,
                           const SGrassTrailStamp* stamps, u32 stampCount)
 {
-	if (!ps_r__grass_trails)
+	if (!ps_r4_native_graphics || !ps_r__grass_trails)
 	{
 		if (m_nearValid || m_farValid)
 			Clear();

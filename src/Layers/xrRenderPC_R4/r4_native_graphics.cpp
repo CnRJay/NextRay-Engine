@@ -2194,7 +2194,7 @@ bool CNativeGraphics::DispatchAndExportHistogramExposure(ID3D11ShaderResourceVie
 	}
 
 	// Non-blocking 2-slot staging readback of P95 & trimmed avg linear luminance for NVG autogating
-	if (ps_r5_nvg_autogate != 0 && m_histReadback[0] && m_histReadback[1])
+	if (ps_r5_nvg_autogate != 0 && ps_r2_nightvision > 0 && m_histReadback[0] && m_histReadback[1])
 	{
 		const u32 cur = m_histReadbackIdx & 1u;
 		const u32 prev = cur ^ 1u;
@@ -2224,6 +2224,12 @@ bool CNativeGraphics::DispatchAndExportHistogramExposure(ID3D11ShaderResourceVie
 		HW.pContext->CopySubresourceRegion(m_histReadback[cur], 0, 0, 0, 0, m_histBuf, 0, &box);
 		m_histReadbackSubmitted[cur] = true;
 		++m_histReadbackIdx;
+	}
+	else
+	{
+		m_histLumValid = false;
+		m_histReadbackSubmitted[0] = false;
+		m_histReadbackSubmitted[1] = false;
 	}
 
 	// Pass 3: 1-pixel export directly into rt_LUM_pool[1]
