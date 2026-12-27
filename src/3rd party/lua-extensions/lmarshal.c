@@ -33,6 +33,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include "lua.h"
 #include "lualib.h"
@@ -671,8 +672,6 @@ static void mar_decode_value
         break;
     }
     case LUA_TFUNCTION: {
-        size_t nups;
-        int i;
         mar_Buffer dec_buf;
         char tag;
         mar_check_rem(MAR_CHR);
@@ -719,13 +718,19 @@ static void mar_decode_value
             (*p) += l;
             lua_newtable(L);
             mar_decode_table(L, uv_ptr, l, idx);
-            nups = mar_table_max_index(L, -1);
 
             if (load_res == 0) {
-                for (i = 1; i <= (int)nups; i++) {
-                    lua_rawgeti(L, -1, i);
-                    if (lua_setupvalue(L, -3, i) == NULL)
-                        lua_pop(L, 1);
+                /* Nil upvalues are not stored, so the table can have holes. Walk it by key. */
+                lua_pushnil(L);
+                while (lua_next(L, -2) != 0) {
+                    lua_Number n = lua_type(L, -2) == LUA_TNUMBER ? lua_tonumber(L, -2) : 0;
+                    if (!(n >= 1 && n <= INT_MAX && n == (int)n)) {
+                        luaL_error(L, "marshal: invalid upvalue index");
+                    }
+                    /* On an out of range index lua_setupvalue returns NULL */
+                    if (lua_setupvalue(L, -4, (int)n) == NULL) {
+                        luaL_error(L, "marshal: upvalue %d out of range", (int)n);
+                    }
                 }
                 lua_pop(L, 1);
             }
@@ -733,6 +738,7 @@ static void mar_decode_value
                 /* Legacy non-GC64 (LJ_FR2=0) or incompatible bytecode chunk in savegame.
                 ** Reconstruct game.CTime.__persist closures losslessly from their 7 numeric
                 ** upvalues (Y, M, D, h, m, s, ms), or fall back to a safe no-op closure. */
+                size_t nups = mar_table_max_index(L, -1);
                 if (!mar_try_reconstruct_ctime(L, bc_ptr, bc_len, nups))
                     mar_push_noop_closure(L);
                 lua_replace(L, -3); /* replace lua_load error string */
@@ -800,6 +806,7 @@ static int mar_decode_table(lua_State *L, const char* buf, size_t len, size_t *i
     p = buf;
     while ((size_t)(p - buf) < len) {
         mar_decode_value(L, buf, len, &p, idx);
+        if ((size_t)(p - buf) >= len) luaL_error(L, "marshal: corrupt data, table key has no value");
         mar_decode_value(L, buf, len, &p, idx);
         lua_settable(L, -3);
     }
