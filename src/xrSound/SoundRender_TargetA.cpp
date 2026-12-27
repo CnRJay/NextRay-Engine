@@ -61,6 +61,9 @@ BOOL CSoundRender_TargetA::_initialize()
 		A_CHK(alSourcef (pSource, AL_MAX_GAIN, 1.f));
 		A_CHK(alSourcef (pSource, AL_GAIN, cache_gain));
 		A_CHK(alSourcef (pSource, AL_PITCH, cache_pitch));
+		A_CHK(alSourcei (pSource, AL_DIRECT_CHANNELS_SOFT, AL_FALSE));
+		A_CHK(alSourcei (pSource, AL_SOURCE_SPATIALIZE_SOFT, AL_AUTO_SOFT));
+		A_CHK(alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL));
 		if (SoundRenderA)
 			m_directFilter = SoundRenderA->create_lowpass_filter();
 		m_directFilterBound = FALSE;
@@ -91,6 +94,7 @@ void CSoundRender_TargetA::_destroy()
 	{
 		alSourceStop(pSource);
 		alSourcei(pSource, AL_BUFFER, 0);
+		alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
 		if (m_directFilterBound)
 			alSourcei(pSource, AL_DIRECT_FILTER, AL_FILTER_NULL);
 		alDeleteSources(1, &pSource);
@@ -140,20 +144,59 @@ void CSoundRender_TargetA::start(CSoundRender_Emitter* E)
 		prepare_block_storage();
 }
 
+void CSoundRender_TargetA::update_bus_routing()
+{
+	if (pSource == 0 || !m_pEmitter)
+		return;
+
+	const bool is_multichannel = (m_queued_format != 0u)
+		? (m_queued_format != AL_FORMAT_MONO16)
+		: (m_pEmitter->source() && (m_pEmitter->source()->channels_num() > 1u));
+	const bool is_music = m_pEmitter->owner_data && (m_pEmitter->owner_data->s_type == st_Music);
+	const bool is_direct_bus = (m_pEmitter->b2D != FALSE) || m_pEmitter->bIntro || is_music || is_multichannel;
+
+	// Separate Direct 2D/Music/UI/Stereo Bus from the 3D Spatialized World Bus:
+	// - Multi-channel stems (stereo music, UI, rain/wind beds) set AL_DIRECT_CHANNELS_SOFT = AL_REMIX_UNMATCHED_SOFT
+	//   and AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE so OpenAL Soft bypasses HRTF virtual speakers completely
+	//   and outputs direct 1:1 L->L, R->R stereo (while remixing safely if output layout differs).
+	// - Mono 2D/intro/music emitters keep AL_DIRECT_CHANNELS_SOFT = AL_FALSE (mono is never direct-channel
+	//   in OpenAL Soft) and AL_SOURCE_SPATIALIZE_SOFT = AL_FALSE to skip 3D attenuation, Doppler, and panning.
+	// - 3D mono world emitters use AL_SOURCE_SPATIALIZE_SOFT = AL_TRUE, AL_DIRECT_CHANNELS_SOFT = AL_FALSE,
+	//   and route into the EFX room reverb auxiliary slot.
+	// - All Direct Bus emitters (2D, intro, music, and multi-channel stems) bind AL_EFFECTSLOT_NULL so EFX
+	//   room reverb never colors menu music, UI sounds, or stereo ambient stems.
+	const ALint target_direct_channels = is_multichannel ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE;
+	const ALint target_spatialize = is_direct_bus ? AL_FALSE : AL_TRUE;
+	const ALuint target_aux_slot = (!is_direct_bus && Slot != u32(-1)) ? Slot : AL_EFFECTSLOT_NULL;
+
+	if (!cache_bus_valid || cache_direct_channels != target_direct_channels)
+	{
+		cache_direct_channels = target_direct_channels;
+		A_CHK(alSourcei(pSource, AL_DIRECT_CHANNELS_SOFT, target_direct_channels));
+	}
+
+	if (!cache_bus_valid || cache_spatialize != target_spatialize)
+	{
+		cache_spatialize = target_spatialize;
+		A_CHK(alSourcei(pSource, AL_SOURCE_SPATIALIZE_SOFT, target_spatialize));
+	}
+
+	if (!cache_bus_valid || cache_aux_slot != target_aux_slot)
+	{
+		cache_aux_slot = target_aux_slot;
+		A_CHK(alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(target_aux_slot), 0, AL_FILTER_NULL));
+	}
+
+	cache_bus_valid = TRUE;
+}
+
 void CSoundRender_TargetA::render()
 {
 	// Queue a single short initial block so streaming starts immediately without a 1.2s
 	// decode/upload burst; remaining safety blocks prime incrementally in update().
 	queue_initial_buffer();
-	if (Slot != u32(-1) && !m_pEmitter->bIntro)
-	{
-		A_CHK(alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, Slot, 0, AL_FILTER_NULL));
-	}
-	// demonized: explicitly disable effects by sending sounds to null slot, ie. not sending
-	else
-	{
-		A_CHK(alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, NULL));
-	}
+	// Ensure direct-bus / 3D-bus routing and EFX aux send are committed before the first audio frame.
+	update_bus_routing();
 	if (buf_block > 0u && m_queued_format != 0u)
 		A_CHK(alSourcePlay(pSource));
 
@@ -167,6 +210,9 @@ void CSoundRender_TargetA::stop()
 		A_CHK(alSourceStop(pSource));
 		A_CHK(alSourcei (pSource, AL_BUFFER, NULL));
 		A_CHK(alSourcei (pSource, AL_SOURCE_RELATIVE, TRUE));
+		A_CHK(alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL));
+		A_CHK(alSourcei (pSource, AL_DIRECT_CHANNELS_SOFT, AL_FALSE));
+		A_CHK(alSourcei (pSource, AL_SOURCE_SPATIALIZE_SOFT, AL_AUTO_SOFT));
 		if (m_directFilterBound)
 		{
 			alSourcei(pSource, AL_DIRECT_FILTER, AL_FILTER_NULL);
@@ -189,6 +235,7 @@ void CSoundRender_TargetA::rewind()
 	m_queued_format = 0;
 	m_queued_sample_rate = 0;
 	queue_initial_buffer();
+	update_bus_routing();
 	if (buf_block > 0u && m_queued_format != 0u)
 		A_CHK(alSourcePlay (pSource));
 }
@@ -240,6 +287,7 @@ void CSoundRender_TargetA::update()
 			m_queued_sample_rate = 0;
 			startup_buffers_queued = 0;
 			queue_initial_buffer();
+			update_bus_routing();
 			if (buf_block > 0u && m_queued_format != 0u)
 				A_CHK(alSourcePlay(pSource));
 		}
@@ -319,15 +367,15 @@ void CSoundRender_TargetA::fill_parameters()
 	}
 
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	const BOOL relative = m_pEmitter->b2D;
+	const bool is_music = m_pEmitter->owner_data && (m_pEmitter->owner_data->s_type == st_Music);
+	const bool is_multichannel = (m_queued_format != 0u)
+		? (m_queued_format != AL_FORMAT_MONO16)
+		: (m_pEmitter->source() && (m_pEmitter->source()->channels_num() > 1u));
+	const BOOL relative = (m_pEmitter->b2D || m_pEmitter->bIntro || is_music || is_multichannel) ? TRUE : FALSE;
 	if (!cache_parameters_valid || cache_relative != relative)
 	{
 		cache_relative = relative;
 		A_CHK(alSourcei(pSource, AL_SOURCE_RELATIVE, relative));
-		if (SoundRenderA && SoundRenderA->has_direct_channels_remix())
-		{
-			A_CHK(alSourcei(pSource, AL_DIRECT_CHANNELS_SOFT, relative ? AL_REMIX_UNMATCHED_SOFT : AL_FALSE));
-		}
 	}
 
 	if (!cache_parameters_valid || cache_rolloff != psSoundRolloff)
@@ -337,12 +385,15 @@ void CSoundRender_TargetA::fill_parameters()
 	}
 	cache_parameters_valid = TRUE;
 
-	// Per-source EFX low-pass filtering: wall occlusion muffling + distance air absorption + HDR mix HF ducking (3D effects only)
+	update_bus_routing();
+
+	// Per-source EFX low-pass filtering: wall occlusion muffling + distance air absorption + HDR mix HF ducking (3D mono effects only)
 	if (m_directFilter != 0 && SoundRenderA && SoundRenderA->m_is_supported)
 	{
 		const bool is_3d_effect =
 			!m_pEmitter->b2D &&
 			!m_pEmitter->bIntro &&
+			!is_multichannel &&
 			m_pEmitter->owner_data &&
 			(m_pEmitter->owner_data->s_type != st_Music);
 
