@@ -7,8 +7,12 @@
 #include "dx12_state.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
+
+extern float ps_r4_hdr10_whitepoint_nits;
+extern float ps_r4_hdr10_ui_nits;
 
 namespace xrDX12
 {
@@ -673,7 +677,7 @@ namespace xrDX12
 
 		auto& dev = CDx12Device::Instance();
 		ID3D12Device* d3d = dev.GetDevice();
-		if (!d3d)
+		if (!d3d || dev.IsDeviceRemoved())
 			return false;
 
 		D3D12_RESOURCE_DESC desc = srcRes->GetDesc();
@@ -737,6 +741,28 @@ namespace xrDX12
 			desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM);
 		const bool isFP16 = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
 		const bool isR10G10B10A2 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+		const bool isHdr10Pq = isR10G10B10A2 && dev.IsHdr10Active() && (srcRes == dev.GetLastPresentedBackBuffer());
+
+		// Precompute ST.2084 inverse-PQ -> linear (1 = SDR UI white) and 2.2 gamma LUTs matching DX11 HDR10ToSDR()
+		float pqToLin[1024]{};
+		uint8_t sqrtToGamma[1024]{};
+		constexpr float kHdrKnee = 0.8f;
+		float hdrTPeakSqInv = 1.0f;
+		if (isHdr10Pq)
+		{
+			const float whiteNits = std::max(ps_r4_hdr10_ui_nits, 1.0f);
+			const float wpNits = std::max(ps_r4_hdr10_whitepoint_nits, whiteNits);
+			const float tPeak = (std::max(wpNits / whiteNits, 1.0f) - kHdrKnee) / (1.0f - kHdrKnee);
+			hdrTPeakSqInv = 1.0f / std::max(tPeak * tPeak, 1.0f);
+			for (uint32_t i = 0; i < 1024; ++i)
+			{
+				const float p = std::pow(static_cast<float>(i) / 1023.0f, 32.0f / 2523.0f);
+				const float n = std::max(p - 3424.0f / 4096.0f, 0.0f) / (2413.0f / 128.0f - 2392.0f / 128.0f * p);
+				pqToLin[i] = std::pow(n, 16384.0f / 2610.0f) * (10000.0f / whiteNits);
+				const float g = std::pow(static_cast<float>(i) / 1023.0f, 2.0f / 2.2f) * 255.0f + 0.5f;
+				sqrtToGamma[i] = static_cast<uint8_t>(std::min(std::max(g, 0.0f), 255.0f));
+			}
+		}
 
 		auto halfToFloat = [](uint16_t h) -> float
 		{
@@ -775,6 +801,36 @@ namespace xrDX12
 					dRow[x * 4 + 0] = toU8(hRow[x * 4 + 0]);
 					dRow[x * 4 + 1] = toU8(hRow[x * 4 + 1]);
 					dRow[x * 4 + 2] = toU8(hRow[x * 4 + 2]);
+					dRow[x * 4 + 3] = 255;
+				}
+			}
+			else if (isHdr10Pq)
+			{
+				const uint32_t* pRow = reinterpret_cast<const uint32_t*>(sRow);
+				for (uint32_t x = 0; x < outW; ++x)
+				{
+					const uint32_t pk = pRow[x];
+					const float R = pqToLin[(pk >>  0u) & 0x3FFu];
+					const float G = pqToLin[(pk >> 10u) & 0x3FFu];
+					const float B = pqToLin[(pk >> 20u) & 0x3FFu];
+
+					// Rec.2020 -> Rec.709
+					const float c[3] = {
+						 1.66049100f * R - 0.58764114f * G - 0.07284986f * B,
+						-0.12455047f * R + 1.13289990f * G - 0.00834942f * B,
+						-0.01815076f * R - 0.10057890f * G + 1.11872966f * B
+					};
+					for (uint32_t ci = 0; ci < 3; ++ci)
+					{
+						float v = std::max(c[ci], 0.0f);
+						const float t = (v - kHdrKnee) / (1.0f - kHdrKnee);
+						if (t > 0.0f)
+							v = std::min(kHdrKnee + (1.0f - kHdrKnee) * t * (1.0f + t * hdrTPeakSqInv) / (1.0f + t), 1.0f);
+						else
+							v = std::min(v, 1.0f);
+						const uint32_t idx = std::min<uint32_t>(static_cast<uint32_t>(std::sqrt(v) * 1023.0f + 0.5f), 1023u);
+						dRow[x * 4 + ci] = sqrtToGamma[idx];
+					}
 					dRow[x * 4 + 3] = 255;
 				}
 			}
@@ -820,7 +876,7 @@ namespace xrDX12
 
 		auto& dev = CDx12Device::Instance();
 		ID3D12Device* d3d = dev.GetDevice();
-		if (!d3d)
+		if (!d3d || dev.IsDeviceRemoved())
 			return false;
 
 		D3D12_RESOURCE_DESC desc = srcRes->GetDesc();
@@ -884,6 +940,7 @@ namespace xrDX12
 			desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM);
 		const bool isFP16 = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
 		const bool isR10G10B10A2 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+		(void)isR10G10B10A2;
 		const bool isR32F = (desc.Format == DXGI_FORMAT_R32_FLOAT || desc.Format == DXGI_FORMAT_R32_TYPELESS);
 		const bool isD24S8 = (desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT);
 

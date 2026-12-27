@@ -300,6 +300,7 @@ namespace xrDX12
 		uint32_t                                            m_frameIndex = 0;
 		uint32_t                                            m_backBufferIndex = 0;
 		uint32_t                                            m_lastPresentedBackBufferIndex = 0;
+		std::atomic<bool>                                   m_hasPresented{ false };
 		uint64_t                                            m_globalFrameNumber = 0;
 		std::atomic<uint64_t>                               m_frameFenceValues[kMaxFramesInFlight]{};
 		std::atomic<uint64_t>                               m_frameFenceTargets[kMaxFramesInFlight]{};
