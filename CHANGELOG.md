@@ -6,6 +6,71 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+**Fixes**
+- Fixed random multicore crashes from shared string reference counts racing across threads
+- Fixed crashes when lights or 3D models were removed while the render thread was still drawing the previous frame
+- Fixed crashes and visual glitches when Shader Bus mods updated shader data while the render thread was reading it
+- Fixed crashes, freezes, and memory leaks when Alt-Tabbing out of fullscreen or resizing the game window
+- Fixed a freeze when a scheduled game object unregistered itself during its own update
+- Fixed crashes when Lua garbage collection destroyed UI windows or script objects on a background thread during rendering
+- Fixed crashes and deadlocks in the logging system and when logging very long lines
+- Fixed crashes and state leaks when using ImGui debug or mod menus with the decoupled render thread active
+- Fixed crashes and glitches during weather transitions, lightning strikes, lens flares, cloud rendering, and midnight sun updates
+- Fixed crashes when changing anisotropic filtering or texture mip bias live while the render thread was active
+- Fixed random crashes, deadlocks, and double-speed updates when multithreaded particles were toggled or running alongside effects
+- Fixed crashes and shutdown hangs caused by Discord Rich Presence
+- Fixed a startup crash in console logging and a double-free crash when closing the game
+- Fixed crashes when reading bad or malformed config, archive, or XML files from mods
+- Fixed crashes when unplugging, switching, or reconnecting audio devices while the game is running
+- Fixed EFX reverb failing to clean up on exit or device changes, and reverb or sound occlusion randomly shutting off on sounds
+- Fixed bad Doppler pitch math causing audio glitches and crashes when loading damaged or interrupted OGG files
+- Fixed random crashes from character bone and foot IK calculations racing with gameplay updates and object removal
+- Fixed crashes when NPCs drop weapons, die, or turn into ragdolls with missing physics shells
+- Fixed crashes and broken physics when grabbing or dragging bodies and objects
+- Fixed physics crashes and corrupted collision callbacks during heavy physics scenes
+- Fixed physics bodies exploding or freezing from bad math, and fixed crashes when standing on dynamic objects without a skeleton
+- Fixed player gravity staying disabled after letting go of a ladder mid-climb
+- Fixed a LuaJIT 2.1 GC64 garbage collector bug that could leave live script objects unmarked and cause random crashes
+- Fixed save serialization bugs that could corrupt saved Lua data or crash when loading damaged save data
+- Fixed memory leaks and double-execution crashes in Lua script bindings and script logging
+- Fixed remaining 65,535 object ID overflow bugs on long playthroughs across spawns, traders, explosives, killer tracking, psy-dog phantoms, stashes, HUD, grass benders, and Shader Bus
+- Fixed crashes when Lua scripts pass `%` characters to ImGui text or tooltips, or reload scripted weapon attachments
+- Fixed A-Life accidentally taking over story, unique, and quest squads in Anomaly and G.A.M.M.A.
+- Fixed crashes when stashes go offline with non-savable items, when monsters hit dead-end patrol points, or when scripts disable an info portion
+- Fixed crashes when monsters try to eat a corpse that was just removed
+- Fixed crashes when crows track dead NPCs that have been removed
+- Fixed crashes from stalkers turning their heads to look at the player while AI memory updates on another thread
+- Fixed crashes with burers, telekinesis objects, psy-dogs, and controllers leaving the player permanently stuck mid-psy-attack
+- Fixed crashes during stalker combat, finishing off wounded enemies, swapping weapons, and heavy obstacle pathfinding stutters
+- Fixed crashes in AI cover search, danger tracking, enemy visibility updates, and trader buy or sell events
+- Fixed crashes in vehicles without a drone config, helicopters, hanging lamps, and anomalies bending nearby grass
+- Fixed crashes when interacting with objects, picking up items, opening stashes, talking to removed NPCs, or triggering artefact and grenade hits
+- Fixed crashes with invalid ammo types, missing weapon attachment bones, mounted machine guns, and the RG-6 spawning phantom rockets when full
+- Fixed UI crashes from clipped HUD elements, right-click submenus, long password text fields, broken icon layers, and long string table lines
+- Fixed an immediate level-load crash compiling instanced grass shaders when Screen Space Shaders or Atmospherics is turned off (DX11 and DX12)
+- Fixed a memory leak and broken Shader Bus object masks inside True PIP scopes
+- Fixed broken True PIP scope volumetric fog alignment and clipped shadow tiles inside scopes
+- Fixed crashes and VRAM leaks in DX11 occlusion queries, HDAO/SSAO, legacy SSS TAA, and SSFX blur passes
+- Fixed DLSS and FSR upscaling crashes, thread races with Reflex, leaked FSR contexts on allocation failure, and camera jitter breaking when Native Graphics is turned off
+- Fixed GPU grass culling occasionally losing its buffer binding and fixed corrupt wind values poisoning volumetric fog
+- Fixed DX11 ignoring the selected GPU adapter on multi-GPU systems and fixed texture streaming and shader cache thread races
+- Fixed ReShade compatibility crashes during window resize or game shutdown
+- Sped up thermal scope blur shaders and fixed invalid math in HDR10 grading, lens flares, and scope TAA jitter
+- Fixed DX12 swapchain depth format breaking DLAA, FSR Native AA, DLSS Frame Generation, and FSR Frame Generation
+- Fixed DX12 crashes on shutdown, resize, or quality changes with AMD FSR 3 Frame Generation and fixed broken FSR 3.1.2 temporal accumulation
+- Fixed DX12 crashes when toggling DLSS Frame Generation, opening the pause menu with DLSS-G active, or using DLSS Frame Generation with Native TAA or FSR
+- Fixed DX12 ray tracing crashes, GPU synchronization glitches, dynamic light collisions with volumetric fog, and missing sun shadows when RT shadows fail
+- Fixed DX12 DirectStorage texture uploads failing on small mips or displaying corrupt textures when a load error occurs
+- Fixed DX12 ImGui font corruption after device resets and crashes when toggling HDR10
+- Fixed DX12 barrier, command queue, shader pipeline cache, occlusion query, and texture streaming crashes
+- Fixed DX12 True PIP scope shadows, 3D volumetric fluid scaling, and grass culling after dynamic render scale changes
+- Fixed DX12 release zips missing `dxcompiler.dll`, `dxil.dll`, `sl.dlss_d.dll`, and `nvngx_dlssd.dll`, which disabled ray tracing, mesh shaders, and DLSS Ray Reconstruction out of the box
+- Plus over 500 other stability, threading, AI, physics, audio, scripting, shader, and DX11/DX12 fixes from a full codebase audit
+
+---
+
 ## [1.0.8] - 2026-12-23
 
 **New**
