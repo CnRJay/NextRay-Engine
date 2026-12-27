@@ -277,19 +277,30 @@ MotionID CKinematicsAnimated::ID_Cycle(LPCSTR N)
 
 void CKinematicsAnimated::LL_FadeCycle(u16 part, float falloff, u8 mask_channel /*= (1<<0)*/)
 {
+	if (BI_NONE == part) return;
+	if (part >= MAX_PARTS) return;
 	xrCriticalSectionGuard guard(&UCalc_Mutex);
 	BlendSVec& Blend = blend_cycles[part];
 
-	for (u32 I = 0; I < Blend.size(); I++)
+	for (BlendSVecIt I = Blend.begin(); I != Blend.end();)
 	{
-		CBlend& B = *Blend[I];
-		if (!(mask_channel & (1 << B.channel)))
+		if (!*I)
+		{
+			Blend.erase(I);
 			continue;
+		}
+		CBlend& B = *(*I);
+		if (!(mask_channel & (1 << B.channel)))
+		{
+			++I;
+			continue;
+		}
 		//B.blend				= CBlend::eFalloff;
 		B.set_falloff_state();
 		B.blendFalloff = falloff;
 		//B.blendAccrue		= B.timeCurrent;
 		if (B.stop_at_end) B.stop_at_end_callback = FALSE; // callback не должен приходить!
+		++I;
 	}
 }
 
@@ -300,9 +311,14 @@ void CKinematicsAnimated::LL_CloseCycle(u16 part, u8 mask_channel /*= (1<<0)*/)
 	xrCriticalSectionGuard guard(&UCalc_Mutex);
 
 	// destroy cycle(s)
-	BlendSVecIt I = blend_cycles[part].begin(), E = blend_cycles[part].end();
-	for (; I != E;)
+	BlendSVec& part_blends = blend_cycles[part];
+	for (BlendSVecIt I = part_blends.begin(); I != part_blends.end();)
 	{
+		if (!*I)
+		{
+			part_blends.erase(I);
+			continue;
+		}
 		CBlend& B = *(*I);
 		if (!(mask_channel & (1 << B.channel)))
 		{
@@ -314,8 +330,7 @@ void CKinematicsAnimated::LL_CloseCycle(u16 part, u8 mask_channel /*= (1<<0)*/)
 		if (nullptr == P)
 		{
 			B.set_free_state();
-			blend_cycles[part].erase(I);
-			E = blend_cycles[part].end();
+			part_blends.erase(I);
 			continue;
 		}
 		for (u32 i = 0; i < P->bones.size(); i++)
@@ -323,8 +338,7 @@ void CKinematicsAnimated::LL_CloseCycle(u16 part, u8 mask_channel /*= (1<<0)*/)
 		// Free slot only after all bones have dropped references to B
 		B.set_free_state();
 
-		blend_cycles[part].erase(I);
-		E = blend_cycles[part].end();
+		part_blends.erase(I);
 	}
 	//blend_cycles[part].clear	(); // ?
 }
@@ -427,35 +441,120 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 	if (part >= MAX_PARTS) return 0;
 	// Flush expired tracks before acquiring UCalc_Mutex so animation end callbacks never run locked.
 	UpdateTracks();
-	xrCriticalSectionGuard guard(&UCalc_Mutex);
-	if (0 == m_Partition->part(part)) return 0;
 
-	//	shared_motions* s_mots	= &m_Motions[motion.slot];
-	//	CMotionDef* m_def		= s_mots->motion_def(motion.idx);
-
-	// Process old cycles and create _new_
-	if (channel == 0)
+	CBlend* B = nullptr;
+	CBlend* evicted = nullptr;
+	IBlendDestroyCallback* evicted_dcb = nullptr;
 	{
-		_DBG_SINGLE_USE_MARKER;
-		if (bMixing) LL_FadeCycle(part, blendFalloff, 1 << channel);
-		else LL_CloseCycle(part, 1 << channel);
-	}
-	CPartDef* P = (*m_Partition)[part];
-	if (!P) return 0;
-	CBlend* B = IBlend_Create();
-	if (!B) return 0;
+		xrCriticalSectionGuard guard(&UCalc_Mutex);
+		if (0 == m_Partition->part(part)) return 0;
 
-	_DBG_SINGLE_USE_MARKER;
-	IBlendSetup(*B, part, channel, motion_ID, bMixing, blendAccrue, blendFalloff, Speed, noloop, Callback,
-	            CallbackParam);
-	for (u32 i = 0; i < P->bones.size(); i++)
+		//	shared_motions* s_mots	= &m_Motions[motion.slot];
+		//	CMotionDef* m_def		= s_mots->motion_def(motion.idx);
+
+		// Process old cycles and create _new_
+		if (channel == 0)
+		{
+			_DBG_SINGLE_USE_MARKER;
+			if (bMixing) LL_FadeCycle(part, blendFalloff, 1 << channel);
+			else LL_CloseCycle(part, 1 << channel);
+		}
+		CPartDef* P = (*m_Partition)[part];
+		if (!P) return 0;
+
+		constexpr u32 kMaxPartBlends = MAX_BLENDED * MAX_CHANNELS;
+		BlendSVec& part_blends = blend_cycles[part];
+		if (part_blends.size() >= kMaxPartBlends)
+		{
+			// First purge any stray nullptr entries if present.
+			for (BlendSVecIt it = part_blends.begin(); it != part_blends.end();)
+			{
+				if (!*it)
+					part_blends.erase(it);
+				else
+					++it;
+			}
+
+			// If still full, evict the lowest-weight falloff blend (or lowest-weight blend overall)
+			// so push_back can never overflow svector<CBlend*, MAX_BLENDED * MAX_CHANNELS>.
+			if (part_blends.size() >= kMaxPartBlends)
+			{
+				BlendSVecIt victim_it = part_blends.end();
+				for (BlendSVecIt it = part_blends.begin(); it != part_blends.end(); ++it)
+				{
+					CBlend* cand = *it;
+					if (!cand)
+						continue;
+					if (victim_it == part_blends.end())
+					{
+						victim_it = it;
+						continue;
+					}
+					const bool cand_falloff = (cand->blend_state() == CBlend::eFalloff);
+					const bool vic_falloff = ((*victim_it)->blend_state() == CBlend::eFalloff);
+					if (cand_falloff != vic_falloff)
+					{
+						if (cand_falloff)
+							victim_it = it;
+					}
+					else if (cand->blendAmount < (*victim_it)->blendAmount)
+					{
+						victim_it = it;
+					}
+				}
+
+				if (victim_it != part_blends.end())
+				{
+					CBlend* victim = *victim_it;
+					for (u32 i = 0; i < P->bones.size(); i++)
+					{
+						if ((*bones)[P->bones[i]])
+							Bone_Motion_Stop_IM((*bones)[P->bones[i]], victim);
+					}
+					part_blends.erase(victim_it);
+					evicted_dcb = GetBlendDestroyCallback();
+					if (evicted_dcb)
+						evicted = victim;
+					else
+						victim->set_free_state();
+				}
+			}
+		}
+
+		B = IBlend_Create();
+		if (B)
+		{
+			_DBG_SINGLE_USE_MARKER;
+			IBlendSetup(*B, part, channel, motion_ID, bMixing, blendAccrue, blendFalloff, Speed, noloop, Callback,
+			            CallbackParam);
+			for (u32 i = 0; i < P->bones.size(); i++)
+			{
+				if (!(*bones)[P->bones[i]])
+					Debug.fatal(DEBUG_INFO, "! MODEL: missing bone/wrong armature? : %s", *getDebugName());
+
+				Bone_Motion_Start_IM((*bones)[P->bones[i]], B);
+			}
+			if (part_blends.size() < kMaxPartBlends)
+			{
+				part_blends.push_back(B);
+			}
+			else
+			{
+				for (u32 i = 0; i < P->bones.size(); i++)
+					Bone_Motion_Stop_IM((*bones)[P->bones[i]], B);
+				B->set_free_state();
+				B = nullptr;
+			}
+		}
+	}
+
+	if (evicted && evicted_dcb)
 	{
-		if (!(*bones)[P->bones[i]])
-			Debug.fatal(DEBUG_INFO, "! MODEL: missing bone/wrong armature? : %s", *getDebugName());
-
-		Bone_Motion_Start_IM((*bones)[P->bones[i]], B);
+		evicted_dcb->BlendDestroy(*evicted);
+		xrCriticalSectionGuard guard(&UCalc_Mutex);
+		evicted->set_free_state();
 	}
-	blend_cycles[part].push_back(B);
+
 	return B;
 }
 
@@ -614,19 +713,25 @@ void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_ble
 
 	{
 		xrCriticalSectionGuard guard(&UCalc_Mutex);
-		BlendSVecIt I, E;
 		// Cycles
 		for (u16 part = 0; part < MAX_PARTS; part++)
 		{
 			if (nullptr == m_Partition->part(part))
 				continue;
-			I = blend_cycles[part].begin();
-			E = blend_cycles[part].end();
-			for (; I != E; I++)
+			BlendSVec& part_blends = blend_cycles[part];
+			for (BlendSVecIt I = part_blends.begin(); I != part_blends.end();)
 			{
+				if (!*I)
+				{
+					part_blends.erase(I);
+					continue;
+				}
 				CBlend& B = *(*I);
 				if (!b_force && B.dwFrame == RDEVICE.dwFrame)
+				{
+					++I;
 					continue;
+				}
 				B.dwFrame = RDEVICE.dwFrame;
 
 				const bool had_cb = (B.blend_state() == CBlend::eAccrue && B.Callback && B.stop_at_end_callback);
@@ -651,14 +756,14 @@ void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_ble
 					{
 						B.set_free_state();
 					}
-					blend_cycles[part].erase(I);
-					E = blend_cycles[part].end();
-					I--;
+					part_blends.erase(I);
+					continue;
 				}
 				else if (had_cb && !B.stop_at_end_callback && play_cbs.size() < MAX_BLENDED_POOL)
 				{
 					play_cbs.push_back({ cb_fn, &B });
 				}
+				++I;
 			}
 		}
 
@@ -689,19 +794,23 @@ void CKinematicsAnimated::LL_UpdateFxTracks(float dt)
 {
 	xrCriticalSectionGuard guard(&UCalc_Mutex);
 	// FX
-	BlendSVecIt I, E;
-	I = blend_fx.begin();
-	E = blend_fx.end();
-	for (; I != E; I++)
+	for (BlendSVecIt I = blend_fx.begin(); I != blend_fx.end();)
 	{
+		if (!*I)
+		{
+			blend_fx.erase(I);
+			continue;
+		}
 		CBlend& B = *(*I);
 		if (!B.stop_at_end_callback)
 		{
 			B.playing = FALSE;
+			++I;
 			continue;
 		}
 		//B.timeCurrent += dt*B.speed;
 		B.update_time(dt);
+		bool erased = false;
 		switch (B.blend_state())
 		{
 		case CBlend::eFREE_SLOT:
@@ -725,12 +834,13 @@ void CKinematicsAnimated::LL_UpdateFxTracks(float dt)
 				Bone_Motion_Stop((*bones)[B.bone_or_part], *I);
 				B.set_free_state();
 				blend_fx.erase(I);
-				E = blend_fx.end();
-				I--;
+				erased = true;
 			}
 			break;
 		default: NODEFAULT;
 		}
+		if (!erased)
+			++I;
 	}
 }
 
