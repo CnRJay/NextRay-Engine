@@ -6,6 +6,7 @@
 #include "r5_native_world_gi.h"
 #include "r5_volumetric_froxels.h"
 #include "r5_native_wind.h"
+#include "r5_native_tonemap.h"
 #include "r5_console.h"
 #include "r5_dxr.h"
 #include "r5_streamline.h"
@@ -113,8 +114,13 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		}
 	};
 
-	// Core deferred G-Buffer & Lighting RTs (formats matched 1:1 with R4)
-	const D3DFORMAT ldrFmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	// Core deferred G-Buffer & Lighting RTs (formats matched 1:1 with R4).
+	// Upgrade SDR scene RT chain to FP16 when unified modern tonemappers (r4_tonemap_mode 1..4) are active
+	// and combine_2_naa.ps exports un-tonemapped HDR output (@nextray_linear_out), preventing 8-bit clipping.
+	const bool needFp16Scene = (RImplementation.o.dx11_hdr10 != 0) ||
+		(ps_r4_tonemap_mode > 0 && CR5NativeTonemap::Instance().Combine2SupportsLinearOut());
+	m_sceneFp16 = needFp16Scene;
+	const D3DFORMAT ldrFmt = m_sceneFp16 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
 	createMappedRT(rt_Position,         r2_RT_P,              dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
 	createMappedRT(rt_Color,            r2_RT_albedo,         dwWidth, dwHeight, ldrFmt, true);
 	createMappedRT(rt_Accumulator,      r2_RT_accum,          dwWidth, dwHeight, D3DFMT_A16B16G16R16F, true);
@@ -131,8 +137,10 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 	createMappedRT(rt_Bloom_2, r2_RT_bloom2, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
 	if (isMain && RImplementation.o.dx11_hdr10)
 	{
-		const u32 halfW = std::max(dwWidth / 2u, 1u);
-		const u32 halfH = std::max(dwHeight / 2u, 1u);
+		const u32 dispW = DisplayWidth > 0 ? DisplayWidth : dwWidth;
+		const u32 dispH = DisplayHeight > 0 ? DisplayHeight : dwHeight;
+		const u32 halfW = std::max((dispW + 1u) / 2u, 1u);
+		const u32 halfH = std::max((dispH + 1u) / 2u, 1u);
 		createMappedRT(rt_HDR10_HalfRes[0], r4_RT_HDR10_halfres0, halfW, halfH, D3DFMT_A16B16G16R16F);
 		createMappedRT(rt_HDR10_HalfRes[1], r4_RT_HDR10_halfres1, halfW, halfH, D3DFMT_A16B16G16R16F);
 	}
@@ -153,8 +161,8 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		rt_smap_rain.create("$user$smap_rain", smapSize, smapSize, D3DFMT_D24S8);
 		if (smapSize <= 4096)
 			rt_smap_cache.create("$user$smap_cache", smapSize * 2, smapSize, D3DFMT_D24S8);
-		// 3D PDA UI is copied directly from the swapchain backbuffer, so keep rt_ui_pda at native display resolution and format
-		rt_ui_pda.create(r2_RT_ui, dispW, dispH, RImplementation.o.dx11_hdr10 ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8);
+		// 3D PDA UI is copied directly from the swapchain backbuffer, so keep rt_ui_pda at native display resolution and live swapchain format
+		rt_ui_pda.create(r2_RT_ui, dispW, dispH, xrDX12::CDx12Device::Instance().IsHdr10Active() ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8);
 		createMappedRT(rt_tempzb, "$user$temp_zb", dwWidth, dwHeight, D3DFMT_D24S8);
 		createMappedRT(rt_secondVP, r2_RT_secondVP, dwWidth, dwHeight, ldrFmt);
 
@@ -163,7 +171,7 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		const bool wantDlssRR = (ps_r4_native_graphics != 0 && ps_r4_upscaler == 2 && ps_r5_dlss_rr != 0 &&
 			CStreamlineManager::Instance().IsDlssRRSupported() &&
 			(ps_r5_dlss_rr == 2 || ps_r5_dxr != 0));
-		const DXGI_FORMAT ldrDxgiFmt = RImplementation.o.dx11_hdr10
+		const DXGI_FORMAT ldrDxgiFmt = m_sceneFp16
 			? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
 		m_transientPool.Init(dwWidth, dwHeight, dispW, dispH, ldrDxgiFmt, IsScaled(), wantDlssRR, wantAliasing);
 
@@ -1117,8 +1125,8 @@ void CRenderTarget::CreatePostUpscaleRTs()
 		return;
 	const u32 dispW = DisplayWidth > 0 ? DisplayWidth : Width;
 	const u32 dispH = DisplayHeight > 0 ? DisplayHeight : Height;
-	const D3DFORMAT ldrFmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
-	const DXGI_FORMAT ldrDxgiFmt = RImplementation.o.dx11_hdr10
+	const D3DFORMAT ldrFmt = m_sceneFp16 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	const DXGI_FORMAT ldrDxgiFmt = m_sceneFp16
 		? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
 	const bool scaled = IsScaled();
 
@@ -1173,7 +1181,7 @@ void CRenderTarget::RebuildTransientPool(bool aliasingOn, bool includeDlssRR)
 
 	const u32 dispW = DisplayWidth > 0 ? DisplayWidth : Width;
 	const u32 dispH = DisplayHeight > 0 ? DisplayHeight : Height;
-	const DXGI_FORMAT ldrDxgiFmt = RImplementation.o.dx11_hdr10
+	const DXGI_FORMAT ldrDxgiFmt = m_sceneFp16
 		? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
 	m_transientPool.Init(Width, Height, dispW, dispH, ldrDxgiFmt, IsScaled(), includeDlssRR, aliasingOn);
 	CreatePostUpscaleRTs();

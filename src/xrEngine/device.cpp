@@ -2133,7 +2133,10 @@ void CRenderDevice::FrameMove(bool bLatchShaderBus)
 	PROF_EVENT("Render: Frame Move", PROF_CAT(Rendering));
 
 	if (InterlockedExchange(&g_monitor_list_dirty, 0))
+	{
 		refresh_vid_monitor_list();
+		InterlockedExchange(&g_display_hdr_dirty, 1);
+	}
 
 	dwFrame++;
 	Core.dwFrame = dwFrame;

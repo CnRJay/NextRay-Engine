@@ -19,6 +19,7 @@
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
@@ -637,12 +638,22 @@ void CRender::EnsureMainRenderScale()
 			activeHdr10 ? "HDR10 (FP16 -> R10G10B10A2 PQ)" : "SDR (RGBA8)");
 	}
 
+	const bool needFp16Scene = (o.dx11_hdr10 != 0) ||
+		(ps_r4_tonemap_mode > 0 && CR5NativeTonemap::Instance().Combine2SupportsLinearOut());
+	const bool fp16SceneChanged = (m_lastNeedFp16Scene != needFp16Scene) ||
+		(TargetMain->IsSceneFp16() != needFp16Scene);
+	if (fp16SceneChanged && !hdr10Changed)
+	{
+		Msg("* [Tonemap DX12] Scene RT precision changed -> %s (r4_tonemap_mode=%d); rebuilding render targets.",
+			needFp16Scene ? "FP16 HDR" : "SDR RGBA8", ps_r4_tonemap_mode);
+	}
+
 	const bool wantAliasing = (ps_r5_transient_aliasing != 0);
 	const bool wantDlssRR = (ps_r4_native_graphics != 0 && ps_r4_upscaler == 2 && ps_r5_dlss_rr != 0 &&
 		CStreamlineManager::Instance().IsDlssRRSupported() &&
 		(ps_r5_dlss_rr == 2 || ps_r5_dxr != 0));
 
-	if (!hdr10Changed && TargetMain->Width == renderW && TargetMain->Height == renderH &&
+	if (!hdr10Changed && !fp16SceneChanged && TargetMain->Width == renderW && TargetMain->Height == renderH &&
 		TargetMain->DisplayWidth == dispW && TargetMain->DisplayHeight == dispH)
 	{
 		if (TargetMain->NeedsTransientPoolRebuild(wantAliasing, wantDlssRR))
@@ -665,7 +676,7 @@ void CRender::EnsureMainRenderScale()
 		Device.FlushRenderThread();
 	xrDX12::CDx12Device::Instance().FlushAllQueues();
 
-	if (!hdr10Changed)
+	if (!hdr10Changed && !fp16SceneChanged)
 	{
 		Msg("* [UPSCALER DX12] Rebuilding main render target for dynamic scale: %ux%u -> display %ux%u (mode=%d quality=%d)",
 			renderW, renderH, dispW, dispH, ps_r4_upscaler, ps_r4_upscaler_quality);
@@ -681,7 +692,7 @@ void CRender::EnsureMainRenderScale()
 	CDxrManagerDX12::Instance().ReleaseSizeResources();
 	CDxrManagerDX12::Instance().ReleaseGuideResources();
 
-	if (hdr10Changed && TargetSVP)
+	if ((hdr10Changed || fp16SceneChanged) && TargetSVP)
 	{
 		if (Target == TargetSVP)
 			Target = nullptr;
@@ -695,6 +706,7 @@ void CRender::EnsureMainRenderScale()
 	CR5VolumetricVfx::Instance().OnResize();
 	xr_delete(TargetMain);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
+	m_lastNeedFp16Scene = TargetMain ? TargetMain->IsSceneFp16() : false;
 	if (TargetSVP)
 		TargetSVP->rt_smap_depth = TargetMain->rt_smap_depth;
 	Target = TargetMain;
@@ -2041,7 +2053,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		if (o.ssfx_ice && !GMBase.RGraph.mapWater.empty())
 		{
 			static const shared_str rtNameTemp(r2_RT_ssfx_temp);
-			ref_rt& sceneColor = (o.dx11_hdr10 && Target->rt_Generic_2) ? Target->rt_Generic_2 : Target->rt_ssfx_temp;
+			ref_rt& sceneColor = (Target->IsSceneFp16() && Target->rt_Generic_2) ? Target->rt_Generic_2 : Target->rt_ssfx_temp;
 			Target->copy_rt(sceneColor, Target->rt_Color);
 			Target->copy_rt(Target->rt_ssfx_accum, Target->rt_Position);
 			RCache.override_Texture(rtNameTemp, sceneColor->pTexture);

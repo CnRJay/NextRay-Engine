@@ -112,6 +112,21 @@ public:
 	void ApplyFrameLatency(UINT maxLatency);
 	void WaitForFrameLatencyObject();
 	void NotifySwapChainPresented();
+	void DetectHdr10OutputSupport();
+	void ApplyHdr10MetaData(bool force = false);
+	void SyncHdr10Metadata();
+
+	bool  m_hdr10Active = false;
+	float m_hdr10MaxLuminance = 0.0f;
+	float m_hdr10MinLuminance = 0.0f;
+	float m_hdr10MaxFullFrameLuminance = 0.0f;
+	float m_hdr10RedPrimary[2]   = { 0.708f, 0.292f };
+	float m_hdr10GreenPrimary[2] = { 0.170f, 0.797f };
+	float m_hdr10BluePrimary[2]  = { 0.131f, 0.046f };
+	float m_hdr10WhitePoint[2]   = { 0.3127f, 0.3290f };
+	float m_lastMetaPeakNits = -1.0f;
+	float m_lastMetaPaperWhiteNits = -1.0f;
+	bool  m_lastMetaHdrActive = false;
 #elif defined(USE_DX10)
 public:
 	IDXGIAdapter*			m_pAdapter;	//	pD3D equivalent

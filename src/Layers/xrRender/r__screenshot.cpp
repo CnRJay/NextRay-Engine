@@ -2,6 +2,7 @@
 //#include "../../xrEngine/xr_effgamma.h"
 #include "xr_effgamma.h"
 #include "dxRenderDeviceRender.h"
+#include "xrRender_console.h"
 #include "../xrRender/tga.h"
 #include "../../xrEngine/xrImage_Resampler.h"
 
@@ -80,9 +81,11 @@ static ID3DTexture2D* HDR10ToSDR(ID3DResource* pSrcTexture, u32 size)
 		return NULL;
 	}
 
-	// SDR white is the UI brightness, highlights roll off above the knee
-	const float white_nits = ps_r4_hdr10_ui_nits, knee = 0.8f;
-	const float t_peak = (_max(ps_r4_hdr10_whitepoint_nits / white_nits, 1.f) - knee) / (1.f - knee);
+	// SDR white is diffuse paper white, highlights roll off above the knee up to effective peak nits
+	const float white_nits = GetEffectiveHdr10PaperWhiteNits();
+	const float peak_nits = _max(GetEffectiveHdr10PeakNits(), white_nits);
+	const float knee = 0.8f;
+	const float t_peak = (_max(peak_nits / white_nits, 1.f) - knee) / (1.f - knee);
 
 	// ST2084 PQ code -> linear (1 = SDR white); sqrt(linear) -> 8-bit 2.2 gamma, sqrt keeps precision in the darks
 	float lin[1024];

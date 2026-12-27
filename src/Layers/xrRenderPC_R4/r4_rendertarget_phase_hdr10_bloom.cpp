@@ -27,8 +27,17 @@ void CRenderTarget::phase_hdr10_bloom()
     float orig_w = float(Device.m_rt_view.dwWidth);
     float orig_h = float(Device.m_rt_view.dwHeight);
 
+#ifdef USE_DX12
+    float bloom_w = (rt_HDR10_HalfRes[0] && rt_HDR10_HalfRes[0]->dwWidth > 0)
+        ? float(rt_HDR10_HalfRes[0]->dwWidth)
+        : float(std::max((u32(orig_w) + 1u) / 2u, 1u));
+    float bloom_h = (rt_HDR10_HalfRes[0] && rt_HDR10_HalfRes[0]->dwHeight > 0)
+        ? float(rt_HDR10_HalfRes[0]->dwHeight)
+        : float(std::max((u32(orig_h) + 1u) / 2u, 1u));
+#else
     float bloom_w = floor(float(Device.m_rt_view.dwWidth)  / 2.0f);
     float bloom_h = floor(float(Device.m_rt_view.dwHeight) / 2.0f);
+#endif
 
     u32 Offset = 0;
 
@@ -81,7 +90,12 @@ void CRenderTarget::phase_hdr10_bloom()
         RCache.set_Geometry(g_combine);
 
         set_viewport_size(HW.pContext, orig_w, orig_h);
+#ifdef USE_DX12
+        const ref_rt& dstSceneRt = (isMain && IsScaled() && rt_scene_final) ? rt_scene_final : rt_Color;
+        u_setrt(dstSceneRt, NULL, NULL, NULL);
+#else
         u_setrt(rt_Color, NULL, NULL, NULL);
+#endif
         RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
     }
 

@@ -538,6 +538,7 @@ public:
 	void clearAllShaderOptions() { m_ShaderOptions.clear(); }
 	u64 ComputeShaderSettingsSignature() const;
 	float m_lastAppliedMipBias = 0.0f;
+	bool  m_lastNeedFp16Scene = false;
 
 protected:
 	virtual void ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer) override;

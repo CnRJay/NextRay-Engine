@@ -8,11 +8,12 @@
 #include <d3dx9.h>
 #ifdef USE_DX11
 # include <d3d11_4.h>
-# include <dxgi1_5.h>
+# include <dxgi1_6.h>
 #endif
 #pragma warning(default:4995)
 #include "../xrRender/HW.h"
 #include "../../xrEngine/XR_IOConsole.h"
+#include "../../xrEngine/MonitorList.h"
 #include "../../xrEngine/renderdoc_integration.h"
 #include "../../Include/xrAPI/xrAPI.h"
 #include "../xrRender/xrRender_console.h"
@@ -637,6 +638,9 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     IDXGISwapChain3* swapchain3;
     R_CHK(m_pSwapChain->QueryInterface(&swapchain3));
 
+    m_hdr10Active = false;
+    DetectHdr10OutputSupport();
+
     if (ps_r4_hdr10_on) {
         UINT color_space_supported = 0;
         R_CHK(swapchain3->CheckColorSpaceSupport(
@@ -645,6 +649,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
         if (color_space_supported & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) {
             R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
+            m_hdr10Active = true;
         } else {
             Log("HDR10 color space unsupported, failed to enable HDR10 output");
             R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
@@ -654,6 +659,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     }
 
     _RELEASE(swapchain3);
+    ApplyHdr10MetaData(true);
 
     R_CHK(pContext->QueryInterface(__uuidof(ID3DUserDefinedAnnotation), (void**)&pAnnotation));
 
@@ -740,6 +746,10 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     if (Core.ParamsData.test(ECoreParams::dxgi_old)) {
         Msg("* %s enabled", "dxgi-old");
         UpdateViews();
+#if defined(USE_DX11)
+    DetectHdr10OutputSupport();
+    ApplyHdr10MetaData(true);
+#endif
         size_t memory = Desc.DedicatedVideoMemory;
         Msg("*     Texture memory: %d M", memory / (1024 * 1024));
 
@@ -915,6 +925,137 @@ void CHW::WaitForFrameLatencyObject()
 void CHW::NotifySwapChainPresented()
 {
     m_bWaitableTokenHeld.store(false, std::memory_order_release);
+    SyncHdr10Metadata();
+}
+
+void CHW::DetectHdr10OutputSupport()
+{
+    IDXGIOutput* activeOut = nullptr;
+    if (m_pSwapChain)
+        m_pSwapChain->GetContainingOutput(&activeOut);
+    if (!activeOut && m_pOutput)
+    {
+        activeOut = m_pOutput;
+        activeOut->AddRef();
+    }
+    if (!activeOut)
+    {
+        g_hdr10_detected_max_luminance = 0.0f;
+        return;
+    }
+
+    IDXGIOutput6* out6 = nullptr;
+    if (SUCCEEDED(activeOut->QueryInterface(__uuidof(IDXGIOutput6), reinterpret_cast<void**>(&out6))) && out6)
+    {
+        DXGI_OUTPUT_DESC1 d1{};
+        if (SUCCEEDED(out6->GetDesc1(&d1)))
+        {
+            m_hdr10MaxLuminance = d1.MaxLuminance;
+            m_hdr10MinLuminance = d1.MinLuminance;
+            m_hdr10MaxFullFrameLuminance = d1.MaxFullFrameLuminance;
+            const bool validPrimaries =
+                (d1.RedPrimary[0] > 0.0f && d1.RedPrimary[1] > 0.0f &&
+                 d1.GreenPrimary[0] > 0.0f && d1.GreenPrimary[1] > 0.0f &&
+                 d1.BluePrimary[0] > 0.0f && d1.BluePrimary[1] > 0.0f &&
+                 d1.WhitePoint[0] > 0.0f && d1.WhitePoint[1] > 0.0f);
+            if (validPrimaries)
+            {
+                m_hdr10RedPrimary[0]   = d1.RedPrimary[0];
+                m_hdr10RedPrimary[1]   = d1.RedPrimary[1];
+                m_hdr10GreenPrimary[0] = d1.GreenPrimary[0];
+                m_hdr10GreenPrimary[1] = d1.GreenPrimary[1];
+                m_hdr10BluePrimary[0]  = d1.BluePrimary[0];
+                m_hdr10BluePrimary[1]  = d1.BluePrimary[1];
+                m_hdr10WhitePoint[0]   = d1.WhitePoint[0];
+                m_hdr10WhitePoint[1]   = d1.WhitePoint[1];
+            }
+            g_hdr10_detected_max_luminance = d1.MaxLuminance;
+            Msg("* [DX11] Output HDR10 EDID: MaxLum=%.0f nits, MaxFullFrame=%.0f nits, MinLum=%.4f nits, EffectivePeak=%.0f nits",
+                d1.MaxLuminance, d1.MaxFullFrameLuminance, d1.MinLuminance, GetEffectiveHdr10PeakNits());
+        }
+        out6->Release();
+    }
+    activeOut->Release();
+}
+
+void CHW::ApplyHdr10MetaData(bool force)
+{
+    if (!m_pSwapChain)
+        return;
+
+    IDXGISwapChain4* sc4 = nullptr;
+    if (FAILED(m_pSwapChain->QueryInterface(__uuidof(IDXGISwapChain4), reinterpret_cast<void**>(&sc4))) || !sc4)
+        return;
+
+    if (!m_hdr10Active)
+    {
+        if (force || m_lastMetaHdrActive)
+        {
+            sc4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+            m_lastMetaHdrActive = false;
+            m_lastMetaPeakNits = -1.0f;
+            m_lastMetaPaperWhiteNits = -1.0f;
+        }
+        sc4->Release();
+        return;
+    }
+
+    const float peakNits = GetEffectiveHdr10PeakNits();
+    const float paperWhiteNits = GetEffectiveHdr10PaperWhiteNits();
+    if (!force && m_lastMetaHdrActive &&
+        fabsf(peakNits - m_lastMetaPeakNits) < 0.5f &&
+        fabsf(paperWhiteNits - m_lastMetaPaperWhiteNits) < 0.5f)
+    {
+        sc4->Release();
+        return;
+    }
+
+    auto toChromaU16 = [](float v) -> UINT16
+    {
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        return static_cast<UINT16>(lroundf(v * 50000.0f));
+    };
+
+    DXGI_HDR_METADATA_HDR10 meta{};
+    meta.RedPrimary[0]   = toChromaU16(m_hdr10RedPrimary[0]);
+    meta.RedPrimary[1]   = toChromaU16(m_hdr10RedPrimary[1]);
+    meta.GreenPrimary[0] = toChromaU16(m_hdr10GreenPrimary[0]);
+    meta.GreenPrimary[1] = toChromaU16(m_hdr10GreenPrimary[1]);
+    meta.BluePrimary[0]  = toChromaU16(m_hdr10BluePrimary[0]);
+    meta.BluePrimary[1]  = toChromaU16(m_hdr10BluePrimary[1]);
+    meta.WhitePoint[0]   = toChromaU16(m_hdr10WhitePoint[0]);
+    meta.WhitePoint[1]   = toChromaU16(m_hdr10WhitePoint[1]);
+
+    const float minLum = (m_hdr10MinLuminance > 0.0f && m_hdr10MinLuminance < 10.0f) ? m_hdr10MinLuminance : 0.001f;
+    const float maxFallNits = (m_hdr10MaxFullFrameLuminance >= 80.0f)
+        ? std::min(m_hdr10MaxFullFrameLuminance, peakNits)
+        : std::min(paperWhiteNits, peakNits);
+
+    meta.MaxMasteringLuminance     = static_cast<UINT>(clampr(lroundf(peakNits), 100l, 10000l));
+    meta.MinMasteringLuminance     = static_cast<UINT>(clampr(lroundf(minLum * 10000.0f), 1l, 100000l));
+    meta.MaxContentLightLevel      = static_cast<UINT16>(clampr(lroundf(peakNits), 100l, 10000l));
+    meta.MaxFrameAverageLightLevel = static_cast<UINT16>(clampr(lroundf(maxFallNits), 10l, 10000l));
+
+    const HRESULT hr = sc4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(meta), &meta);
+    m_lastMetaHdrActive = true;
+    m_lastMetaPeakNits = peakNits;
+    m_lastMetaPaperWhiteNits = paperWhiteNits;
+    if (SUCCEEDED(hr))
+    {
+        Msg("* [DX11] HDR10 metadata applied (MaxLum=%u, MaxCLL=%u, MaxFALL=%u, PaperWhite=%.0f nits)",
+            meta.MaxMasteringLuminance, unsigned(meta.MaxContentLightLevel),
+            unsigned(meta.MaxFrameAverageLightLevel), paperWhiteNits);
+    }
+    sc4->Release();
+}
+
+void CHW::SyncHdr10Metadata()
+{
+    const bool displayChanged = (InterlockedExchange(&g_display_hdr_dirty, 0) != 0);
+    if (displayChanged)
+        DetectHdr10OutputSupport();
+    ApplyHdr10MetaData(displayChanged);
 }
 #endif
 
@@ -1028,6 +1169,10 @@ void CHW::Reset(HWND hwnd)
 #endif
 
     UpdateViews();
+#if defined(USE_DX11)
+    DetectHdr10OutputSupport();
+    ApplyHdr10MetaData(true);
+#endif
 
     /*
         // Windoze
@@ -1278,7 +1423,11 @@ void CHW::OnAppActivate()
             flags);
         m_bWaitableTokenHeld.store(false, std::memory_order_release);
         if (SUCCEEDED(hrResize))
+        {
             UpdateViews();
+            DetectHdr10OutputSupport();
+            ApplyHdr10MetaData(true);
+        }
         else
             Msg("! [CHW::OnAppActivate] ResizeBuffers failed hr=0x%08x removed=0x%08x",
                 hrResize, pDevice ? pDevice->GetDeviceRemovedReason() : E_FAIL);

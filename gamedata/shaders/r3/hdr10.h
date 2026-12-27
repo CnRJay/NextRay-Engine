@@ -55,11 +55,18 @@ uniform float4 hdr10_parameters7;
 uniform float4 hdr10_parameters8;
 uniform float4 hdr10_parameters9;
 uniform float4 hdr10_parameters10;
+uniform float4 hdr10_parameters11;
 
 #define HDR10_WHITEPOINT_NITS  (hdr10_parameters1.x)
 #define HDR10_UI_NITS_SCALAR   (hdr10_parameters1.y)
 #define HDR10_IS_ENABLED       (hdr10_parameters1.z != 0.0)
 #define HDR10_IS_RENDERING_PDA (hdr10_parameters1.w != 0.0)
+
+#define HDR10_PEAK_NITS              (max(hdr10_parameters11.x, HDR10_WHITEPOINT_NITS))
+#define HDR10_PAPER_WHITE_NITS       (max(hdr10_parameters11.y, 10.0))
+#define HDR10_UNIFIED_TONEMAP_MODE   (hdr10_parameters11.z)
+#define HDR10_EXTERNAL_SDR_TONEMAP   (hdr10_parameters11.w > 0.5)
+#define HDR10_HEADROOM               (max(HDR10_PEAK_NITS / HDR10_PAPER_WHITE_NITS, 1.0))
 
 #define HDR10_COLORSPACE    (hdr10_parameters2.x)
 #define HDR10_PDA_INTENSITY (hdr10_parameters2.y)
@@ -180,13 +187,13 @@ float3 HDR10_ApplyColorspaceTransform(float3 color, float3x3 xform)
 
 float3 HDR10_sRGBToLinear(float3 color)
 {
-	color = pow(max(color, 0.0), 2.2);
+	color = (color > 0.0) ? pow(max(color, 1e-6), 2.2) : 0.0;
 	return color;
 }
 
 float3 HDR10_LinearTosRGB(float3 color)
 {
-	color = pow(max(color, 0.0), 1.0 / 2.2);
+	color = (color > 0.0) ? pow(max(color, 1e-6), 1.0 / 2.2) : 0.0;
 	return color;
 }
 
@@ -199,9 +206,9 @@ float3 HDR10_ApplyST2084_PQ(float3 color_norm)
     static const float c1 = 3424.0 / 4096.0;
     static const float c2 = 2413.0 / 4096.0 * 32;
     static const float c3 = 2392.0 / 4096.0 * 32;
-    float3             cp = pow(max(color_norm, 0.0), m1);
+    float3             cp = (color_norm > 0.0) ? pow(max(color_norm, 1e-10), m1) : 0.0;
 
-    return pow((c1 + c2 * cp) / (1 + c3 * cp), m2);
+    return (color_norm > 0.0) ? pow(max((c1 + c2 * cp) / (1.0 + c3 * cp), 1e-6), m2) : 0.0;
 }
 
 // NOTE: the luminance weight vector is the y-component (2nd row) of the CIE XYZ matrix for RGB -> CIE XYZ
@@ -448,8 +455,7 @@ float3 HDR10_Tonemap_AgX_EOTF(float3 color)
 	color = mul(agx_output_xform, color);
 
 	// to linear sRGB
-	color = max(0, color);
-	color = pow(color, 2.2);
+	color = (color > 0.0) ? pow(max(color, 1e-6), 2.2) : 0.0;
 
 	return color;
 }
@@ -460,7 +466,8 @@ float3 HDR10_Tonemap_AgX_Look(float3 color, float3 slope, float3 power, float sa
 	float luma = HDR10_Luminance(color);
 
 	// ASC CDL
-	color = pow(max(color * slope, 0.0), power);
+	float3 sc = color * slope;
+	color = (sc > 0.0) ? pow(max(sc, 1e-6), power) : 0.0;
 	color = lerp(luma, color, saturation);
 
 	return color;
@@ -520,6 +527,138 @@ float3 HDR10_Tonemap_AgX_Punchy(float3 color)
 	color = HDR10_Tonemap_AgX_EOTF(color);
 
 	return saturate(color);
+}
+
+// ============================================================================
+// Unified SDR/HDR10 Tonemappers (r4_tonemap_mode: 1=AgX, 2=AgX Punchy,
+// 3=Khronos PBR Neutral, 4=ACES 2.0) with true peak/paper-white HDR headroom
+// ============================================================================
+
+// Smooth C1-continuous highlight roll-off above knee m into [m, headroom]
+float3 HDR10_ExpandHighlightHeadroom(float3 sceneLin, float3 baseSdr, float headroom)
+{
+	if (headroom <= 1.001)
+		return baseSdr;
+
+	float lumIn = max(HDR10_Luminance_Rec709(sceneLin), 0.0);
+	float lumBase = max(HDR10_Luminance_Rec709(baseSdr), 0.0);
+
+	// Anchor diffuse/midtones to baseSdr; smoothly expand bright highlights above diffuse into [1, headroom]
+	static const float knee = 0.55;
+	float excess = max(lumIn - knee, 0.0);
+	float span = max(headroom - knee, 0.001);
+	float lumHdr = (lumIn <= knee) ? lumBase : (knee + span * (excess / (excess + span)));
+	float blend = smoothstep(0.35, 1.15, lumIn);
+	float targetLum = lerp(lumBase, max(lumBase, lumHdr), blend);
+
+	// Preserve AgX/filmic hue while gently desaturating very bright speculars toward white
+	float3 scaled = baseSdr * (targetLum / max(lumBase, 1e-4));
+	float desat = saturate((targetLum - 1.0) / max(headroom * 1.25, 1.0));
+	scaled = lerp(scaled, targetLum.xxx, desat * 0.55);
+	return clamp(scaled, 0.0, headroom);
+}
+
+float3 HDR10_Tonemap_AgX_HDR(float3 color, float headroom, bool punchy)
+{
+	color = max(color, 0.0);
+	float3 sdr = punchy ? HDR10_Tonemap_AgX_Punchy(color) : HDR10_Tonemap_AgX_Normal(color);
+	return HDR10_ExpandHighlightHeadroom(color, sdr, headroom);
+}
+
+// Khronos PBR Neutral (exact spec at headroom == 1.0; extends linear diffuse & shoulder to headroom in HDR10)
+float3 HDR10_Tonemap_KhronosPBRNeutral(float3 color, float headroom)
+{
+	color = max(color, 0.0);
+	float H = max(headroom, 1.0);
+	float startCompression = (0.8 - 0.04) * H;
+	static const float desaturation = 0.15;
+
+	float x = min(color.r, min(color.g, color.b));
+	float offset = (x < 0.08) ? (x - 6.25 * x * x) : 0.04;
+	color = max(color - offset, 0.0);
+
+	float peak = max(color.r, max(color.g, color.b));
+	float3 result = color;
+	if (peak >= startCompression)
+	{
+		float d = H - startCompression;
+		float newPeak = H - d * d / (peak + d - startCompression);
+		float3 compressed = color * (newPeak / max(peak, 1e-5));
+		float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) / H + 1.0);
+		result = clamp(lerp(compressed, newPeak.xxx, g), 0.0, H);
+	}
+	return result;
+}
+
+// ACES 2.0 (AP1 gamut-inset + Michaelis-Menten peak-parameterized tone scale preserving 18% middle grey)
+float3 HDR10_Tonemap_ACES2(float3 color, float headroom)
+{
+	static const float3x3 kRec709ToAP1 = {
+		{ 0.61309740, 0.33952315, 0.04737945 },
+		{ 0.07019372, 0.91635388, 0.01345240 },
+		{ 0.02061559, 0.10956977, 0.86981464 }
+	};
+	static const float3x3 kAP1ToRec709 = {
+		{  1.70505099, -0.62179212, -0.08325887 },
+		{ -0.13025642,  1.14080474, -0.01054832 },
+		{ -0.02400336, -0.12896898,  1.15297234 }
+	};
+	// Subtle ACES 2.0 reach/gamut inset to eliminate ACES 1.x blue->purple & red->orange skew
+	static const float3x3 kAces2Inset = {
+		{ 0.92, 0.05, 0.03 },
+		{ 0.03, 0.94, 0.03 },
+		{ 0.03, 0.05, 0.92 }
+	};
+	static const float3x3 kAces2Outset = {
+		{  1.09131, -0.05647, -0.03484 },
+		{ -0.03382,  1.06794, -0.03412 },
+		{ -0.03402, -0.05656,  1.09058 }
+	};
+
+	color = max(color, 0.0);
+	float H = max(headroom, 1.0);
+
+	float3 ap1 = max(mul(kRec709ToAP1, color), 0.0);
+	ap1 = mul(kAces2Inset, ap1);
+
+	// Michaelis-Menten tone scale anchored at 18% middle grey: f(0.18) == 0.18 for all H >= 1
+	static const float g = 1.18;
+	static const float midGrey = 0.18;
+	float midPow = pow(midGrey, g);
+	float s = midPow * (H / midGrey - 1.0);
+
+	float3 xPow = (ap1 > 0.0) ? pow(max(ap1, 1e-6), g) : 0.0;
+	float3 mapped = H * xPow / (xPow + s);
+
+	// In SDR (H == 1), normalize softly against reference white so 1.0 linear reaches filmic peak (~0.88 sRGB);
+	// smoothly fade wScale -> 1.0 across H in [1.0, 1.5] so HDR10 has zero exposure discontinuity near peak_nits == paper_white_nits.
+	float wPow = pow(2.5, g);
+	float wScale = wPow / (wPow + s);
+	float effScale = lerp(wScale, 1.0, saturate((H - 1.0) / 0.5));
+	mapped = clamp(mapped / max(effScale, 1e-4), 0.0, H);
+
+	// Smooth path-to-white desaturation near peak luminance
+	float lum = dot(mapped, float3(0.2722287, 0.6740818, 0.0536895));
+	float desat = smoothstep(0.65 * H, 0.98 * H, lum) * 0.45;
+	mapped = lerp(mapped, lum.xxx, desat);
+
+	mapped = mul(kAces2Outset, mapped);
+	float3 rec709 = mul(kAP1ToRec709, mapped);
+	return clamp(rec709, 0.0, H);
+}
+
+float3 HDR10_Tonemap_Unified(float3 color, float headroom, float mode)
+{
+	float3 result = color;
+	if (mode < 1.5)
+		result = HDR10_Tonemap_AgX_HDR(color, headroom, false);
+	else if (mode < 2.5)
+		result = HDR10_Tonemap_AgX_HDR(color, headroom, true);
+	else if (mode < 3.5)
+		result = HDR10_Tonemap_KhronosPBRNeutral(color, headroom);
+	else
+		result = HDR10_Tonemap_ACES2(color, headroom);
+	return result;
 }
 
 /* --- Dispatch Functions --- */
@@ -601,7 +740,7 @@ float3 HDR10_ApplyColorGrading_Rec709(float3 color)
 	color = max(color + HDR10_BRIGHTNESS, 0.0);
 
 	// gamma
-	color = pow(color, HDR10_GAMMA_RCP);
+	color = (color > 0.0) ? pow(max(color, 1e-6), HDR10_GAMMA_RCP) : 0.0;
 
 	// exposure (gain)
 	color *= HDR10_EXPOSURE;
@@ -638,25 +777,46 @@ float3 HDR10_ToDisplay_World(float3 color)
 	// apply color grading in linear HDR sRGB
 	color = HDR10_ApplyColorGrading_Rec709(color);
 
-	// apply colorspace transform user selected
-	// color is now in target colorspace
-	color = HDR10_TransformColorspace_ToTarget(color);
+	float paperWhite = HDR10_PAPER_WHITE_NITS;
+	float headroom   = HDR10_HEADROOM;
 
-	// color is [0, inf) and linear in target colorspace
-	// tonemap since ST2084 PQ expects input values in [0, 1]
-	if (HDR10_USE_TONEMAP_MODE_LUMINANCE) {
-		color = HDR10_Tonemap_Luminance(color);
+	if (HDR10_UNIFIED_TONEMAP_MODE > 0.5)
+	{
+		// Unified modern tonemapper (AgX / AgX Punchy / Khronos PBR Neutral / ACES 2.0)
+		// Operates in linear Rec.709 with true HDR10 headroom = peak_nits / paper_white_nits
+		color = HDR10_Tonemap_Unified(color, headroom, HDR10_UNIFIED_TONEMAP_MODE);
+		color = HDR10_TransformColorspace_ToTarget(color);
+		color = HDR10_TransformColorspace_ToDisplay(color);
+	}
+	else
+	{
+		// Legacy r4_hdr10_tonemapper path (preserved for backward compatibility, upgraded with true HDR10 headroom)
+		float3 sceneRec709 = color;
+		color = HDR10_TransformColorspace_ToTarget(color);
 
-	} else if (HDR10_USE_TONEMAP_MODE_COLOR) {
-		color = HDR10_Tonemap_Color(color);
+		if (HDR10_USE_TONEMAP_MODE_LUMINANCE) {
+			color = HDR10_Tonemap_Luminance(color);
+		} else if (HDR10_USE_TONEMAP_MODE_COLOR) {
+			color = HDR10_Tonemap_Color(color);
+		}
+
+		if (headroom > 1.001)
+		{
+			float lumIn   = max(HDR10_Luminance_Rec709(sceneRec709), 0.0);
+			float lumBase = max(HDR10_Luminance(color), 0.0);
+			float span    = max(headroom - 0.55, 0.001);
+			float excess  = max(lumIn - 0.55, 0.0);
+			float lumHdr  = (lumIn <= 0.55) ? lumBase : (0.55 + span * (excess / (excess + span)));
+			float targetL = lerp(lumBase, max(lumBase, lumHdr), smoothstep(0.35, 1.15, lumIn));
+			color *= targetL / max(lumBase, 1e-4);
+		}
+
+		color = HDR10_TransformColorspace_ToDisplay(color);
 	}
 
-	// apply colorspace transfrom from user colorspace to display colorspace
-	color = HDR10_TransformColorspace_ToDisplay(color);
-
-	// ST2084 curve operates on normalized luminance (unitless, but 1.0 from tonemapper -> HDR_WHITEPOINT_NITS (cd/m2), normalized by ST2084 peak cd/m2)
+	// ST.2084 PQ: diffuse 1.0 -> paper_white_nits, peak highlights -> peak_nits (headroom * paper_white_nits)
 	static const float st2084_max_nits = 10000.0;
-	color = HDR10_WHITEPOINT_NITS * color / st2084_max_nits;
+	color = clamp(color, 0.0, headroom) * (paperWhite / st2084_max_nits);
 	color = HDR10_ApplyST2084_PQ(color);
 
 	return color;

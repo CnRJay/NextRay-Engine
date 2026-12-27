@@ -6,6 +6,7 @@
 #include "../xrRenderPC_R5/r5_fsr3.h"
 #include "../xrRenderPC_R5/r5_console.h"
 #include "../../xrCore/profiler.h"
+#include "../../xrEngine/MonitorList.h"
 
 extern int ps_r4_hdr10_on;
 
@@ -202,18 +203,128 @@ namespace xrDX12
 	void CDx12Device::DetectHdr10OutputSupport()
 	{
 		m_hdr10Supported = false;
-		if (!m_output)
+		m_hdr10Output = {};
+
+		ComPtr<IDXGIOutput> activeOut;
+		if (m_swapChain)
+			m_swapChain->GetContainingOutput(&activeOut);
+		if (!activeOut)
+			activeOut = m_output;
+		if (!activeOut)
+		{
+			g_hdr10_detected_max_luminance = 0.0f;
 			return;
+		}
+
 		ComPtr<IDXGIOutput6> out6;
-		if (SUCCEEDED(m_output.As(&out6)) && out6)
+		if (SUCCEEDED(activeOut.As(&out6)) && out6)
 		{
 			DXGI_OUTPUT_DESC1 d1{};
 			if (SUCCEEDED(out6->GetDesc1(&d1)))
 			{
 				m_hdr10Supported = (d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
-				Msg("* [DX12] Output HDR10 capable: %s (MaxLuminance=%.0f nits)",
-					m_hdr10Supported ? "YES" : "NO", d1.MaxLuminance);
+				m_hdr10Output.maxLuminance = d1.MaxLuminance;
+				m_hdr10Output.minLuminance = d1.MinLuminance;
+				m_hdr10Output.maxFullFrameLuminance = d1.MaxFullFrameLuminance;
+				const bool validPrimaries =
+					(d1.RedPrimary[0] > 0.0f && d1.RedPrimary[1] > 0.0f &&
+					 d1.GreenPrimary[0] > 0.0f && d1.GreenPrimary[1] > 0.0f &&
+					 d1.BluePrimary[0] > 0.0f && d1.BluePrimary[1] > 0.0f &&
+					 d1.WhitePoint[0] > 0.0f && d1.WhitePoint[1] > 0.0f);
+				if (validPrimaries)
+				{
+					m_hdr10Output.redPrimary[0]   = d1.RedPrimary[0];
+					m_hdr10Output.redPrimary[1]   = d1.RedPrimary[1];
+					m_hdr10Output.greenPrimary[0] = d1.GreenPrimary[0];
+					m_hdr10Output.greenPrimary[1] = d1.GreenPrimary[1];
+					m_hdr10Output.bluePrimary[0]  = d1.BluePrimary[0];
+					m_hdr10Output.bluePrimary[1]  = d1.BluePrimary[1];
+					m_hdr10Output.whitePoint[0]   = d1.WhitePoint[0];
+					m_hdr10Output.whitePoint[1]   = d1.WhitePoint[1];
+					m_hdr10Output.hasPrimaries    = true;
+				}
+				g_hdr10_detected_max_luminance = d1.MaxLuminance;
+				Msg("* [DX12] Output HDR10 capable: %s (MaxLum=%.0f nits, MaxFullFrame=%.0f nits, MinLum=%.4f nits, EffectivePeak=%.0f nits)",
+					m_hdr10Supported ? "YES" : "NO",
+					d1.MaxLuminance, d1.MaxFullFrameLuminance, d1.MinLuminance,
+					GetEffectiveHdr10PeakNits());
 			}
+		}
+	}
+
+	void CDx12Device::ApplyHdr10MetaData(bool force)
+	{
+		if (!m_swapChain)
+			return;
+
+		if (!m_hdr10Active)
+		{
+			if (force || m_lastMetaHdrActive)
+			{
+				m_swapChain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+				m_lastMetaHdrActive = false;
+				m_lastMetaPeakNits = -1.0f;
+				m_lastMetaPaperWhiteNits = -1.0f;
+			}
+			return;
+		}
+
+		const float peakNits = GetEffectiveHdr10PeakNits();
+		const float paperWhiteNits = GetEffectiveHdr10PaperWhiteNits();
+		if (!force && m_lastMetaHdrActive &&
+			std::fabs(peakNits - m_lastMetaPeakNits) < 0.5f &&
+			std::fabs(paperWhiteNits - m_lastMetaPaperWhiteNits) < 0.5f)
+		{
+			return;
+		}
+
+		auto toChromaU16 = [](float v) -> UINT16
+		{
+			const float clamped = std::clamp(v, 0.0f, 1.0f);
+			return static_cast<UINT16>(std::lround(clamped * 50000.0f));
+		};
+
+		DXGI_HDR_METADATA_HDR10 meta{};
+		// BT.2020 mastering primaries fallback if EDID omits primaries
+		const float* rP = m_hdr10Output.redPrimary;
+		const float* gP = m_hdr10Output.greenPrimary;
+		const float* bP = m_hdr10Output.bluePrimary;
+		const float* wP = m_hdr10Output.whitePoint;
+		meta.RedPrimary[0]   = toChromaU16(rP[0]);
+		meta.RedPrimary[1]   = toChromaU16(rP[1]);
+		meta.GreenPrimary[0] = toChromaU16(gP[0]);
+		meta.GreenPrimary[1] = toChromaU16(gP[1]);
+		meta.BluePrimary[0]  = toChromaU16(bP[0]);
+		meta.BluePrimary[1]  = toChromaU16(bP[1]);
+		meta.WhitePoint[0]   = toChromaU16(wP[0]);
+		meta.WhitePoint[1]   = toChromaU16(wP[1]);
+
+		// Per DXGI_HDR_METADATA_HDR10 spec:
+		// MaxMasteringLuminance is in whole nits; MinMasteringLuminance is in 0.0001 nits (nits * 10000).
+		const float minLum = (m_hdr10Output.minLuminance > 0.0f && m_hdr10Output.minLuminance < 10.0f)
+			? m_hdr10Output.minLuminance : 0.001f;
+		const float maxFallNits = (m_hdr10Output.maxFullFrameLuminance >= 80.0f)
+			? std::min(m_hdr10Output.maxFullFrameLuminance, peakNits)
+			: std::min(paperWhiteNits, peakNits);
+
+		meta.MaxMasteringLuminance     = static_cast<UINT>(std::clamp(std::lround(peakNits), 100l, 10000l));
+		meta.MinMasteringLuminance     = static_cast<UINT>(std::clamp(std::lround(minLum * 10000.0f), 1l, 100000l));
+		meta.MaxContentLightLevel      = static_cast<UINT16>(std::clamp(std::lround(peakNits), 100l, 10000l));
+		meta.MaxFrameAverageLightLevel = static_cast<UINT16>(std::clamp(std::lround(maxFallNits), 10l, 10000l));
+
+		const HRESULT hr = m_swapChain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(meta), &meta);
+		m_lastMetaHdrActive = true;
+		m_lastMetaPeakNits = peakNits;
+		m_lastMetaPaperWhiteNits = paperWhiteNits;
+		if (SUCCEEDED(hr))
+		{
+			Msg("* [DX12] HDR10 metadata applied (MaxLum=%u, MaxCLL=%u, MaxFALL=%u, PaperWhite=%.0f nits)",
+				meta.MaxMasteringLuminance, unsigned(meta.MaxContentLightLevel),
+				unsigned(meta.MaxFrameAverageLightLevel), paperWhiteNits);
+		}
+		else
+		{
+			Msg("~ [DX12] SetHDRMetaData returned hr=0x%08X (non-fatal)", unsigned(hr));
 		}
 	}
 
@@ -241,18 +352,28 @@ namespace xrDX12
 					unsigned(m_backBufferFormat));
 			}
 		}
+		ApplyHdr10MetaData(true);
 	}
 
 	void CDx12Device::SyncHdr10State()
 	{
 		if (!m_device || !m_swapChain || m_frameActive.load(std::memory_order_acquire))
 			return;
+
+		const bool displayChanged = (InterlockedExchange(&g_display_hdr_dirty, 0) != 0);
+		if (displayChanged)
+			DetectHdr10OutputSupport();
+
 		const bool wantHdr10 = (ps_r4_hdr10_on != 0) && m_hdr10Supported;
 		const DXGI_FORMAT desiredFmt = wantHdr10 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
 		if (desiredFmt != m_backBufferFormat || wantHdr10 != m_hdr10Active)
 		{
 			m_backBufferFormat = desiredFmt;
 			Resize(m_width, m_height, m_windowed);
+		}
+		else
+		{
+			ApplyHdr10MetaData(displayChanged);
 		}
 	}
 
@@ -1013,6 +1134,8 @@ namespace xrDX12
 				mi.rcMonitor.left, mi.rcMonitor.top, monW, monH,
 				SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 		}
+		DetectHdr10OutputSupport();
+		ApplyHdr10MetaData(true);
 		return true;
 	}
 

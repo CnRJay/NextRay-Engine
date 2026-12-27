@@ -15,6 +15,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
@@ -2793,7 +2794,7 @@ void CRenderTarget::phase_combine()
 	}
 
 	// 4b4. Native Compute 6-Mip Karis Dual-Kawase Bloom (additive onto rt_Generic_0) OR SSS Bloom OR legacy PP Bloom fallback
-	const bool hdr10_bloom_active = (isMain && !_menu_pp && RImplementation.o.dx11_hdr10 && !isScaledMain && ps_r4_hdr10_bloom_on != 0);
+	const bool hdr10_bloom_active = (isMain && !_menu_pp && RImplementation.o.dx11_hdr10 && ps_r4_hdr10_bloom_on != 0);
 	if (native_bloom_active)
 	{
 		if (rt_ssfx_bloom1)
@@ -3216,14 +3217,18 @@ void CRenderTarget::phase_combine()
 	// Note: True PIP / 3DSS capture maps are cleared after 5b/5c Frame Generation (below) so
 	// phase_svp_lens_motion() can still draw mapScopeHUDSorted into NativeUpscaleMV.
 
-	// 5. Final Combine 2 + Tonemapping (routes through rt_scene_final/rt_Color -> phase_pp when active or in HDR10)
+	// 5. Final Combine 2 + Tonemapping (routes through rt_scene_final/rt_Color -> phase_pp / r5_native_tonemap when active or in HDR10)
 	// In HDR10 mode, phase_pp() runs postprocess.ps which performs HDR10_ToDisplay_World (grading, tonemap, BT.2020, ST.2084 PQ).
 	const bool hdr10_output = (RImplementation.o.dx11_hdr10 != 0);
 	const bool run_engine_pp = (isMain && s_postprocess && (isScaledMain ? rt_scene_final != nullptr : rt_Color != nullptr) &&
 		(hdr10_output || (!_menu_pp && (u_need_PP() || RImplementation.m_bMakeAsyncSS))));
+	const bool run_sdr_native_tonemap = (isMain && !_menu_pp && !hdr10_output && ps_r4_tonemap_mode > 0 &&
+		(isScaledMain ? rt_scene_final != nullptr : rt_Color != nullptr) &&
+		CR5NativeTonemap::Instance().IsReadyForSdrTonemap());
+	const bool combine2_to_offscreen = (run_engine_pp || run_sdr_native_tonemap);
 	if (isScaledMain)
 	{
-		if (run_engine_pp)
+		if (combine2_to_offscreen)
 		{
 			BeginSceneFinalAliasedUse();
 			u_setrt(rt_scene_final, nullptr, nullptr, HW.secret_pBaseZB);
@@ -3233,7 +3238,7 @@ void CRenderTarget::phase_combine()
 	}
 	else
 	{
-		if (run_engine_pp)
+		if (combine2_to_offscreen)
 			u_setrt(rt_Color, nullptr, nullptr, baseZB);
 		else
 			u_setrt(Width, Height, baseRT, nullptr, nullptr, baseZB);
@@ -3301,22 +3306,37 @@ void CRenderTarget::phase_combine()
 		RCache.set_c("tnmp_gamma", ps_r2_tnmp_gamma);
 		RCache.set_c("tnmp_onoff", ps_r2_tnmp_onoff);
 
+		struct SExternalSdrTonemapGuard
+		{
+			int prev;
+			explicit SExternalSdrTonemapGuard(bool active) : prev(g_r5_external_sdr_tonemap_active)
+			{
+				g_r5_external_sdr_tonemap_active = active ? 1 : 0;
+			}
+			~SExternalSdrTonemapGuard() { g_r5_external_sdr_tonemap_active = prev; }
+		} extSdrTonemapGuard(run_sdr_native_tonemap);
+
 		RCache.set_Geometry(g_aa_AA);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
-	// HDR10 post-combine bloom and lens flare passes (sample rt_Generic_0, write rt_Color before HDR10_ToDisplay_World)
-	if (isMain && !_menu_pp && hdr10_output && !isScaledMain && rt_Color && rt_Generic_0 && rt_HDR10_HalfRes[0] && rt_HDR10_HalfRes[1])
+	// HDR10 post-combine bloom and lens flare passes (display-res rt_scene_final/rt_scene_aa under DLSS/FSR,
+	// or rt_Color/rt_Generic_0 at native res; runs before HDR10_ToDisplay_World in phase_pp)
 	{
-		if (ps_r4_hdr10_bloom_on && s_hdr10_bloom_downsample && s_hdr10_bloom_blur && s_hdr10_bloom_upsample)
+		const ref_rt& hdr10SceneDst = isScaledMain ? rt_scene_final : rt_Color;
+		const ref_rt& hdr10SceneSrc = isScaledMain ? rt_scene_aa : rt_Generic_0;
+		if (isMain && !_menu_pp && hdr10_output && hdr10SceneDst && hdr10SceneSrc && rt_HDR10_HalfRes[0] && rt_HDR10_HalfRes[1])
 		{
-			copy_rt(rt_Generic_0, rt_Color);
-			phase_hdr10_bloom();
-		}
-		if (ps_r4_hdr10_flare_on && s_hdr10_lens_flare_downsample && s_hdr10_lens_flare_fgen && s_hdr10_lens_flare_blur && s_hdr10_lens_flare_upsample)
-		{
-			copy_rt(rt_Generic_0, rt_Color);
-			phase_hdr10_lens_flare();
+			if (ps_r4_hdr10_bloom_on && s_hdr10_bloom_downsample && s_hdr10_bloom_blur && s_hdr10_bloom_upsample)
+			{
+				copy_rt(hdr10SceneSrc, hdr10SceneDst);
+				phase_hdr10_bloom();
+			}
+			if (ps_r4_hdr10_flare_on && s_hdr10_lens_flare_downsample && s_hdr10_lens_flare_fgen && s_hdr10_lens_flare_blur && s_hdr10_lens_flare_upsample)
+			{
+				copy_rt(hdr10SceneSrc, hdr10SceneDst);
+				phase_hdr10_lens_flare();
+			}
 		}
 	}
 
@@ -3325,6 +3345,26 @@ void CRenderTarget::phase_combine()
 		g_pGamePersistent->Environment().RenderFlares();
 
 	phase_bus(ShaderBus::stage_post);
+
+	// Wave 5.4a: Unified SDR Tonemapper (r4_tonemap_mode 1..4) via SM 6.6 Bindless r5_native_tonemap.hlsl.
+	// Auto-bypassed if an MO2 mod overrides combine_2_naa.ps without @nextray_linear_out.
+	if (run_sdr_native_tonemap)
+	{
+		const ref_rt& sceneDstRt = isScaledMain ? rt_scene_final : rt_Color;
+		const ref_rt& sceneScratchRt = isScaledMain ? rt_scene_aa : rt_Generic_0;
+		const u32 tmW = isScaledMain ? DisplayWidth : Width;
+		const u32 tmH = isScaledMain ? DisplayHeight : Height;
+		if (!run_engine_pp)
+		{
+			if (!CR5NativeTonemap::Instance().ApplySdrTonemapToBackBuffer(rtPtr(sceneDstRt), tmW, tmH, ps_r4_tonemap_mode))
+				phase_copy_to_backbuffer(sceneDstRt);
+		}
+		else if (sceneScratchRt)
+		{
+			copy_rt(sceneScratchRt, sceneDstRt);
+			CR5NativeTonemap::Instance().ApplySdrTonemapToRt(rtPtr(sceneScratchRt), rtPtr(sceneDstRt), tmW, tmH, ps_r4_tonemap_mode);
+		}
+	}
 
 	// Engine Post-Process (radiation noise, psi/concussion duality, hit/bleed tint, blowout color maps) -> Backbuffer
 	if (run_engine_pp)
@@ -3346,6 +3386,15 @@ void CRenderTarget::phase_combine()
 				RCache.override_Texture(s_rtNameSceneAA, rt_Generic_0->pTexture);
 		}
 		phase_pp();
+	}
+
+	// Wave 5.4a: Split HDR10 visual calibration checkerboard (r4_hdr10_calibrate 1), rendered onto HDR10 backbuffer
+	// before 2D UI & ImGui so console remains legible while tuning r4_hdr10_paper_white_nits & r4_hdr10_peak_nits.
+	if (isMain && hdr10_output && ps_r4_hdr10_calibrate != 0)
+	{
+		const u32 calW = DisplayWidth > 0 ? DisplayWidth : Width;
+		const u32 calH = DisplayHeight > 0 ? DisplayHeight : Height;
+		CR5NativeTonemap::Instance().RenderHdr10Calibration(calW, calH);
 	}
 
 	if (isScaledMain)
@@ -4430,8 +4479,8 @@ void CRenderTarget::phase_ssfx_taa()
 		uin.dlssPreset = ps_r4_dlss_preset;
 		uin.sharpness = clampr(ps_r4_native_rcas_sharpness, 0.0f, 1.0f);
 		uin.isSVP = isSVPPass;
-		// Matches DX11 (rendertarget_phase_smaa.cpp): FP16 linear/HDR when HDR10 is active, SDR RGBA8 otherwise.
-		uin.isHDR = (RImplementation.o.dx11_hdr10 != 0);
+		// Match actual RT format: FP16 HDR when HDR10 or unified SDR tonemapper FP16 scene chain is active, RGBA8 otherwise.
+		uin.isHDR = IsSceneFp16();
 		uin.resetHistory = m_taa_seed_history;
 
 		const u32 vendorId = xrDX12::CDx12Device::Instance().GetCaps().vendorId;
@@ -4454,7 +4503,7 @@ void CRenderTarget::phase_ssfx_taa()
 		return;
 
 	const bool prevFrameJustCreated = (!rt_ssfx_prev_frame || !rt_ssfx_prev_frame->pSurface);
-	const D3DFORMAT ldrFmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	const D3DFORMAT ldrFmt = IsSceneFp16() ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
 	if (!EnsureLazyRT(rt_ssfx_taa,        r2_RT_ssfx_taa,        Width, Height, D3DFMT_A16B16G16R16F, false) ||
 		!EnsureLazyRT(rt_ssfx_prev_frame, r2_RT_ssfx_prev_frame, Width, Height, ldrFmt,               false))
 		return;

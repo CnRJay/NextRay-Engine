@@ -17,6 +17,7 @@
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
@@ -411,6 +412,7 @@ void CRender::destroy()
 	CR5PhysicalSky::Instance().Destroy();
 	CR5EpipolarShafts::Instance().Destroy();
 	CR5GravLensing::Instance().Destroy();
+	CR5NativeTonemap::Instance().Destroy();
 	CR5VolumetricVfx::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
@@ -439,6 +441,7 @@ void CRender::initializeTargets()
 	if (ps_r4_native_graphics && ps_r4_upscaler >= 2)
 		CNativeUpscalerManager::Instance().ComputeOptimalRenderExtent(ps_r4_upscaler, ps_r4_upscaler_quality, dispW, dispH, renderW, renderH);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
+	m_lastNeedFp16Scene = TargetMain ? TargetMain->IsSceneFp16() : false;
 	Target = TargetMain;
 	Target->SetActive();
 	Target->SwitchToDisplayResolution();
@@ -472,6 +475,7 @@ void CRender::reset_begin()
 	CR5PhysicalSky::Instance().OnDeviceReset();
 	CR5EpipolarShafts::Instance().OnDeviceReset();
 	CR5GravLensing::Instance().OnDeviceReset();
+	CR5NativeTonemap::Instance().OnDeviceReset();
 	CR5VolumetricVfx::Instance().OnDeviceReset();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;

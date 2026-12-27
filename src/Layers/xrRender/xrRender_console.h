@@ -236,7 +236,33 @@ extern ECORE_API float ps_r2_tnmp_onoff; // r2-only
 extern ECORE_API float ps_r4_full_detail_distance_scale; // r4-only
 
 /* --- HDR10 parameters --- */
-extern ECORE_API float ps_r4_hdr10_whitepoint_nits; // r4-only
+extern ECORE_API float ps_r4_hdr10_paper_white_nits; // BT.2408 diffuse paper white (default 203 nits)
+extern ECORE_API float ps_r4_hdr10_whitepoint_nits;  // legacy alias kept in sync with ps_r4_hdr10_paper_white_nits
+extern ECORE_API float ps_r4_hdr10_peak_nits;        // 0 = auto from IDXGIOutput6::GetDesc1().MaxLuminance (fallback 1000)
+extern ECORE_API int   ps_r4_hdr10_calibrate;        // 0/1: split HDR10 visual calibration checkerboard
+extern ECORE_API int   ps_r4_tonemap_mode;           // 0=Legacy/Mod, 1=AgX, 2=AgX Punchy, 3=Khronos PBR Neutral, 4=ACES 2.0
+extern ECORE_API float g_hdr10_detected_max_luminance; // EDID MaxLuminance from IDXGIOutput6::GetDesc1()
+extern ECORE_API int   g_r5_external_sdr_tonemap_active; // 1 while R5 runs r5_native_tonemap.hlsl after combine_2
+
+inline float GetEffectiveHdr10PaperWhiteNits()
+{
+	float pw = ps_r4_hdr10_paper_white_nits;
+	if (pw < 10.0f) pw = 10.0f;
+	if (pw > 10000.0f) pw = 10000.0f;
+	return pw;
+}
+
+inline float GetEffectiveHdr10PeakNits()
+{
+	const float pw = GetEffectiveHdr10PaperWhiteNits();
+	float peak = (ps_r4_hdr10_peak_nits > 0.0f)
+		? ps_r4_hdr10_peak_nits
+		: ((g_hdr10_detected_max_luminance >= 80.0f) ? g_hdr10_detected_max_luminance : 1000.0f);
+	if (peak < pw) peak = pw;
+	if (peak > 10000.0f) peak = 10000.0f;
+	return peak;
+}
+
 extern ECORE_API float ps_r4_hdr10_ui_nits; 		// r4-only
 extern ECORE_API int   ps_r4_hdr10_pda;  			// r4-only (NOTE: this is a hack to not double HDR tonemap the 3D PDA)
 extern ECORE_API int   ps_r4_hdr10_on; 			  	// r4-only

@@ -5,14 +5,12 @@
 #include "dx12_shader.h"
 #include "dx12_pso_cache.h"
 #include "dx12_state.h"
+#include "../xrRender/xrRender_console.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
-
-extern float ps_r4_hdr10_whitepoint_nits;
-extern float ps_r4_hdr10_ui_nits;
 
 namespace xrDX12
 {
@@ -855,9 +853,9 @@ namespace xrDX12
 		float hdrTPeakSqInv = 1.0f;
 		if (isHdr10Pq)
 		{
-			const float whiteNits = std::max(ps_r4_hdr10_ui_nits, 1.0f);
-			const float wpNits = std::max(ps_r4_hdr10_whitepoint_nits, whiteNits);
-			const float tPeak = (std::max(wpNits / whiteNits, 1.0f) - kHdrKnee) / (1.0f - kHdrKnee);
+			const float whiteNits = GetEffectiveHdr10PaperWhiteNits();
+			const float peakNits  = std::max(GetEffectiveHdr10PeakNits(), whiteNits);
+			const float tPeak = (std::max(peakNits / whiteNits, 1.0f) - kHdrKnee) / (1.0f - kHdrKnee);
 			hdrTPeakSqInv = 1.0f / std::max(tPeak * tPeak, 1.0f);
 			for (uint32_t i = 0; i < 1024; ++i)
 			{

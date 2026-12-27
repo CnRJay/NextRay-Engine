@@ -416,7 +416,13 @@ Fvector4 ps_ssfx_dev_2 = { 0.0f, 0.0f, 0.0f, 0.0f };
 Fvector4 ps_ssfx_dev_3 = { 0.0f, 0.0f, 0.0f, 0.0f };
 
 // HDR10 parameters
-float ps_r4_hdr10_whitepoint_nits = 400.0f; // r4-only, default = 400 nits
+float ps_r4_hdr10_paper_white_nits      = 203.0f; // BT.2408 diffuse white reference (default = 203 nits)
+float ps_r4_hdr10_whitepoint_nits       = 203.0f; // legacy alias synced with ps_r4_hdr10_paper_white_nits
+float ps_r4_hdr10_peak_nits             = 0.0f;   // 0 = auto from IDXGIOutput6::GetDesc1().MaxLuminance (fallback 1000)
+int   ps_r4_hdr10_calibrate             = 0;      // 0/1 visual HDR10 calibration checkerboard
+int   ps_r4_tonemap_mode                = 0;      // 0=Legacy/Mod, 1=AgX, 2=AgX Punchy, 3=Khronos PBR Neutral, 4=ACES 2.0
+float g_hdr10_detected_max_luminance    = 0.0f;   // updated by DX11/DX12 IDXGIOutput6 detection
+int   g_r5_external_sdr_tonemap_active  = 0;      // set while R5 runs r5_native_tonemap.hlsl after combine_2
 float ps_r4_hdr10_ui_nits         = 400.0f; // r4-only, default = 400 nits
 float ps_r4_hdr10_pda_intensity   = 1.0f;   // r4-only, default = 1.0x
 int   ps_r4_hdr10_pda             = 0;	    // r4-only (NOTE: this is a hack to not double HDR tonemap the 3D PDA)
@@ -1797,7 +1803,43 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Float, "r4_full_detail_distance_scale", &ps_r4_full_detail_distance_scale, 0.1f, 1.0f);
 
-    CMD4(CCC_Float,   "r4_hdr10_whitepoint_nits", &ps_r4_hdr10_whitepoint_nits,  10.0f, 10000.0f);
+	// HDR10 paper white (primary cvar) + legacy r4_hdr10_whitepoint_nits synced alias (does not duplicate-save to user.ltx)
+	class CCC_Hdr10PaperWhite : public CCC_Float
+	{
+	public:
+		CCC_Hdr10PaperWhite(LPCSTR N, float* V, float _min, float _max)
+			: CCC_Float(N, V, _min, _max) {}
+		virtual void Execute(LPCSTR args) override
+		{
+			CCC_Float::Execute(args);
+			ps_r4_hdr10_whitepoint_nits = ps_r4_hdr10_paper_white_nits;
+		}
+	};
+	class CCC_Hdr10WhitepointAlias : public CCC_Float
+	{
+	public:
+		CCC_Hdr10WhitepointAlias(LPCSTR N, float* V, float _min, float _max)
+			: CCC_Float(N, V, _min, _max) {}
+		virtual void Execute(LPCSTR args) override
+		{
+			CCC_Float::Execute(args);
+			ps_r4_hdr10_whitepoint_nits = ps_r4_hdr10_paper_white_nits;
+		}
+		virtual void Save(IWriter* /*F*/) override {}
+	};
+	class CCC_Hdr10Calibrate : public CCC_Integer
+	{
+	public:
+		CCC_Hdr10Calibrate(LPCSTR N, int* V, int _min, int _max)
+			: CCC_Integer(N, V, _min, _max) {}
+		virtual void Save(IWriter* /*F*/) override {}
+	};
+
+    CMD4(CCC_Hdr10PaperWhite,      "r4_hdr10_paper_white_nits", &ps_r4_hdr10_paper_white_nits,  10.0f, 10000.0f);
+    CMD4(CCC_Hdr10WhitepointAlias, "r4_hdr10_whitepoint_nits",  &ps_r4_hdr10_paper_white_nits,  10.0f, 10000.0f);
+    CMD4(CCC_Float,                "r4_hdr10_peak_nits",        &ps_r4_hdr10_peak_nits,          0.0f, 10000.0f);
+    CMD4(CCC_Hdr10Calibrate,       "r4_hdr10_calibrate",        &ps_r4_hdr10_calibrate,          0,     1);
+    CMD4(CCC_Integer,              "r4_tonemap_mode",           &ps_r4_tonemap_mode,             0,     4);
     CMD4(CCC_Float,   "r4_hdr10_ui_nits", 		  &ps_r4_hdr10_ui_nits, 	     10.0f, 10000.0f);
     CMD4(CCC_Float,   "r4_hdr10_pda_intensity",   &ps_r4_hdr10_pda_intensity,      0.1, 2);
 	CMD4(CCC_Integer, "r4_hdr10_on", 			  &ps_r4_hdr10_on, 				     0, 1);

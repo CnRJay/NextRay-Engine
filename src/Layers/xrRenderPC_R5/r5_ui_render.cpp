@@ -106,7 +106,7 @@ namespace
 
 	void FillUiHdr10Constants(SUiConstants& cb)
 	{
-		if (!RImplementation.o.dx11_hdr10)
+		if (!xrDX12::CDx12Device::Instance().IsHdr10Active())
 			return;
 		auto& be = xrDX12::CDx12Backend::Instance();
 		const DXGI_FORMAT boundFmt = (be.GetNumBoundRtvs() > 0) ? be.GetBoundRtvFormat(0) : xrDX12::CDx12Device::Instance().GetBackBufferFormat();
@@ -114,7 +114,7 @@ namespace
 		if (!isBackbufferHdr10 && !ps_r4_hdr10_pda)
 			return;
 
-		const float wp = std::max(ps_r4_hdr10_whitepoint_nits, 1.0f);
+		const float wp = GetEffectiveHdr10PaperWhiteNits();
 		cb.hdr10P1[0] = wp;
 		cb.hdr10P1[1] = ps_r4_hdr10_ui_nits / wp;
 		cb.hdr10P1[2] = 1.0f;

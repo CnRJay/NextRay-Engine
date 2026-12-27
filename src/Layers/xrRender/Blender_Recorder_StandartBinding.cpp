@@ -17,6 +17,7 @@
 #include "../../xrEngine/shader_bus.h"
 
 #include "dxRenderDeviceRender.h"
+#include "xrRender_console.h"
 
 #include "svp_constants.h"
 #if defined(USE_DX11)
@@ -1576,7 +1577,13 @@ static class ssfx_floravariation : public R_constant_setup
 }    ssfx_floravariation;
 
 /* --- HDR10 parameters --- */
+extern float ps_r4_hdr10_paper_white_nits;
 extern float ps_r4_hdr10_whitepoint_nits;
+extern float ps_r4_hdr10_peak_nits;
+extern int   ps_r4_hdr10_calibrate;
+extern int   ps_r4_tonemap_mode;
+extern float g_hdr10_detected_max_luminance;
+extern int   g_r5_external_sdr_tonemap_active;
 extern float ps_r4_hdr10_ui_nits;
 extern float ps_r4_hdr10_pda_intensity;
 extern int   ps_r4_hdr10_pda;
@@ -1638,8 +1645,8 @@ extern float ps_r4_hdr10_sun_dusk_end;
 #endif
 
 DECL_BINDER4F( binder_hdr10_parameters1,
-	ps_r4_hdr10_whitepoint_nits,
-	ps_r4_hdr10_ui_nits / ps_r4_hdr10_whitepoint_nits,
+	GetEffectiveHdr10PaperWhiteNits(),
+	ps_r4_hdr10_ui_nits / GetEffectiveHdr10PaperWhiteNits(),
 	HDR10_ON,
 	ps_r4_hdr10_pda
 );
@@ -1705,6 +1712,13 @@ DECL_BINDER4F( binder_hdr10_parameters10,
 	ps_r4_hdr10_flare_lens_color.y,
 	ps_r4_hdr10_flare_lens_color.z,
 	ps_r4_hdr10_sun_on
+);
+
+DECL_BINDER4F( binder_hdr10_parameters11,
+	GetEffectiveHdr10PeakNits(),
+	GetEffectiveHdr10PaperWhiteNits(),
+	ps_r4_tonemap_mode,
+	g_r5_external_sdr_tonemap_active
 );
 /* --- HDR10 Parameters --- */
 
@@ -2156,6 +2170,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("hdr10_parameters8",  &binder_hdr10_parameters8);
 	r_Constant("hdr10_parameters9",  &binder_hdr10_parameters9);
 	r_Constant("hdr10_parameters10", &binder_hdr10_parameters10);
+	r_Constant("hdr10_parameters11", &binder_hdr10_parameters11);
 
 	r_Constant("vignette_control", &vignette_control);
 }

@@ -95,6 +95,9 @@ namespace xrDX12
 		// Native HDR10 DX12 Swapchain detection & live toggle
 		bool                       IsHdr10Supported() const { return m_hdr10Supported; }
 		bool                       IsHdr10Active() const { return m_hdr10Active; }
+		float                      GetDetectedMaxLuminance() const { return m_hdr10Output.maxLuminance; }
+		float                      GetDetectedMinLuminance() const { return m_hdr10Output.minLuminance; }
+		float                      GetDetectedMaxFullFrameLuminance() const { return m_hdr10Output.maxFullFrameLuminance; }
 		void                       SyncHdr10State();
 
 		// Video mode list population for X-Ray's vid_mode_token
@@ -200,6 +203,7 @@ namespace xrDX12
 		void DetectCapabilities();
 		void DetectHdr10OutputSupport();
 		void ApplySwapChainColorSpace();
+		void ApplyHdr10MetaData(bool force = false);
 		bool CreateQueues();
 		bool CreateDescriptorHeaps();
 		void PopulateDefaultSamplers();
@@ -298,6 +302,20 @@ namespace xrDX12
 		DXGI_FORMAT                                         m_depthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 		bool                                                m_hdr10Supported = false;
 		bool                                                m_hdr10Active = false;
+		struct SHdr10OutputDesc
+		{
+			float maxLuminance = 0.0f;
+			float minLuminance = 0.0f;
+			float maxFullFrameLuminance = 0.0f;
+			float redPrimary[2]   = { 0.708f, 0.292f };
+			float greenPrimary[2] = { 0.170f, 0.797f };
+			float bluePrimary[2]  = { 0.131f, 0.046f };
+			float whitePoint[2]   = { 0.3127f, 0.3290f };
+			bool  hasPrimaries    = false;
+		} m_hdr10Output;
+		float                                               m_lastMetaPeakNits = -1.0f;
+		float                                               m_lastMetaPaperWhiteNits = -1.0f;
+		bool                                                m_lastMetaHdrActive = false;
 
 		SDeviceCapabilities                                 m_caps{};
 		DXGI_ADAPTER_DESC3                                  m_adapterDesc{};
