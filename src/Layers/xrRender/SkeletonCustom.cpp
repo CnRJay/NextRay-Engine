@@ -1113,6 +1113,7 @@ void CKinematics::TakeWallmarks(IKinematics* _from, const Fmatrix* xf)
 	{
 		xrCriticalSectionGuard guard(wallmarks_cs);
 		pending.swap(from->wallmarks);
+		from->wm_end_time = 0.f;
 	}
 	for (intrusive_ptr<CSkeletonWallmark>& wm : pending)
 	{
