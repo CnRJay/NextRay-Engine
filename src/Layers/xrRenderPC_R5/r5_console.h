@@ -67,5 +67,9 @@ extern int ps_r5_cloud_shadows;
 extern float ps_r5_cloud_shadow_strength;
 extern float ps_r5_cloud_shadow_extent;
 extern int ps_r5_weather_fronts;
+extern int ps_r5_sunshafts_mode;
+extern int ps_r5_sunshafts_quality;
+extern float ps_r5_sunshafts_intensity;
+extern float ps_r5_sunshafts_density;
 
 void xrRenderR5_initconsole();

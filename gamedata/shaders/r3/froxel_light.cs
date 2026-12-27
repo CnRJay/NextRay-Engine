@@ -40,7 +40,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 totalLight = float3(0.0f, 0.0f, 0.0f);
 
     // 1. Multi-cascade shadowed Sun scattering (god-rays + Oz/Wrenninge dual-octave multi-scattering)
-    if (vSunDir.w > 0.5f)
+    //    vWindAndJitter.z carries sunScatterScale (1.0 normally and always 1.0 on DX11; modulated down
+    //    to 0.0 on DX12 when Epipolar Volumetric God Rays handle direct sun in-scattering).
+    float sunScatterScale = saturate(vWindAndJitter.z);
+    if (vSunDir.w > 0.5f && sunScatterScale > 0.001f)
     {
         hfloat sunVis = hfloat(saturate(g_SunVis[id]));
         // vSunDir.xyz points from sun toward scene (same direction as photon travel),
@@ -52,7 +55,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hfloat msWeight = hfloat(vFroxelV2.x) * hfloat(0.38);
         hfloat msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), hfloat(0.45));
         hfloat volMult = lerp(hfloat(1.0), hfloat(vFroxelV2.z), hfloat(0.5));
-        totalLight += float3(hfloat3(min(max(vSunColor.rgb, 0.0f), 64.0f)) * (sunVis * phase1 * hfloat(1.15) + msSunVis * phase2 * msWeight) * volMult);
+        totalLight += float3(hfloat3(min(max(vSunColor.rgb, 0.0f), 64.0f)) * (sunVis * phase1 * hfloat(1.15) + msSunVis * phase2 * msWeight) * volMult) * sunScatterScale;
     }
 
     // 2. Shadowed spotlights accumulated from the live shadow atlas
@@ -138,7 +141,14 @@ void main(uint3 id : SV_DispatchThreadID)
             if (all(prevUv > 0.0f) && all(prevUv < 1.0f) && prevSlice > 0.0f && prevSlice < 1.0f)
             {
                 float4 historyRaw = g_History.SampleLevel(g_SmpLinear, float3(prevUv, prevSlice), 0.0f);
+#ifndef USE_DX12_DXIL
+#pragma warning(push)
+#pragma warning(disable: 3577)
+#endif
                 if (!any(isnan(historyRaw)) && !any(isinf(historyRaw)))
+#ifndef USE_DX12_DXIL
+#pragma warning(pop)
+#endif
                 {
                     hfloat4 history = hfloat4(clamp(historyRaw, float4(0.0f, 0.0f, 0.0f, 0.0f), float4(64.0f, 64.0f, 64.0f, 8.0f)));
                     // Reduce history weight slightly near edges and on sharp brightness changes to avoid ghosting

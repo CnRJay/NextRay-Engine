@@ -15,6 +15,7 @@
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
+#include "r5_epipolar_shafts.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -94,6 +95,10 @@ int ps_r5_cloud_shadows = 1;
 float ps_r5_cloud_shadow_strength = 0.78f;
 float ps_r5_cloud_shadow_extent = 2048.0f;
 int ps_r5_weather_fronts = 1;
+int ps_r5_sunshafts_mode = 3;
+int ps_r5_sunshafts_quality = 1;
+float ps_r5_sunshafts_intensity = 1.0f;
+float ps_r5_sunshafts_density = 1.0f;
 
 namespace
 {
@@ -259,6 +264,14 @@ namespace
 				skyCW, skyCH, skyCov, skyWfx, skyFlips, skyPre,
 				CR5PhysicalSky::Instance().HasCloudShadowsThisFrame() ? "ON" : "OFF",
 				(skyActive && ps_r5_weather_fronts != 0) ? "ON" : "OFF");
+			bool epiActive = false, epiShReady = false;
+			u32 epiSlices = 0, epiSamples = 0, epiDispatches = 0;
+			float epiWeight = 0.0f;
+			CR5EpipolarShafts::Instance().GetTelemetry(epiActive, epiShReady, epiSlices, epiSamples, epiWeight, epiDispatches);
+			Msg("* [DX12 R5] EpipolarShafts: %s (mode=%d, q=%d, shader=%s, grid=%ux%u, w=%.2f, dispatches=%u)",
+				epiActive ? "ACTIVE" : (CR5EpipolarShafts::Instance().IsEnabled() ? "IDLE" : "OFF"),
+				ps_r5_sunshafts_mode, ps_r5_sunshafts_quality,
+				epiShReady ? "READY" : "LAZY", epiSlices, epiSamples, epiWeight, epiDispatches);
 		}
 	};
 
@@ -396,4 +409,8 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Float,   "r5_cloud_shadow_strength", &ps_r5_cloud_shadow_strength, 0.0f, 1.0f);
 	CMD4(CCC_Float,   "r5_cloud_shadow_extent", &ps_r5_cloud_shadow_extent, 512.0f, 4096.0f);
 	CMD4(CCC_Integer, "r5_weather_fronts", &ps_r5_weather_fronts, 0, 1);
+	CMD4(CCC_Integer, "r5_sunshafts_mode", &ps_r5_sunshafts_mode, 0, 3);
+	CMD4(CCC_Integer, "r5_sunshafts_quality", &ps_r5_sunshafts_quality, 0, 2);
+	CMD4(CCC_Float,   "r5_sunshafts_intensity", &ps_r5_sunshafts_intensity, 0.0f, 3.0f);
+	CMD4(CCC_Float,   "r5_sunshafts_density", &ps_r5_sunshafts_density, 0.0f, 3.0f);
 }

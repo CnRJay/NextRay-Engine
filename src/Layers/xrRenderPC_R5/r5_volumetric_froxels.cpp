@@ -183,7 +183,7 @@ bool CVolumetricFroxels::EnsureVolumeResources(int quality)
 	return true;
 }
 
-void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
+void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled, float sunScatterScale)
 {
 	m_frameActive = false;
 	m_volumeReadyThisFrame = false;
@@ -253,7 +253,7 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 	m_cbData.vFogParams.set(fogDens, fogNear, fogFar, rainDens);
 	m_cbData.vAmbientColor.set(ambCol.x, ambCol.y, ambCol.z, vc.fTimeSec);
 	m_cbData.vHemiColor.set(hemiCol.x, hemiCol.y, hemiCol.z, windVel);
-	m_cbData.vWindAndJitter.set(_sin(windDir), _cos(windDir), 0.5f, float(m_frameCounter & 63u));
+	m_cbData.vWindAndJitter.set(_sin(windDir), _cos(windDir), clampr(sunScatterScale, 0.0f, 1.0f), float(m_frameCounter & 63u));
 	m_cbData.vCascadeAndLights.set(0.f, zFar, 0.f, 0.f);
 	m_cbData.vScreenParams.set(float(vc.width), float(vc.height),
 		vc.width ? 1.0f / float(vc.width) : 0.f, vc.height ? 1.0f / float(vc.height) : 0.f);
@@ -275,6 +275,11 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 	}
 
 	m_frameActive = true;
+}
+
+void CVolumetricFroxels::SetSunScatterScale(float s)
+{
+	m_cbData.vWindAndJitter.z = clampr(s, 0.0f, 1.0f);
 }
 
 void CVolumetricFroxels::EvaluateSunCascade(u32 cascadeIdx, xrDX12::CDx12RenderTarget* smapRt,

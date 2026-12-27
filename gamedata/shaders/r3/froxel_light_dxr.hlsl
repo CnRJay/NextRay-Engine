@@ -52,7 +52,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 totalLight = float3(0.0f, 0.0f, 0.0f);
 
     // 1. Multi-cascade shadowed Sun scattering (god-rays + Oz/Wrenninge dual-octave multi-scattering)
-    if (vSunDir.w > 0.5f)
+    float sunScatterScale = saturate(vWindAndJitter.z);
+    if (vSunDir.w > 0.5f && sunScatterScale > 0.001f)
     {
         hfloat sunVis = hfloat(saturate(g_SunVis[id]));
         hfloat cosTheta = hfloat(dot(viewDir, -vSunDir.xyz));
@@ -61,7 +62,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hfloat msWeight = hfloat(vFroxelV2.x) * hfloat(0.38);
         hfloat msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), hfloat(0.45));
         hfloat volMult = lerp(hfloat(1.0), hfloat(vFroxelV2.z), hfloat(0.5));
-        totalLight += float3(hfloat3(min(max(vSunColor.rgb, 0.0f), 64.0f)) * (sunVis * phase1 * hfloat(1.15) + msSunVis * phase2 * msWeight) * volMult);
+        totalLight += float3(hfloat3(min(max(vSunColor.rgb, 0.0f), 64.0f)) * (sunVis * phase1 * hfloat(1.15) + msSunVis * phase2 * msWeight) * volMult) * sunScatterScale;
     }
 
     // 2. Shadowed spotlights accumulated from the live shadow atlas

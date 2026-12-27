@@ -11,6 +11,7 @@
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
+#include "r5_epipolar_shafts.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -517,6 +518,7 @@ void CRender::level_Unload()
 	CRainSystemDX12::Instance().OnLevelUnload();
 	CVisorRainDX12::Instance().OnLevelUnload();
 	CR5PhysicalSky::Instance().OnLevelUnload();
+	CR5EpipolarShafts::Instance().OnLevelUnload();
 	CGrassTrails::Instance().Clear();
 
 	GMBase.clear();

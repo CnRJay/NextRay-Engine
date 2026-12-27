@@ -15,6 +15,7 @@
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
+#include "r5_epipolar_shafts.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
@@ -406,6 +407,7 @@ void CRender::destroy()
 	CRainSystemDX12::Instance().Destroy();
 	CVisorRainDX12::Instance().Destroy();
 	CR5PhysicalSky::Instance().Destroy();
+	CR5EpipolarShafts::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
@@ -464,6 +466,7 @@ void CRender::reset_begin()
 	CRainSystemDX12::Instance().OnDeviceReset();
 	CVisorRainDX12::Instance().OnDeviceReset();
 	CR5PhysicalSky::Instance().OnDeviceReset();
+	CR5EpipolarShafts::Instance().OnDeviceReset();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();
