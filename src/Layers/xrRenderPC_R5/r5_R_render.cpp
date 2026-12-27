@@ -209,6 +209,8 @@ namespace
 		auto* targetMain = RImplementation.TargetMain;
 		if (!targetMain || !targetMain->m_native_gfx || !targetMain->m_native_gfx->HasHiZThisFrame())
 			return;
+		if (targetMain->m_fluid_fire)
+			targetMain->m_fluid_fire->PrepareFrame(targetMain->m_native_gfx->GetViewContext());
 
 		static xr_vector<SNativeClusterLightGPU> gpuLights;
 		static std::vector<CDxrManagerDX12::SDxrWorldLightGPU> dxrWorldLights;
@@ -892,6 +894,7 @@ void CRender::RenderSubmit()
 	svp_stats::section_begin(svp_stats::SEC_FRAME);
 
 	// 1. Main Viewport G-Buffer Pass
+	TargetMain->m_asyncFluidFireFence = 0;
 	TargetMain->SetActive(true);
 	TargetMain->phase_bus(ShaderBus::stage_frame);
 	svp_stats::section_begin(svp_stats::SEC_MAIN_GBUFFER);
@@ -1106,10 +1109,12 @@ void CRender::RenderSubmit()
 	dxDev.WriteGpuTimestamp(TS_DynLEnd);
 
 	// Solve 3D Froxel Volumetric Fog & Lighting once on TargetMain BEFORE SVP combine.
-	// When Froxels also runs on AsyncCompute, it naturally chains FIFO behind Async Wind on the
+	// When Froxels or Fluid Fire also runs on AsyncCompute, it naturally chains FIFO behind Async Wind on the
 	// same AsyncCompute queue, avoiding a redundant Direct<->Async sync and empty barrier-only submit!
 	const bool native_froxels_active = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels);
-	if (dxDev.HasPendingAsyncCompute() && !(native_froxels_active && ps_r5_async_compute != 0))
+	const bool wantFluidFire = (ps_r4_native_graphics != 0 && ps_r4_fluid_fire != 0 &&
+		TargetMain && TargetMain->m_fluid_fire && TargetMain->m_native_gfx);
+	if (dxDev.HasPendingAsyncCompute() && !((native_froxels_active || wantFluidFire) && ps_r5_async_compute != 0))
 	{
 		dxDev.SyncDirectAfterAsyncCompute();
 		RCache.MarkRTDirty();
@@ -1139,11 +1144,35 @@ void CRender::RenderSubmit()
 
 	// Step 3D Eulerian GPU Fluid Fire simulation once on TargetMain BEFORE SVP and Main combine.
 	// Chains cleanly on the AsyncCompute queue when enabled, synchronized before ray marching.
-	if (ps_r4_native_graphics && ps_r4_fluid_fire && TargetMain && TargetMain->m_fluid_fire && TargetMain->m_native_gfx)
+	if (wantFluidFire)
 	{
 		const auto& vc = TargetMain->m_native_gfx->GetViewContext();
-		TargetMain->m_fluid_fire->UpdateSimulation(vc, vc.fDeltaTime, ps_r5_async_compute != 0);
-		RCache.MarkRTDirty();
+		bool fluidFireDone = false;
+		if (ps_r5_async_compute != 0 && dxDev.IsAsyncComputeAvailable())
+		{
+			if (ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList();
+				directCmd && TargetMain->m_fluid_fire->PrepareAsyncSimulation(directCmd, vc))
+			{
+				if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
+				{
+					PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
+					TargetMain->m_fluid_fire->DispatchSimulation(vc, asyncCmd);
+					TargetMain->m_asyncFluidFireFence = dxDev.EndAsyncCompute();
+					fluidFireDone = (TargetMain->m_asyncFluidFireFence != 0);
+					RCache.MarkRTDirty();
+				}
+			}
+		}
+		if (!fluidFireDone)
+		{
+			if (!native_froxels_active && dxDev.HasPendingAsyncCompute())
+			{
+				dxDev.SyncDirectAfterAsyncCompute();
+				RCache.MarkRTDirty();
+			}
+			TargetMain->m_fluid_fire->DispatchSimulation(vc, nullptr);
+			RCache.MarkRTDirty();
+		}
 	}
 
 	// 5. True PIP SVP Combine + Capture + Hybrid Reflex -> TargetSVP->rt_secondVP

@@ -6,9 +6,11 @@
 // flames curl, billow, and lick naturally without artificial noise.
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn  : register(t0);
 Texture3D<float4>   g_CurlIn : register(t1);
 RWTexture3D<float4> g_VelOut : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -18,7 +20,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (any(id >= dim))
         return;
 
-    float4 velData = g_VelIn.Load(int4(id, 0));
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_VelIn  = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float4>   g_CurlIn = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4> g_VelOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
+
+    float4 velData = SanitizeFinite4(g_VelIn.Load(int4(id, 0)), float4(0.0f, 0.0f, 0.0f, 0.0f));
 
     // Skip solid floor & outermost 1-voxel shell to prevent boundary ringing
     if (id.y <= 1 || id.x == 0 || id.z == 0 || id.x >= dim.x - 1 || id.y >= dim.y - 1 || id.z >= dim.z - 1)
@@ -56,5 +64,5 @@ void main(uint3 dtid : SV_DispatchThreadID)
         fConf *= (35.0f / fLen);
 
     velData.xyz += fConf * dt;
-    g_VelOut[id] = velData;
+    g_VelOut[id] = SanitizeFinite4(velData, float4(0.0f, 0.0f, 0.0f, 0.0f));
 }

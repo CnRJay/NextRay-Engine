@@ -5,9 +5,11 @@
 // Makes the velocity field divergence-free (modulo combustion thermal expansion).
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn    : register(t0);
 Texture3D<float>    g_Pressure : register(t1);
 RWTexture3D<float4> g_VelOut   : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -16,6 +18,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     int3 id  = int3(dtid);
     if (any(id >= dim))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_VelIn    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    Texture3D<float>    g_Pressure = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+    RWTexture3D<float4> g_VelOut   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+#endif
 
     if (id.y == 0)
     {
@@ -40,9 +48,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (id.y == 1 && vel.y < 0.0f)
         vel.y = 0.0f;
 
-    float speed = length(vel);
+    float4 outV = SanitizeFinite4(float4(vel, 0.0f), float4(0.0f, 0.0f, 0.0f, 0.0f));
+    float speed = length(outV.xyz);
     if (speed > 12.0f)
-        vel *= (12.0f / speed);
+        outV.xyz *= (12.0f / speed);
 
-    g_VelOut[id] = float4(vel, 0.0f);
+    g_VelOut[id] = outV;
 }

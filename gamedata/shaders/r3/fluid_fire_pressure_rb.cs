@@ -8,8 +8,10 @@
 // checkerboard neighbors and writes its own parity cells -> 100% race-free.
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float>   g_Divergence : register(t0);
 RWTexture3D<float> g_Pressure   : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -25,10 +27,15 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (any(id >= dim))
         return;
 
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float>   g_Divergence = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture3D<float> g_Pressure   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
+
     // Solid bottom floor (y == 0): Neumann dp/dy = 0 -> copy opposite-parity neighbor above
     if (y == 0)
     {
-        g_Pressure[id] = g_Pressure[int3(x, 1, z)];
+        g_Pressure[id] = SanitizeFinite1(g_Pressure[int3(x, 1, z)], 0.0f);
         return;
     }
 
@@ -37,7 +44,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // Open atmospheric sides & top -> Dirichlet p = 0 outside domain
     // Solid floor (y == 0) -> Neumann dp/dy = 0
-    float pC = g_Pressure[id];
+    float pC = SanitizeFinite1(g_Pressure[id], 0.0f);
     float pL = (x > 0)         ? g_Pressure[int3(x - 1, y, z)] : 0.0f;
     float pR = (x < dim.x - 1) ? g_Pressure[int3(x + 1, y, z)] : 0.0f;
     float pD = (y > 1)         ? g_Pressure[int3(x, y - 1, z)] : pC;
@@ -48,6 +55,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float rhs = g_Divergence.Load(int4(id, 0));
     float pGS = ((pL + pR + pD + pU + pB + pF) - rhs * dx2) * (1.0f / 6.0f);
 
-    float pNew = lerp(pC, pGS, omega);
+    float pNew = SanitizeFinite1(lerp(pC, pGS, omega), 0.0f);
     g_Pressure[id] = clamp(pNew, -250.0f, 250.0f);
 }

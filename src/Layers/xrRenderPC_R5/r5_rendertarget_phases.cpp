@@ -2334,8 +2334,15 @@ void CRenderTarget::phase_combine()
 		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes() &&
 			gen0Rt && posRt && lum0Rt)
 		{
-			xrDX12::CDx12Device::Instance().SyncDirectAfterAsyncCompute();
-			RCache.MarkRTDirty();
+			const uint64_t ffFence = !svp_pass
+				? m_asyncFluidFireFence
+				: (RImplementation.TargetMain ? RImplementation.TargetMain->m_asyncFluidFireFence : 0);
+			if (auto& dev = xrDX12::CDx12Device::Instance(); ffFence != 0 && !dev.HasDirectWaitedFor(ffFence))
+			{
+				dev.SyncDirectAfterAsyncFence(ffFence);
+				RCache.MarkRTDirty();
+			}
+
 			if (!svp_pass && m_native_gfx)
 			{
 				const auto& vc = m_native_gfx->GetViewContext();
@@ -2345,8 +2352,9 @@ void CRenderTarget::phase_combine()
 			}
 			else if (svp_pass)
 			{
-				Fmatrix svpInvVP;
-				D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&svpInvVP), nullptr, reinterpret_cast<const D3DXMATRIX*>(&mFull));
+				Fmatrix svpInvVP = Fidentity;
+				if (!D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&svpInvVP), nullptr, reinterpret_cast<const D3DXMATRIX*>(&mFull)))
+					svpInvVP = Device.m_rt_view.mInvFullTransform;
 				auto* mainLum0 = (RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
 					? rtPtr(RImplementation.TargetMain->rt_LUM_pool[0]) : nullptr;
 				fluidFire->RenderToScene(gen0Rt, posRt, mainLum0 ? mainLum0 : lum0Rt, Width, Height,

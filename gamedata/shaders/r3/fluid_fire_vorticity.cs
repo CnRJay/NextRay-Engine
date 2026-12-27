@@ -4,8 +4,10 @@
 // Pass 2: Vorticity (Curl of Velocity Field: omega = curl(u), w = |omega|)
 // ============================================================================
 
+#ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn   : register(t0);
 RWTexture3D<float4> g_CurlOut : register(u0);
+#endif
 
 [numthreads(8, 8, 4)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -14,6 +16,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     int3 id  = int3(dtid);
     if (any(id >= dim))
         return;
+
+#ifdef USE_DX12_BINDLESS
+    Texture3D<float4>   g_VelIn   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
+    RWTexture3D<float4> g_CurlOut = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
+#endif
 
     float inv2dx = 0.5f * vInvGridDim.w;
 
@@ -30,5 +37,5 @@ void main(uint3 dtid : SV_DispatchThreadID)
     omega.z = (vR.y - vL.y) - (vU.x - vD.x);
     omega *= inv2dx;
 
-    g_CurlOut[id] = float4(omega, length(omega));
+    g_CurlOut[id] = SanitizeFinite4(float4(omega, length(omega)), float4(0.0f, 0.0f, 0.0f, 0.0f));
 }

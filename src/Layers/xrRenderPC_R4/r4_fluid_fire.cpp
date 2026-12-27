@@ -37,6 +37,10 @@ namespace
 	bool CreateTex3D(u32 w, u32 h, u32 d, DXGI_FORMAT fmt,
 		ID3D11Texture3D** tex, ID3D11ShaderResourceView** srv, ID3D11UnorderedAccessView** uav)
 	{
+		*tex = nullptr;
+		*srv = nullptr;
+		*uav = nullptr;
+
 		D3D11_TEXTURE3D_DESC td{};
 		td.Width = w;
 		td.Height = h;
@@ -54,7 +58,10 @@ namespace
 		sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
 		sd.Texture3D.MipLevels = 1;
 		if (FAILED(HW.pDevice->CreateShaderResourceView(*tex, &sd, srv)))
+		{
+			_RELEASE(*tex);
 			return false;
+		}
 
 		D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
 		ud.Format = fmt;
@@ -63,7 +70,11 @@ namespace
 		ud.Texture3D.FirstWSlice = 0;
 		ud.Texture3D.WSize = d;
 		if (FAILED(HW.pDevice->CreateUnorderedAccessView(*tex, &ud, uav)))
+		{
+			_RELEASE(*srv);
+			_RELEASE(*tex);
 			return false;
+		}
 
 		return true;
 	}
@@ -72,8 +83,12 @@ namespace
 	{
 		ID3D11UnorderedAccessView* nullUavs[2] = { nullptr, nullptr };
 		ID3D11ShaderResourceView* nullSrvs[4] = { nullptr, nullptr, nullptr, nullptr };
+		ID3D11SamplerState* nullSmp = nullptr;
+		ID3D11Buffer* nullCb = nullptr;
 		HW.pContext->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 		HW.pContext->CSSetShaderResources(0, 4, nullSrvs);
+		HW.pContext->CSSetSamplers(0, 1, &nullSmp);
+		HW.pContext->CSSetConstantBuffers(0, 1, &nullCb);
 		HW.pContext->CSSetShader(nullptr, nullptr, 0);
 		RCache.InvalidateCSResources(4);
 	}
@@ -89,6 +104,8 @@ namespace
 	inline bool IsAabbPotentiallyVisible(const Fvector& bMin, const Fvector& bMax, const Fmatrix& vp)
 	{
 		u32 outLeft = 0, outRight = 0, outBottom = 0, outTop = 0, outNear = 0, outFar = 0;
+		bool straddlesNear = false;
+
 		for (int c = 0; c < 8; ++c)
 		{
 			const float x = (c & 1) ? bMax.x : bMin.x;
@@ -100,15 +117,22 @@ namespace
 			const float cz = x * vp._13 + y * vp._23 + z * vp._33 + vp._43;
 			const float cw = x * vp._14 + y * vp._24 + z * vp._34 + vp._44;
 
-			const float lim = cw * 1.06f;
-			if (cx < -lim) ++outLeft;
-			if (cx >  lim) ++outRight;
-			if (cy < -lim) ++outBottom;
-			if (cy >  lim) ++outTop;
+			if (cw <= 0.05f)
+				straddlesNear = true;
 			if (cz < 0.0f) ++outNear;
 			if (cz > cw)   ++outFar;
+
+			const float lim = cw * 1.06f;
+			if (cx + lim < 0.0f) ++outLeft;
+			if (lim - cx < 0.0f) ++outRight;
+			if (cy + lim < 0.0f) ++outBottom;
+			if (lim - cy < 0.0f) ++outTop;
 		}
-		return !(outLeft == 8 || outRight == 8 || outBottom == 8 || outTop == 8 || outNear == 8 || outFar == 8);
+		if (outNear == 8 || outFar == 8)
+			return false;
+		if (straddlesNear)
+			return true;
+		return !(outLeft == 8 || outRight == 8 || outBottom == 8 || outTop == 8);
 	}
 }
 
@@ -128,7 +152,10 @@ void CNativeFluidFire::ReleaseVolumeResources()
 	m_gridW = m_gridH = m_gridD = 0;
 	m_currentQuality = -1;
 	m_activeSlotCount = 0;
-	m_ownedCount.store(0, std::memory_order_relaxed);
+	{
+		std::lock_guard<std::mutex> lock(m_emitterMtx);
+		m_ownedCount = 0;
+	}
 	m_readyAtomic.store(false, std::memory_order_relaxed);
 }
 
@@ -157,6 +184,7 @@ void CNativeFluidFire::Destroy()
 	{
 		std::lock_guard<std::mutex> lock(m_emitterMtx);
 		m_submittedEmitters.clear();
+		m_ownedCount = 0;
 		m_shockwave.active = false;
 	}
 
@@ -177,7 +205,7 @@ void CNativeFluidFire::ResetSimulation()
 	m_activeSlotCount = 0;
 	std::lock_guard<std::mutex> lock(m_emitterMtx);
 	m_submittedEmitters.clear();
-	m_ownedCount.store(0, std::memory_order_relaxed);
+	m_ownedCount = 0;
 	m_shockwave.active = false;
 }
 
@@ -221,8 +249,7 @@ bool CNativeFluidFire::SubmitEmitter(u64 emitterId, const Fvector& worldPos, flo
 		return false;
 	}
 
-	const u32 ownedN = m_ownedCount.load(std::memory_order_relaxed);
-	for (u32 i = 0; i < ownedN && i < MAX_SLOTS; ++i)
+	for (u32 i = 0; i < m_ownedCount && i < MAX_SLOTS; ++i)
 	{
 		if (m_ownedIds[i] == emitterId)
 			return true;
@@ -350,7 +377,12 @@ bool CNativeFluidFire::EnsureShaders()
 		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		sd.MaxLOD = D3D11_FLOAT32_MAX;
-		HW.pDevice->CreateSamplerState(&sd, &m_smpLinearClamp);
+		if (FAILED(HW.pDevice->CreateSamplerState(&sd, &m_smpLinearClamp)))
+		{
+			Destroy();
+			m_initAttempted = true;
+			return false;
+		}
 	}
 
 	// Fixed-function Beer-Lambert apply states: OutRGB = Radiance + SceneRGB * Transmittance
@@ -364,18 +396,24 @@ bool CNativeFluidFire::EnsureShaders()
 		bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
 		bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 		bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-		HW.pDevice->CreateBlendState(&bd, &m_blendApply);
 
 		D3D11_DEPTH_STENCIL_DESC dsd{};
 		dsd.DepthEnable = FALSE;
 		dsd.StencilEnable = FALSE;
-		HW.pDevice->CreateDepthStencilState(&dsd, &m_dsDisabled);
 
 		D3D11_RASTERIZER_DESC rsd{};
 		rsd.FillMode = D3D11_FILL_SOLID;
 		rsd.CullMode = D3D11_CULL_NONE;
 		rsd.DepthClipEnable = FALSE;
-		HW.pDevice->CreateRasterizerState(&rsd, &m_rsNoCull);
+
+		if (FAILED(HW.pDevice->CreateBlendState(&bd, &m_blendApply)) ||
+			FAILED(HW.pDevice->CreateDepthStencilState(&dsd, &m_dsDisabled)) ||
+			FAILED(HW.pDevice->CreateRasterizerState(&rsd, &m_rsNoCull)))
+		{
+			Destroy();
+			m_initAttempted = true;
+			return false;
+		}
 	}
 
 	m_shadersReady = true;
@@ -464,7 +502,7 @@ void CNativeFluidFire::UploadCB(const SFluidFireCB& cb)
 	}
 }
 
-void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb)
+void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 pressureIters)
 {
 	const u32 gx = (m_gridW + 7u) / 8u;
 	const u32 gy = (m_gridH + 7u) / 8u;
@@ -649,9 +687,9 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb)
 		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
 		HW.pContext->CSSetShaderResources(0, 1, srvs);
 		HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		cb.vPassParams.y = 1.15f;
+		cb.vPassParams.y = 1.32f;
 
-		for (u32 iter = 0; iter < m_pressureIters; ++iter)
+		for (u32 iter = 0; iter < pressureIters; ++iter)
 		{
 			cb.vPassParams.x = 0.0f;
 			UploadCB(cb);
@@ -687,14 +725,16 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 
 	if (!ps_r4_native_graphics || !ps_r4_fluid_fire)
 	{
-		m_ownedCount.store(0, std::memory_order_relaxed);
+		std::lock_guard<std::mutex> lock(m_emitterMtx);
+		m_ownedCount = 0;
 		return;
 	}
 
 	if (!EnsureShaders() || !EnsureQualityResources(ps_r4_fluid_fire_quality))
 		return;
 
-	const float now = Device.fTimeGlobal;
+	const float now = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.fTimeGlobal : Device.fTimeGlobal;
+	const float gameNow = Device.fTimeGlobal;
 	const float dtClamped = clampr(frameDt, 0.0f, 0.05f);
 	const float maxRange = clampr(ps_r4_fluid_fire_range, 10.0f, 80.0f);
 	const float maxRangeSq = maxRange * maxRange;
@@ -715,7 +755,7 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		std::lock_guard<std::mutex> lock(m_emitterMtx);
 		m_submittedEmitters.erase(
 			std::remove_if(m_submittedEmitters.begin(), m_submittedEmitters.end(),
-				[now](const SSubmittedEmitter& e) { return (now - e.lastSubmitTime) > 1.25f || e.lastSubmitTime > now + 1.0f; }),
+				[gameNow](const SSubmittedEmitter& e) { return (gameNow - e.lastSubmitTime) > 1.25f || e.lastSubmitTime > gameNow + 1.0f; }),
 			m_submittedEmitters.end());
 
 		candidates.reserve(m_submittedEmitters.size());
@@ -754,7 +794,8 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			m_slots[s].active = false;
 			m_slots[s].emitterId = 0;
 		}
-		m_ownedCount.store(0, std::memory_order_relaxed);
+		std::lock_guard<std::mutex> lock(m_emitterMtx);
+		m_ownedCount = 0;
 		return;
 	}
 
@@ -861,12 +902,41 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			if (m_slots[s].active && m_slots[s].resourcesAllocated)
 				m_ownedIds[ownedN++] = m_slots[s].emitterId;
 		}
-		m_ownedCount.store(ownedN, std::memory_order_relaxed);
+		m_ownedCount = ownedN;
 	}
 	m_activeSlotCount = ownedN;
 
 	if (m_activeSlotCount == 0)
 		return;
+
+	// Capture RT-safe wind, rain & smoke ambient from frozen Device.m_rt_env (avoids CurrentEnv TOCTOU)
+	Fvector worldWind{ 0.f, 0.f, 0.f };
+	float rainDensity = 0.0f;
+	if (Device.m_rt_env.valid)
+	{
+		const auto& rtEnv = Device.m_rt_env;
+		const float windStr = clampr(rtEnv.wind_velocity * 0.0022f, 0.0f, 2.2f);
+		worldWind.set(std::sin(rtEnv.wind_direction) * windStr, 0.0f, std::cos(rtEnv.wind_direction) * windStr);
+		rainDensity = clampr(rtEnv.rain_density, 0.0f, 1.0f);
+		m_cachedSmokeAmbient.set(
+			clampr((rtEnv.ambient.x + rtEnv.hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
+			clampr((rtEnv.ambient.y + rtEnv.hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
+			clampr((rtEnv.ambient.z + rtEnv.hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
+	}
+	else if (g_pGamePersistent)
+	{
+		const auto& env = g_pGamePersistent->Environment();
+		if (const auto* desc = env.CurrentEnv)
+		{
+			const float windStr = clampr(desc->wind_velocity * 0.0022f, 0.0f, 2.2f);
+			worldWind.set(std::sin(desc->wind_direction) * windStr, 0.0f, std::cos(desc->wind_direction) * windStr);
+			rainDensity = clampr(desc->rain_density, 0.0f, 1.0f);
+			m_cachedSmokeAmbient.set(
+				clampr((desc->ambient.x + desc->hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
+				clampr((desc->ambient.y + desc->hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
+				clampr((desc->ambient.z + desc->hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
+		}
+	}
 
 	const float dtSim = 1.0f / std::max(m_simHz, 30.0f);
 	const u32 maxSubstepsPerFrame = 3u;
@@ -883,7 +953,7 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		if (slot.needsClear)
 		{
 			anyNeedsClear = true;
-			slot.simAccum = std::max(slot.simAccum, dtSim * 3.0f);
+			slot.simAccum = std::max(slot.simAccum, dtSim * 2.0f);
 		}
 		else
 		{
@@ -910,30 +980,9 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		return;
 	}
 
-	Fvector worldWind{ 0.f, 0.f, 0.f };
-	float rainDensity = 0.0f;
-	if (g_pGamePersistent)
-	{
-		const auto& env = g_pGamePersistent->Environment();
-		const auto& desc = env.CurrentEnv;
-		if (desc)
-		{
-			const float windStr = clampr(desc->wind_velocity * 0.0022f, 0.0f, 2.2f);
-			const float windAng = desc->wind_direction;
-			worldWind.set(std::sin(windAng) * windStr, 0.0f, std::cos(windAng) * windStr);
-			rainDensity = clampr(desc->rain_density, 0.0f, 1.0f);
-		}
-		if (env.wind_strength_factor > 0.01f)
-		{
-			const float gust = clampr(env.wind_strength_factor * 0.85f, 0.0f, 1.8f);
-			worldWind.x += env.wind_blast_direction.x * gust;
-			worldWind.z += env.wind_blast_direction.z * gust;
-		}
-	}
-
 	PIX_EVENT(FLUID_FIRE_SIM);
 
-	// Unbind RTVs before CS passes
+	// Unbind RTVs before CS passes and mark RCache dirty afterward so subsequent RCache.set_RT never skips rebinds
 	ID3D11RenderTargetView* nullRtv = nullptr;
 	HW.pContext->OMSetRenderTargets(1, &nullRtv, nullptr);
 
@@ -977,13 +1026,16 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			}
 		}
 
+		const u32 slotPressureIters = (slot.distSq > 484.0f) ? std::max(m_pressureIters / 2u, 4u) : m_pressureIters;
+
 		for (u32 step = 0; step < substeps; ++step)
 		{
 			cb.vSimParams.y = now - float(substeps - 1u - step) * dtSim;
-			StepSlotSubstep(slot, cb);
+			StepSlotSubstep(slot, cb, slotPressureIters);
 		}
 	}
 
+	RCache.MarkRTDirty();
 	m_frameCounter++;
 }
 
@@ -993,6 +1045,7 @@ void CNativeFluidFire::RenderToScene(
 	ID3D11ShaderResourceView* tonemapSrv,
 	u32 width, u32 height,
 	bool msaa,
+	bool isFp16Target,
 	const Fmatrix& invViewProj,
 	const Fmatrix& viewProj,
 	const Fvector& camPos,
@@ -1039,16 +1092,6 @@ void CNativeFluidFire::RenderToScene(
 		drawDistSq[j] = keyDist;
 	}
 
-	Fvector smokeAmbient{ 0.14f, 0.15f, 0.18f };
-	if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
-	{
-		const auto& desc = *g_pGamePersistent->Environment().CurrentEnv;
-		smokeAmbient.set(
-			clampr((desc.ambient.x + desc.hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
-			clampr((desc.ambient.y + desc.hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
-			clampr((desc.ambient.z + desc.hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
-	}
-
 	PIX_EVENT(FLUID_FIRE_RAYMARCH);
 
 	SNativePassStateGuard stateGuard(HW.pContext, 3u, true);
@@ -1079,7 +1122,7 @@ void CNativeFluidFire::RenderToScene(
 	HW.pContext->PSSetConstantBuffers(0, 1, &m_cbFrame);
 	HW.pContext->PSSetSamplers(0, 1, &m_smpLinearClamp);
 
-	const float emisScale = 16.5f * clampr(ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
+	const float emisScale = 6.2f * clampr(ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
 
 	for (u32 di = 0; di < drawCount; ++di)
 	{
@@ -1092,12 +1135,13 @@ void CNativeFluidFire::RenderToScene(
 		cb.vInvGridDim.set(1.0f / float(m_gridW), 1.0f / float(m_gridH), 1.0f / float(m_gridD), 1.0f / m_voxelSize);
 		cb.vBoxMin.set(slot.boxMin.x, slot.boxMin.y, slot.boxMin.z, slot.intensity);
 		cb.vBoxMax.set(slot.boxMax.x, slot.boxMax.y, slot.boxMax.z, slot.radius);
+		cb.vPassParams.set(isFp16Target ? 1.0f : 0.0f, 0.0f, float(slot.flags), slot.seed);
 		cb.vCameraPos.set(camPos.x, camPos.y, camPos.z, slot.distanceFade);
 		cb.vCameraDir.set(camDir.x, camDir.y, camDir.z, float(m_raymarchSteps));
 		cb.vScreenParams.set(float(width), float(height),
 			width ? (1.0f / float(width)) : 0.0f, height ? (1.0f / float(height)) : 0.0f);
 		cb.vRenderParams.set(emisScale, 1.85f, 1.15f, float(m_frameCounter & 63u));
-		cb.vAmbientSun.set(smokeAmbient.x, smokeAmbient.y, smokeAmbient.z, 2.0f);
+		cb.vAmbientSun.set(m_cachedSmokeAmbient.x, m_cachedSmokeAmbient.y, m_cachedSmokeAmbient.z, 2.0f);
 
 		UploadCB(cb);
 

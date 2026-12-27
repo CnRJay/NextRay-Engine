@@ -113,6 +113,7 @@
     <ClInclude Include="r5_fsr3.h" />
     <ClInclude Include="r5_upscaler.h" />
     <ClInclude Include="r5_dxr.h" />
+    <ClInclude Include="r5_fluid_fire.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_allocator.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_directstorage.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_backend.h" />

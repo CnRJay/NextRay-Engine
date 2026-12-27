@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "r5.h"
 #include "r5_meshlet_culler.h"
+#include "r5_fluid_fire.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -489,6 +490,8 @@ void CRender::level_Unload()
 	textures_load_tasks.wait();
 	xrDX12::CDx12Device::Instance().FlushAllQueues();
 	CMeshletManagerDX12::Instance().UnloadLevel();
+	if (TargetMain && TargetMain->m_fluid_fire)
+		TargetMain->m_fluid_fire->ResetSimulation();
 
 	GMBase.clear();
 	GMBaseSVP.clear();

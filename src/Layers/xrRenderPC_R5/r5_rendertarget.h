@@ -408,7 +408,8 @@ public:
 	xrDX12::CDx12NativeTexture2D* m_fsrHudLessTex = nullptr;
 	bool               m_taa_seed_history = false;
 	bool               m_ssfx_il_cleared = false;
-	uint64_t           m_asyncAoGiFence = 0; // async batch holding this frame's AO and GI gather
+	uint64_t           m_asyncAoGiFence = 0;      // async batch holding this frame's AO and GI gather
+	uint64_t           m_asyncFluidFireFence = 0; // async batch holding this frame's 3D Eulerian fluid fire solve
 
 	// Deferred frame state
 	bool     m_bHasActiveVolumetric = false;
