@@ -26,7 +26,8 @@ public:
 	bool HasRtShadowedLights() const { return m_hasRtShadowedLights; }
 	void InvalidateHistory() { m_historyValid = false; }
 
-	void BeginFrame(const SR5ViewContext& vc, bool sunEnabled);
+	void BeginFrame(const SR5ViewContext& vc, bool sunEnabled, float sunScatterScale = 1.0f);
+	void SetSunScatterScale(float s);
 
 	void EvaluateSunCascade(u32 cascadeIdx, xrDX12::CDx12RenderTarget* smapRt,
 		const Fmatrix& cascadeXform, float zMin, float zMax, float smapSize, float depthBias);

@@ -17,6 +17,7 @@
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
+#include "r5_epipolar_shafts.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -1235,10 +1236,38 @@ void CRender::RenderSubmit()
 		TargetMain->SetActive(true);
 	}
 
+	if (TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame())
+	{
+		CR5EpipolarShafts::Instance().BeginFrame(TargetMain->m_native_gfx->GetViewContext(), bSUN != 0);
+	}
+	else
+	{
+		SR5ViewContext emptyVc{};
+		CR5EpipolarShafts::Instance().BeginFrame(emptyVc, false);
+	}
+
 	if (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels &&
 		TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame())
 	{
-		TargetMain->m_froxels->BeginFrame(TargetMain->m_native_gfx->GetViewContext(), bSUN != 0);
+		float froxelSunScatterScale = 1.0f;
+		switch (ps_r5_sunshafts_mode)
+		{
+		case 0: // Off
+		case 1: // Legacy sunshafts (let legacy sunshafts render sun shafts with zero double-scattering)
+			froxelSunScatterScale = 0.0f;
+			break;
+		case 2: // Froxel sunshafts
+			froxelSunScatterScale = 1.0f;
+			break;
+		case 3: // Epipolar volumetric god rays
+		default:
+			froxelSunScatterScale = CR5EpipolarShafts::Instance().GetFroxelSunScatterScale();
+			break;
+		}
+		TargetMain->m_froxels->BeginFrame(
+			TargetMain->m_native_gfx->GetViewContext(),
+			bSUN != 0,
+			froxelSunScatterScale);
 	}
 
 	if (bSUN)
@@ -1473,6 +1502,14 @@ void CRender::RenderSubmit()
 	// combine_1, SSR, Water, Rain, and Forward!).
 	const bool wantSharc = (dxrBaseReady && (ps_r5_dxr_reflections || ps_r5_dxr_gi));
 	const bool native_froxels_active = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels);
+
+	// Prevent single-frame sunshaft blackout if Epipolar was active in BeginFrame() but DispatchTrace() was skipped/failed
+	if (native_froxels_active &&
+		CR5EpipolarShafts::Instance().IsFrameActive() &&
+		!CR5EpipolarShafts::Instance().WasDispatchedThisFrame())
+	{
+		TargetMain->m_froxels->SetSunScatterScale(1.0f);
+	}
 	const bool froxelRtShadowsActive = (native_froxels_active &&
 		ps_r5_froxel_rt_shadows != 0 && ps_r5_dxr != 0 &&
 		CDxrManagerDX12::Instance().IsAccelerationStructureReady() &&
@@ -2871,7 +2908,9 @@ void CRender::extract_sun_cascades_static()
 	const bool svpActiveNow = Device.true_pip_on && Device.m_SecondViewport.IsSVPActive();
 	const bool rtSunOnlyFar = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_shadows && ps_r5_dxr_sun_replace &&
 		o.ssfx_sss && CDxrManagerDX12::Instance().IsReady() && !svpActiveNow);
-	const bool needFarForFroxels = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels != nullptr);
+	const bool needFarForFroxels =
+		(ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels != nullptr) ||
+		CR5EpipolarShafts::Instance().WillNeedFarSunCascade();
 
 	// 1. Sequential chained FixedConvexVolume cascade setup (cascade[i+1].rays depends on cascade[i])
 	for (u32 i = 0; i < cascadeCount; ++i)
@@ -3255,7 +3294,9 @@ void CRender::record_parallel_shadow_smaps(bool includeRain)
 		const bool rtSunWillReplace = includeRain && (ps_r4_native_graphics && ps_r5_dxr &&
 			ps_r5_dxr_shadows && ps_r5_dxr_sun_replace && o.ssfx_sss &&
 			CDxrManagerDX12::Instance().IsReady() && !m_rt_svp);
-		const bool needFarForFroxels = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels != nullptr);
+		const bool needFarForFroxels =
+			(ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels != nullptr) ||
+			CR5EpipolarShafts::Instance().WillNeedFarSunCascade();
 		const bool hwMeshShadersReady = (ps_r4_meshlets && ps_r5_mesh_shaders &&
 			CMeshletManagerDX12::Instance().IsReady() && CMeshletManagerDX12::Instance().IsHwMeshShadersReady());
 
@@ -3500,16 +3541,25 @@ void CRender::render_sun_cascades()
 		const u32 farIdx = static_cast<u32>(m_sun_cascades.size()) - 1u;
 		sun::cascade& farCascade = m_sun_cascades[farIdx];
 
-		// Keep only the cached far cascade for Froxel volumetric sun shafts (never bound to accum_direct_cascade)
-		if (ps_r4_volumetric_froxels && TargetMain->m_froxels)
+		// Keep only the cached far cascade for Froxel volumetric sun shafts & Epipolar God Rays
+		// (never bound to accum_direct_cascade; dispatched BEFORE rt_smap_depth is cleared to 1.0!)
+		const bool needFarForFroxels = (ps_r4_volumetric_froxels && TargetMain->m_froxels != nullptr);
+		const bool needFarForEpipolar = CR5EpipolarShafts::Instance().IsFrameActive();
+		if (needFarForFroxels || needFarForEpipolar)
 		{
 			draw_sun_cascade_smap(farIdx);
 			ref_rt& farSmap = sun_cascade_smap(farIdx);
 			auto* smapRt = (farSmap && farSmap->pSurface) ? farSmap->pSurface->renderTarget : nullptr;
-			if (smapRt)
+			if (smapRt && needFarForFroxels)
 			{
 				TargetMain->m_froxels->EvaluateSunCascade(
 					farIdx, smapRt, farCascade.xform, 0.0f, ps_r4_volumetric_range, float(o.smapsize), farCascade.bias);
+			}
+			if (smapRt && needFarForEpipolar && TargetMain->rt_Position && TargetMain->rt_Position->pSurface)
+			{
+				CR5EpipolarShafts::Instance().DispatchTrace(
+					smapRt, farCascade.xform, float(o.smapsize), farCascade.bias,
+					TargetMain->rt_Position->pSurface->renderTarget, TargetMain->Width, TargetMain->Height);
 			}
 		}
 
@@ -3590,6 +3640,14 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			const float zMin = (cascade_ind == 0) ? 0.0f : m_sun_cascades[cascade_ind - 1].size * 0.45f;
 			const float zMax = (cascade_ind == m_sun_cascades.size() - 1) ? ps_r4_volumetric_range : cascade.size * 0.45f;
 			TargetMain->m_froxels->EvaluateSunCascade(cascade_ind, smapRt, cascade.xform, zMin, zMax, float(o.smapsize), cascade.bias);
+		}
+		if (smapRt && cascade_ind == m_sun_cascades.size() - 1 &&
+			CR5EpipolarShafts::Instance().IsFrameActive() &&
+			TargetMain->rt_Position && TargetMain->rt_Position->pSurface)
+		{
+			CR5EpipolarShafts::Instance().DispatchTrace(
+				smapRt, cascade.xform, float(o.smapsize), cascade.bias,
+				TargetMain->rt_Position->pSurface->renderTarget, TargetMain->Width, TargetMain->Height);
 		}
 	}
 

@@ -454,7 +454,7 @@ void CVolumetricFroxels::BeginFrame(bool sunEnabled)
 	m_cbData.vFogParams.set(fogDens, fogNear, fogFar, rainDens);
 	m_cbData.vAmbientColor.set(ambCol.x, ambCol.y, ambCol.z, RV.fTimeGlobal);
 	m_cbData.vHemiColor.set(hemiCol.x, hemiCol.y, hemiCol.z, windVel);
-	m_cbData.vWindAndJitter.set(_sin(windDir), _cos(windDir), 0.5f, float(m_frameCounter & 63u));
+	m_cbData.vWindAndJitter.set(_sin(windDir), _cos(windDir), 1.0f, float(m_frameCounter & 63u));
 	m_cbData.vCascadeAndLights.set(0.f, zFar, 0.f, 0.f);
 	m_cbData.vScreenParams.set(float(RV.dwWidth), float(RV.dwHeight),
 		RV.dwWidth ? 1.0f / float(RV.dwWidth) : 0.f, RV.dwHeight ? 1.0f / float(RV.dwHeight) : 0.f);

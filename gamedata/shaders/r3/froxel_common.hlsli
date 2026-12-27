@@ -51,7 +51,7 @@ cbuffer FroxelFrameCB : NATIVE_CB_FRAME
 
     float4 vAmbientColor;     // rgb = ambient, w = timeGlobal
     float4 vHemiColor;        // rgb = hemi sky color, w = windVelocity
-    float4 vWindAndJitter;    // x = windDirX, y = windDirZ, z = jitterSliceOffset, w = frameIndexMod64
+    float4 vWindAndJitter;    // x = windDirX, y = windDirZ, z = sunScatterScale (0..1; 0 when epipolar active), w = frameIndexMod64
     float4 vCascadeAndLights; // x = cascadeZMin, y = cascadeZMax, z = numDynamicLights, w = numShadowSpots
     float4 vScreenParams;     // x = screenW, y = screenH, z = 1/screenW, w = 1/screenH
     float4 vSunCascadeUVClip; // x = 1/smapSize, y = depthBias, z = cascadeIndex, w = skyFactor

@@ -13,6 +13,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
+#include "r5_epipolar_shafts.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -920,7 +921,12 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, vertCount, i_offset, primCount);
 	RCache.set_ZFunc(D3DCMP_LESSEQUAL);
 
-	if (!(ps_r4_native_graphics && ps_r4_volumetric_froxels) &&
+	const bool is_main_target = (this == RImplementation.TargetMain);
+	const bool suppress_vol_sun_epipolar = is_main_target && CR5EpipolarShafts::Instance().IsFrameActive();
+	const bool suppress_vol_sun_off = is_main_target && ps_r4_native_graphics && (ps_r5_sunshafts_mode == 0);
+	const bool allow_legacy_vol_sun_main = is_main_target && ps_r4_native_graphics && (ps_r5_sunshafts_mode == 1);
+	if ((!(ps_r4_native_graphics && ps_r4_volumetric_froxels) || allow_legacy_vol_sun_main) &&
+		!suppress_vol_sun_epipolar && !suppress_vol_sun_off &&
 		RImplementation.o.advancedpp && ps_sunshafts_mode && sub_phase == SE_SUN_FAR)
 	{
 		accum_direct_volumetric(sub_phase, Offset, m_shadow);
@@ -2600,10 +2606,21 @@ void CRenderTarget::phase_combine()
 				Width, Height, &svpInvVP, &camPos, &camDir);
 		}
 	}
-	else if (!_menu_pp && !native_froxels_active && !(svp_pass && ps_r__svp_skip_volumetric) &&
-		(m_bHasActiveVolumetric || m_bHasActiveVolumetric_spot) && s_combine_volumetric)
+	const bool allow_legacy_sunshafts_main = (!svp_pass && ps_r4_native_graphics && ps_r5_sunshafts_mode == 1);
+	if (!_menu_pp && !(svp_pass && ps_r__svp_skip_volumetric) && s_combine_volumetric &&
+		((!native_froxels_active && (m_bHasActiveVolumetric || m_bHasActiveVolumetric_spot)) ||
+		 (native_froxels_active && allow_legacy_sunshafts_main && m_bHasActiveVolumetric)))
 	{
+		if (native_froxels_active && !m_bHasActiveVolumetric_spot && rt_ssfx_volumetric)
+			clear_rt_neutral(rt_ssfx_volumetric, 0.0f, 0.0f, 0.0f, 0.0f);
 		phase_combine_volumetric();
+	}
+
+	// 3d. Wave 5.3c (Part D.2b): Epipolar Volumetric God Rays additive bilateral composite (Main view only)
+	const bool epipolar_active_main = (!_menu_pp && !svp_pass && CR5EpipolarShafts::Instance().WasDispatchedThisFrame());
+	if (epipolar_active_main && gen0Rt && posRt && lum0Rt)
+	{
+		CR5EpipolarShafts::Instance().CompositeToScene(gen0Rt, posRt, lum0Rt, Width, Height);
 	}
 
 	// 4. Shader Bus scene stage + readback, then Bloom & Eye-Adaptation Luminance
@@ -2646,13 +2663,19 @@ void CRenderTarget::phase_combine()
 	// Mutual exclusion flags (1:1 parity with R4: never double-run legacy & native passes)
 	const bool native_bloom_active = (ps_r4_native_graphics && ps_r4_native_bloom && hasHiZ && gen0Rt != nullptr);
 
-	// 4b0. Legacy screen-space sunshafts & fog scattering (skipped whenever Native 3D Froxel Volumetrics are active)
-	if (!_menu_pp && !native_froxels_active && s_sunshafts)
+	// 4b0. Legacy screen-space sunshafts & fog scattering
+	// - mode 0 (Off): suppressed on Main
+	// - mode 1 (Legacy): allowed on Main even when Froxels are active (Froxel direct sun scatter is 0.0 -> zero double-scattering)
+	// - mode 2/3 (Froxel/Epipolar): skipped whenever Native 3D Froxel Volumetrics or Epipolar God Rays are active
+	const bool suppress_legacy_sunshafts_off_main = (!svp_pass && ps_r4_native_graphics && ps_r5_sunshafts_mode == 0);
+	const bool run_legacy_sunshafts = (!_menu_pp && !epipolar_active_main && !suppress_legacy_sunshafts_off_main &&
+		(!native_froxels_active || allow_legacy_sunshafts_main));
+	if (run_legacy_sunshafts && s_sunshafts)
 	{
 		if (ps_sunshafts_mode == R2SS_SCREEN_SPACE || ps_sunshafts_mode == R2SS_COMBINE_SUNSHAFTS)
 			phase_sunshafts();
 	}
-	const bool run_legacy_fog_scat = (!_menu_pp && !native_froxels_active && RImplementation.o.ssfx_fog && ps_ssfx_fog_scattering > 0 && s_ssfx_fog_scattering);
+	const bool run_legacy_fog_scat = (run_legacy_sunshafts && RImplementation.o.ssfx_fog && ps_ssfx_fog_scattering > 0 && s_ssfx_fog_scattering);
 	if (run_legacy_fog_scat)
 		phase_ssfx_fog_scattering();
 
