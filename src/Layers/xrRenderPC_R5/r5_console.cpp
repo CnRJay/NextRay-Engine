@@ -14,6 +14,7 @@
 #include "r5_rain_bake.h"
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
+#include "r5_physical_sky.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -81,6 +82,14 @@ int ps_r5_rt_rain_shelter_dxr = 1;
 int ps_r5_rt_rain_visor_sim = 0;
 int ps_r5_froxel_rt_shadows = 1;
 int ps_r5_world_thermals = 1;
+int ps_r5_sky_mode = 1;
+int ps_r5_sky_wfx_mode = 0;
+int ps_r5_sky_bake_faces = 1;
+int ps_r5_clouds_res = 0;
+int ps_r5_clouds_quality = 1;
+float ps_r5_clouds_coverage = -1.0f;
+float ps_r5_clouds_altitude = 1200.0f;
+float ps_r5_clouds_speed = 1.0f;
 
 namespace
 {
@@ -235,6 +244,15 @@ namespace
 			Msg("* [DX12 R5] VisorRain: %s (active=%d, shader=%s, maxDrops=%u, substeps=%u, wiper=%.2f, passes=%u)",
 				vrEnabled ? "ON" : "OFF", int(vrActive), vrReady ? "READY" : "LAZY",
 				CVisorRainDX12::kMaxVisorDrops, vrSubsteps, vrWiper, vrPasses);
+			bool skyActive = false, skyShReady = false, skyCubeReady = false;
+			u32 skyCW = 0, skyCH = 0, skyFlips = 0, skyPre = 0;
+			float skyCov = 0.0f, skyWfx = 0.0f;
+			CR5PhysicalSky::Instance().GetTelemetry(
+				skyActive, skyShReady, skyCubeReady, skyCW, skyCH, skyCov, skyWfx, skyFlips, skyPre);
+			Msg("* [DX12 R5] PhysicalSky: %s (mode=%d, wfxMode=%d, shader=%s, cubes=%s, clouds=%ux%u, cov=%.2f, wfx=%.2f, flips=%u, pre=%u)",
+				skyActive ? "ACTIVE" : "OFF", ps_r5_sky_mode, ps_r5_sky_wfx_mode,
+				skyShReady ? "READY" : "LAZY", skyCubeReady ? "READY" : "INIT",
+				skyCW, skyCH, skyCov, skyWfx, skyFlips, skyPre);
 		}
 	};
 
@@ -360,4 +378,12 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_rt_rain_visor_sim", &ps_r5_rt_rain_visor_sim, 0, 1);
 	CMD4(CCC_Integer, "r5_froxel_rt_shadows", &ps_r5_froxel_rt_shadows, 0, 1);
 	CMD4(CCC_Integer, "r5_world_thermals", &ps_r5_world_thermals, 0, 1);
+	CMD4(CCC_Integer, "r5_sky_mode", &ps_r5_sky_mode, 0, 1);
+	CMD4(CCC_Integer, "r5_sky_wfx_mode", &ps_r5_sky_wfx_mode, 0, 1);
+	CMD4(CCC_Integer, "r5_sky_bake_faces", &ps_r5_sky_bake_faces, 1, 6);
+	CMD4(CCC_Integer, "r5_clouds_res", &ps_r5_clouds_res, 0, 1);
+	CMD4(CCC_Integer, "r5_clouds_quality", &ps_r5_clouds_quality, 0, 2);
+	CMD4(CCC_Float,   "r5_clouds_coverage", &ps_r5_clouds_coverage, -1.0f, 1.0f);
+	CMD4(CCC_Float,   "r5_clouds_altitude", &ps_r5_clouds_altitude, 300.0f, 4000.0f);
+	CMD4(CCC_Float,   "r5_clouds_speed", &ps_r5_clouds_speed, 0.0f, 4.0f);
 }

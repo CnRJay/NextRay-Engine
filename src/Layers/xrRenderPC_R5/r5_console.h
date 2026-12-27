@@ -55,5 +55,13 @@ extern int ps_r5_rt_rain_shelter_dxr;
 extern int ps_r5_rt_rain_visor_sim;
 extern int ps_r5_froxel_rt_shadows;
 extern int ps_r5_world_thermals;
+extern int ps_r5_sky_mode;
+extern int ps_r5_sky_wfx_mode;
+extern int ps_r5_sky_bake_faces;
+extern int ps_r5_clouds_res;
+extern int ps_r5_clouds_quality;
+extern float ps_r5_clouds_coverage;
+extern float ps_r5_clouds_altitude;
+extern float ps_r5_clouds_speed;
 
 void xrRenderR5_initconsole();

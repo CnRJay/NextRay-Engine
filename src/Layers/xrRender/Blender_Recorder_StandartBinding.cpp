@@ -25,6 +25,7 @@
 #elif defined(USE_DX12)
 #include "../xrRenderPC_R5/r5_upscaler.h"
 #include "../xrRenderPC_R5/r5_native_graphics.h"
+#include "../xrRenderPC_R5/r5_physical_sky.h"
 #endif
 
 // matrices
@@ -702,6 +703,10 @@ class cl_sky_color : public R_constant_setup
 			CEnvDescriptor& desc = *g_pGamePersistent->Environment().CurrentEnv;
 			result.set(desc.sky_color.x, desc.sky_color.y, desc.sky_color.z, desc.sky_rotation);
 		}
+#if defined(USE_DX12)
+		if (CR5PhysicalSky::Instance().IsActive() && CR5PhysicalSky::Instance().HasBakedCubemaps())
+			result.w = 0.0f; // Baked physical sky cubemaps are world-space (no sky_rotation)
+#endif
 		RCache.set_c(C, result);
 	}
 };

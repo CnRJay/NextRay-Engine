@@ -7,6 +7,9 @@
 #include "../../Layers/xrRender/ResourceManager.h"
 
 #include "../../xrEngine/xr_efflensflare.h"
+#ifdef USE_DX12
+#include "../xrRenderPC_R5/r5_physical_sky.h"
+#endif
 
 // pip per-viewport sky prev: the main and SVP passes each keep their own last-frame transform, a single
 // shared one cross-contaminates the sky motion vectors (TAA tolerates it, upscaling shows the ghosting)
@@ -260,20 +263,39 @@ void dxEnvironmentRender::OnFrame(CEnvironment& env)
 	}
 
 	//. Setup skybox textures, somewhat ugly
+#ifdef USE_DX12
+	{
+		CR5PhysicalSky::SResolvedEnvCubemaps resolved;
+		if (!Device.m_render_thread.IsBusy() && CR5PhysicalSky::Instance().ResolveActiveEnvCubemaps(resolved))
+		{
+			tsky0->surface_set(resolved.sky0);
+			tsky1->surface_set(resolved.sky1);
+		}
+		else if (!Device.m_render_thread.IsBusy() && mixRen.sky_r_textures.size() >= 2 &&
+			mixRen.sky_r_textures[0].second && mixRen.sky_r_textures[1].second)
+		{
+			ID3DBaseTexture* e0 = mixRen.sky_r_textures[0].second->surface_get();
+			ID3DBaseTexture* e1 = mixRen.sky_r_textures[1].second->surface_get();
+			xrDX12::HoldSkyUntilLoaded(e0, e1);
+			tsky0->surface_set(e0);
+			_RELEASE(e0);
+			tsky1->surface_set(e1);
+			_RELEASE(e1);
+		}
+	}
+#else
 	if (!Device.m_render_thread.IsBusy() && mixRen.sky_r_textures.size() >= 2 &&
 		mixRen.sky_r_textures[0].second && mixRen.sky_r_textures[1].second)
 	{
 		ID3DBaseTexture* e0 = mixRen.sky_r_textures[0].second->surface_get();
 		ID3DBaseTexture* e1 = mixRen.sky_r_textures[1].second->surface_get();
-#ifdef USE_DX12
-		xrDX12::HoldSkyUntilLoaded(e0, e1);
-#endif
 
 		tsky0->surface_set(e0);
 		_RELEASE(e0);
 		tsky1->surface_set(e1);
 		_RELEASE(e1);
 	}
+#endif
 
 	// ******************** Environment params (setting)
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
@@ -300,6 +322,16 @@ void dxEnvironmentRender::SyncSkyTextures(CEnvironment& env)
 	dxEnvDescriptorMixerRender& mixRen = *(dxEnvDescriptorMixerRender*)&*env.CurrentEnv->m_pDescriptorMixer;
 	mixRen.SnapshotForRT();
 
+#ifdef USE_DX12
+	CR5PhysicalSky::SResolvedEnvCubemaps resolved;
+	if (CR5PhysicalSky::Instance().ResolveActiveEnvCubemaps(resolved))
+	{
+		tsky0->surface_set(resolved.sky0);
+		tsky1->surface_set(resolved.sky1);
+		return;
+	}
+#endif
+
 	if (mixRen.rt_sky_r_textures.size() >= 2 &&
 		mixRen.rt_sky_r_textures[0].second && mixRen.rt_sky_r_textures[1].second)
 	{
@@ -311,6 +343,37 @@ void dxEnvironmentRender::SyncSkyTextures(CEnvironment& env)
 		tsky0->surface_set(e0);
 		_RELEASE(e0);
 		tsky1->surface_set(e1);
+		_RELEASE(e1);
+	}
+}
+
+void dxEnvironmentRender::SyncBakedSkyTexturesRT(CEnvironment& env)
+{
+#ifdef USE_DX12
+	CR5PhysicalSky::SResolvedEnvCubemaps resolved;
+	if (CR5PhysicalSky::Instance().ResolveActiveEnvCubemaps(resolved))
+	{
+		if (tsky0) tsky0->surface_set(resolved.sky0);
+		if (tsky1) tsky1->surface_set(resolved.sky1);
+		return;
+	}
+#endif
+	if (!env.CurrentEnv || !env.CurrentEnv->m_pDescriptorMixer)
+		return;
+	dxEnvDescriptorMixerRender& mixRen = *(dxEnvDescriptorMixerRender*)&*env.CurrentEnv->m_pDescriptorMixer;
+	if (!mixRen.rt_snapshot_valid)
+		return;
+	if (mixRen.rt_sky_r_textures.size() >= 2 &&
+		mixRen.rt_sky_r_textures[0].second && mixRen.rt_sky_r_textures[1].second)
+	{
+		ID3DBaseTexture* e0 = mixRen.rt_sky_r_textures[0].second->surface_get();
+		ID3DBaseTexture* e1 = mixRen.rt_sky_r_textures[1].second->surface_get();
+#ifdef USE_DX12
+		xrDX12::HoldSkyUntilLoaded(e0, e1);
+#endif
+		if (tsky0) tsky0->surface_set(e0);
+		_RELEASE(e0);
+		if (tsky1) tsky1->surface_set(e1);
 		_RELEASE(e1);
 	}
 }
@@ -403,19 +466,24 @@ void dxEnvironmentRender::RenderSky(CEnvironment& env, bool OnlyMV)
 
 	if (!OnlyMV)
 	{
-#if	RENDER!=R_R1
-		//
-		// This hack is done to make sure that the state is set for sure:
-		// The state may be not set by RCache if the state is changed using API SetRenderState() function before 
-		// and the RCache flag will remain unchanged to it's old value. 
-		// 
-		RCache.set_Z(FALSE);
-		RCache.set_Z(TRUE);
-		env.eff_LensFlare->Render(TRUE, FALSE, FALSE);
-		RCache.set_Z(FALSE);
-#else
-		env.eff_LensFlare->Render(TRUE, FALSE, FALSE);
+#ifdef USE_DX12
+		if (!CR5PhysicalSky::Instance().ShouldBlendLegacyWfxSkybox())
 #endif
+		{
+#if	RENDER!=R_R1
+			//
+			// This hack is done to make sure that the state is set for sure:
+			// The state may be not set by RCache if the state is changed using API SetRenderState() function before 
+			// and the RCache flag will remain unchanged to it's old value. 
+			// 
+			RCache.set_Z(FALSE);
+			RCache.set_Z(TRUE);
+			env.eff_LensFlare->Render(TRUE, FALSE, FALSE);
+			RCache.set_Z(FALSE);
+#else
+			env.eff_LensFlare->Render(TRUE, FALSE, FALSE);
+#endif
+		}
 	}
 }
 

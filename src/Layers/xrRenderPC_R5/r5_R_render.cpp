@@ -16,6 +16,7 @@
 #include "r5_rain_bake.h"
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
+#include "r5_physical_sky.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -1088,6 +1089,7 @@ void CRender::RenderSubmit()
 			if (TargetMain && TargetMain->m_native_gfx)
 				TargetMain->m_native_gfx->InvalidateHistory(true);
 			CDxrManagerDX12::Instance().InvalidateHistory();
+			CR5PhysicalSky::Instance().NotifyCameraCut(jumpDistSq > 10000.0f);
 			if (jumpDistSq > 10000.0f)
 				CTextureStreamerDX12::Instance().NotifyCameraTeleport(Device.m_rt_view.dwFrame);
 		}
@@ -1116,6 +1118,19 @@ void CRender::RenderSubmit()
 	s_frameDeferredEligibleCount = 0;
 	s_frameDxrWorldLights.clear();
 	TargetMain->SetActive(true);
+	// Wave 5.3a (Part D.1): UE5-Style 4-LUT Physical Atmosphere + Cloud Weather + Amortized SkyLight Cubemap Bake.
+	// Runs ONCE per main frame BEFORE renderGBuffer & DXR Sun Shadows so baked envmaps are fresh with zero 1-frame lag.
+	{
+		const bool hasPrevVP = (TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasPrevHiZ());
+		const Fmatrix prevVP = hasPrevVP ? TargetMain->m_native_gfx->GetPrevViewProj() : Fidentity;
+		const bool skyPreRan = CR5PhysicalSky::Instance().UpdateAndDispatchPrePass(TargetMain->Width, TargetMain->Height, prevVP, hasPrevVP);
+		if (skyPreRan || CR5PhysicalSky::Instance().ConsumeNeedsEnvResync())
+		{
+			if (g_pGamePersistent && g_pGamePersistent->Environment().m_pRender)
+				static_cast<dxEnvironmentRender*>(&*g_pGamePersistent->Environment().m_pRender)->SyncBakedSkyTexturesRT(g_pGamePersistent->Environment());
+			TargetMain->SyncLiveEnvmapsForDxr();
+		}
+	}
 	// Unified Compute Skinning: skin every visible dynamic skeleton mesh ONCE per frame into
 	// split streams (12B SkinnedPos + 24B SkinnedAttrs + 12B SkinnedPosPrev) shared by G-Buffer,
 	// Sun Cascades, Spot Shadows, Forward, and DXR 1.1 BLAS.

@@ -256,6 +256,10 @@ CEnvDescriptor::CEnvDescriptor(shared_str const& identifier) :
 	bloom_exposure = 3.f;
 	bloom_sky_intensity = 0.6f;
 
+	phys_cloud_coverage = -1.f;
+	phys_mie_turbidity = -1.f;
+	phys_ozone_tint.set(-1.f, -1.f, -1.f);
+
 	lens_flare_id = "";
 	tb_id = "";
 
@@ -348,6 +352,15 @@ void CEnvDescriptor::load(CEnvironment& environment, CInifile& config)
 		config.r_float(m_identifier.c_str(), "bloom_exposure") : 3.0f;
 	bloom_sky_intensity = config.line_exist(m_identifier.c_str(), "bloom_sky_intensity") ?
 		config.r_float(m_identifier.c_str(), "bloom_sky_intensity") : 0.6f;
+
+	phys_cloud_coverage = config.line_exist(m_identifier.c_str(), "phys_cloud_coverage") ?
+		clampr(config.r_float(m_identifier.c_str(), "phys_cloud_coverage"), 0.f, 1.f) : -1.f;
+	phys_mie_turbidity = config.line_exist(m_identifier.c_str(), "phys_mie_turbidity") ?
+		clampr(config.r_float(m_identifier.c_str(), "phys_mie_turbidity"), 0.1f, 8.f) : -1.f;
+	if (config.line_exist(m_identifier.c_str(), "phys_ozone_tint"))
+		phys_ozone_tint = config.r_fvector3(m_identifier.c_str(), "phys_ozone_tint");
+	else
+		phys_ozone_tint.set(-1.f, -1.f, -1.f);
 
 	C_CHECK(clouds_color);
 	C_CHECK(sky_color);
@@ -499,6 +512,33 @@ void CEnvDescriptorMixer::lerp(CEnvironment* env, CEnvDescriptor& A, CEnvDescrip
 	bloom_threshold = fi * A.bloom_threshold + f * B.bloom_threshold;
 	bloom_exposure = fi * A.bloom_exposure + f * B.bloom_exposure;
 	bloom_sky_intensity = fi * A.bloom_sky_intensity + f * B.bloom_sky_intensity;
+
+	if (A.phys_cloud_coverage >= 0.f && B.phys_cloud_coverage >= 0.f)
+		phys_cloud_coverage = fi * A.phys_cloud_coverage + f * B.phys_cloud_coverage;
+	else if (A.phys_cloud_coverage >= 0.f)
+		phys_cloud_coverage = A.phys_cloud_coverage;
+	else if (B.phys_cloud_coverage >= 0.f)
+		phys_cloud_coverage = B.phys_cloud_coverage;
+	else
+		phys_cloud_coverage = -1.f;
+
+	if (A.phys_mie_turbidity >= 0.f && B.phys_mie_turbidity >= 0.f)
+		phys_mie_turbidity = fi * A.phys_mie_turbidity + f * B.phys_mie_turbidity;
+	else if (A.phys_mie_turbidity >= 0.f)
+		phys_mie_turbidity = A.phys_mie_turbidity;
+	else if (B.phys_mie_turbidity >= 0.f)
+		phys_mie_turbidity = B.phys_mie_turbidity;
+	else
+		phys_mie_turbidity = -1.f;
+
+	if (A.phys_ozone_tint.x >= 0.f && B.phys_ozone_tint.x >= 0.f)
+		phys_ozone_tint.lerp(A.phys_ozone_tint, B.phys_ozone_tint, f);
+	else if (A.phys_ozone_tint.x >= 0.f)
+		phys_ozone_tint = A.phys_ozone_tint;
+	else if (B.phys_ozone_tint.x >= 0.f)
+		phys_ozone_tint = B.phys_ozone_tint;
+	else
+		phys_ozone_tint.set(-1.f, -1.f, -1.f);
 
 	// colors
 	sky_color.lerp(A.sky_color, B.sky_color, f);

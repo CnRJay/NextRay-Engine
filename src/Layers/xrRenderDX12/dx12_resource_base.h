@@ -23,6 +23,11 @@ namespace xrDX12
 		std::atomic<uint32_t>         refCount{ 1 };
 		std::shared_ptr<CDx12Texture> texture;
 		CDx12RenderTarget*            renderTarget = nullptr;
+		SDescriptorIndex              persistentSrv{};
+		ID3D12Resource*               persistentRes = nullptr;
+		uint32_t                      persistentWidth = 0;
+		uint32_t                      persistentHeight = 0;
+		DXGI_FORMAT                   persistentFormat = DXGI_FORMAT_UNKNOWN;
 
 		static SDx12ResourceHandle* FromTexture(const std::shared_ptr<CDx12Texture>& tex)
 		{
@@ -37,6 +42,22 @@ namespace xrDX12
 			h->renderTarget = rt;
 			if (rt)
 				rt->AddRef();
+			return h;
+		}
+
+		static SDx12ResourceHandle* FromPersistentSrv(
+			SDescriptorIndex srvIdx,
+			ID3D12Resource* res,
+			uint32_t width,
+			uint32_t height,
+			DXGI_FORMAT fmt)
+		{
+			auto* h = new SDx12ResourceHandle();
+			h->persistentSrv = srvIdx;
+			h->persistentRes = res;
+			h->persistentWidth = width;
+			h->persistentHeight = height;
+			h->persistentFormat = fmt;
 			return h;
 		}
 
@@ -62,35 +83,35 @@ namespace xrDX12
 		{
 			if (renderTarget) return renderTarget->GetWidth();
 			if (texture) return texture->GetWidth();
-			return 0;
+			return persistentWidth;
 		}
 
 		uint32_t GetHeight() const
 		{
 			if (renderTarget) return renderTarget->GetHeight();
 			if (texture) return texture->GetHeight();
-			return 0;
+			return persistentHeight;
 		}
 
 		DXGI_FORMAT GetFormat() const
 		{
 			if (renderTarget) return renderTarget->GetFormat();
 			if (texture) return texture->GetFormat();
-			return DXGI_FORMAT_UNKNOWN;
+			return persistentFormat;
 		}
 
 		SDescriptorIndex GetSrvIndex() const
 		{
 			if (renderTarget) return renderTarget->GetSrvIndex();
 			if (texture) return texture->GetActiveSrvIndex();
-			return {};
+			return persistentSrv;
 		}
 
 		ID3D12Resource* GetD3D12Resource() const
 		{
 			if (renderTarget) return renderTarget->GetResource();
 			if (texture) return texture->GetResource();
-			return nullptr;
+			return persistentRes;
 		}
 
 		void GetDesc(SDx12Texture2DDesc* desc) const

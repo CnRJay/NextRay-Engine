@@ -123,6 +123,7 @@
     <ClInclude Include="r5_rain_bake.h" />
     <ClInclude Include="r5_rt_rain.h" />
     <ClInclude Include="r5_visor_rain.h" />
+    <ClInclude Include="r5_physical_sky.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_allocator.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_directstorage.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_backend.h" />
@@ -191,6 +192,7 @@
     <ClCompile Include="r5_rain_bake.cpp" />
     <ClCompile Include="r5_rt_rain.cpp" />
     <ClCompile Include="r5_visor_rain.cpp" />
+    <ClCompile Include="r5_physical_sky.cpp" />
     <ClCompile Include="r5_texture_streamer.cpp" />
     <ClCompile Include="..\xrRenderPC_R4\r4_texture_compressor.cpp" />
     <ClCompile Include="r5_meshlet_culler.cpp" />

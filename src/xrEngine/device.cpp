@@ -629,6 +629,23 @@ void CRenderDevice::SnapshotRenderFrame()
 			m_rt_env.hemi_color = desc.hemi_color;
 			m_rt_env.sun_color = desc.sun_color;
 			m_rt_env.sun_dir = desc.sun_dir;
+			if (env.eff_Thunderbolt && env.eff_Thunderbolt->IsFlashApplied())
+			{
+				m_rt_env.base_sun_dir = env.eff_Thunderbolt->GetBaseSunDir();
+				m_rt_env.base_sun_color = env.eff_Thunderbolt->GetBaseSunColor();
+				m_rt_env.base_sky_color = env.eff_Thunderbolt->GetBaseSkyColor();
+				m_rt_env.base_fog_color = env.eff_Thunderbolt->GetBaseFogColor();
+			}
+			else
+			{
+				m_rt_env.base_sun_dir = desc.sun_dir;
+				m_rt_env.base_sun_color = desc.sun_color;
+				m_rt_env.base_sky_color = desc.sky_color;
+				m_rt_env.base_fog_color = desc.fog_color;
+			}
+			m_rt_env.phys_cloud_coverage = desc.phys_cloud_coverage;
+			m_rt_env.phys_mie_turbidity = desc.phys_mie_turbidity;
+			m_rt_env.phys_ozone_tint = desc.phys_ozone_tint;
 			m_rt_env.far_plane = desc.far_plane;
 			m_rt_env.rain_density = desc.rain_density;
 			m_rt_env.rain_color = desc.rain_color;
@@ -646,6 +663,12 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.sky_open = env.sky_open;
 		m_rt_env.wind_strength_factor = env.wind_strength_factor;
 		m_rt_env.game_time = env.GetGameTime();
+		m_rt_env.time_factor = env.fTimeFactor;
+		m_rt_env.wfx_active = env.bWFX;
+		m_rt_env.env_paused = env.m_paused;
+		m_rt_env.wfx_time = env.wfx_time;
+		m_rt_env.wfx_total_time = env.wfx_total_time;
+		m_rt_env.wfx_trans_time = 5.0f * _max(env.fTimeFactor, 1e-3f);
 		m_rt_env.wind_anim = env.wind_anim;
 		if (env.eff_Thunderbolt)
 			env.eff_Thunderbolt->GetFlashState(m_rt_env.lightning);

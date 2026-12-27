@@ -635,6 +635,20 @@ public:
 		Fvector4 hemi_color{ 0.f, 0.f, 0.f, 0.f };
 		Fvector3 sun_color{ 0.f, 0.f, 0.f };
 		Fvector3 sun_dir{ 0.f, -1.f, 0.f };
+		// Un-flashed base environment state (immune to CEffect_Thunderbolt sun_dir/color hijacking)
+		Fvector3 base_sun_dir{ 0.f, -1.f, 0.f };
+		Fvector3 base_sun_color{ 0.f, 0.f, 0.f };
+		Fvector3 base_sky_color{ 1.f, 1.f, 1.f };
+		Fvector3 base_fog_color{ 0.f, 0.f, 0.f };
+		float time_factor = 12.f;
+		bool wfx_active = false;
+		bool env_paused = false;
+		float wfx_time = 0.f;
+		float wfx_total_time = 0.f;
+		float wfx_trans_time = 60.f; // WFX_TRANS_TIME (5.0s real) * fTimeFactor in game-time seconds
+		float phys_cloud_coverage = -1.f;
+		float phys_mie_turbidity = -1.f;
+		Fvector3 phys_ozone_tint{ -1.f, -1.f, -1.f };
 		float far_plane = 350.f;
 		float rain_density = 0.f;
 		Fvector3 rain_color{ 1.f, 1.f, 1.f };

@@ -90,6 +90,7 @@ public:
 
 	virtual void OnFrame(CEnvironment& env);
 	void SyncSkyTextures(CEnvironment& env);
+	void SyncBakedSkyTexturesRT(CEnvironment& env);
 	virtual void OnLoad();
 	virtual void OnUnload();
 	virtual void RenderSky(CEnvironment& env, bool OnlyMV = false);

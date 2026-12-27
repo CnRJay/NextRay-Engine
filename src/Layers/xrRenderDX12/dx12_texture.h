@@ -82,6 +82,7 @@ namespace xrDX12
 		SDescriptorIndex GetBaseSrvIndex() const { return m_srvIndex; }
 		ID3D12Resource*  GetResource() const;
 		ID3D12Resource*  GetBaseResource() const { return m_gpuAlloc.resource; }
+		bool             IsCubemap() const { auto ov = GetStreamedOverride(); return ov ? ov->m_isCube : m_isCube; }
 		bool             IsValid() const { return GetActiveSrvIndex().IsValid(); }
 
 	private:
@@ -110,6 +111,7 @@ namespace xrDX12
 		uint32_t                                m_height = 0;
 		uint32_t                                m_mipLevels = 1;
 		DXGI_FORMAT                             m_format = DXGI_FORMAT_UNKNOWN;
+		bool                                    m_isCube = false;
 		EResourceState                          m_state = EResourceState::ShaderResourceAll;
 
 		// Optional .seq / .gif animation frames
