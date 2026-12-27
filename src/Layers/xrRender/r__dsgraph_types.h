@@ -273,6 +273,9 @@ namespace R_dsgraph
 		mapDSGraphItems<float, true> mapReflexHUDSorted;
 		mapDSGraphItems<float, true> mapTransparentHUDSorted;
 		mapDSGraphItems<float, true> mapHUDAfterUpscaling;
+#if defined(USE_DX12)
+		mapDSGraphItems<float, true> mapFgLaserMask;
+#endif
 		mapDSGraphItems<float, false> mapScopeHUD;
 		mapDSGraphItems<float, false> mapScopeCamAttached;
 		mapDSGraphItems<float, false> mapScopeCamAttachedSorted;
@@ -368,6 +371,9 @@ namespace R_dsgraph
 				mapReflexHUDSorted.clear_and_free();
 				mapTransparentHUDSorted.clear_and_free();
 				mapHUDAfterUpscaling.clear_and_free();
+#if defined(USE_DX12)
+				mapFgLaserMask.clear_and_free();
+#endif
 #endif
 			}
 			else
@@ -400,6 +406,9 @@ namespace R_dsgraph
 				mapReflexHUDSorted.clear();
 				mapTransparentHUDSorted.clear();
 				mapHUDAfterUpscaling.clear();
+#if defined(USE_DX12)
+				mapFgLaserMask.clear();
+#endif
 #endif
 			}
 		}

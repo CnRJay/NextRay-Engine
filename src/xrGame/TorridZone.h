@@ -17,6 +17,7 @@ public:
 	virtual void net_Destroy();
 
 	virtual bool IsVisibleForZones() { return true; }
+	virtual u32 GetGravLensKind() const override { return u32(-1); }
 	virtual bool Enable();
 	virtual bool Disable();
 	virtual bool register_schedule() const { return false; }

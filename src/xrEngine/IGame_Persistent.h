@@ -46,6 +46,20 @@ struct SShellInstanceGPU
 static_assert(sizeof(SShellInstanceGPU) == 64, "SShellInstanceGPU must be 64 bytes");
 #endif
 
+#ifndef SGRAVANOMALYDATA_DEFINED
+#define SGRAVANOMALYDATA_DEFINED
+struct SGravAnomalyData
+{
+	Fvector pos;
+	float   radius;
+	float   strength;
+	float   pulsePhase;
+	u32     kind;      // 0 = Springboard (MosquitoBald), 1 = Vortex (GraviZone), 2 = Whirligig (Mincer)
+	u32     zoneState; // CCustomZone::EZoneState
+};
+static_assert(sizeof(SGravAnomalyData) == 32, "SGravAnomalyData must be 32 bytes");
+#endif
+
 //-----------------------------------------------------------------------------------------------------------
 class ENGINE_API IGame_Persistent :
 #ifndef _EDITOR
@@ -146,6 +160,11 @@ public:
 	u32  CopyPhysicalShells(SShellInstanceGPU* out_dst, u32 max_count);
 	void ClearPhysicalShells();
 
+	static constexpr u32 kMaxGravAnomalies = 32;
+	void PublishGravAnomalies(const SGravAnomalyData* src, u32 count);
+	u32  CopyGravAnomalies(SGravAnomalyData* out_dst, u32 max_count);
+	void ClearGravAnomalies();
+
 private:
 	xrCriticalSection m_grass_trails_cs;
 	SGrassTrailStamp  m_grass_trail_stamps[kMaxGrassTrailStamps];
@@ -154,6 +173,10 @@ private:
 	xrCriticalSection m_physical_shells_cs;
 	SShellInstanceGPU m_physical_shells[kMaxPhysicalShells];
 	u32               m_physical_shell_count = 0;
+
+	xrCriticalSection m_grav_anomalies_cs;
+	SGravAnomalyData  m_grav_anomalies[kMaxGravAnomalies];
+	u32               m_grav_anomaly_count = 0;
 
 public:
 	void destroy_particles(bool all_particles);

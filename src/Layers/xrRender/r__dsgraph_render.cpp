@@ -1361,6 +1361,19 @@ void CDSGraphManager::r_dsgraph_render_hud_after_upscaling()
 }
 #endif
 
+#if defined(USE_DX12)
+void CDSGraphManager::r_dsgraph_render_fg_laser_mask()
+{
+	if (RGraph.mapFgLaserMask.empty())
+		return;
+	PROF_EVENT("r_dsgraph_render_fg_laser_mask");
+	CHudInitializer initializer(true);
+	RImplementation.rmNear();
+	r_dsgraph_render_graph_sorted(RGraph.mapFgLaserMask, true);
+	RImplementation.rmNormal();
+}
+#endif
+
 void CDSGraphManager::r_dsgraph_render_sorted_hud()
 {
 	PROF_EVENT("r_dsgraph_render_sorted_hud");

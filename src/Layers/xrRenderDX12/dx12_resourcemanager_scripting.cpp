@@ -437,6 +437,15 @@ ShaderElement* CBlender_Compile::_lua_Compile(LPCSTR namesp, LPCSTR name)
 		&& (strstr(namesp, "models_transparent_hud") == namesp || strstr(namesp, "models_dummy_cutout") == namesp))
 		E.flags.iScopeLense = 11;
 
+	// Part B.1: Tag weapon laser beam/dot shaders so R5 can mask & inpaint them out of FG HUDLessColor
+	if (namesp && (strstr(namesp, "models_laserbeam") == namesp ||
+		strstr(namesp, "models_scope_laserbeam") == namesp ||
+		strstr(namesp, "models_laserray") == namesp ||
+		strstr(namesp, "laserbeam") != nullptr))
+	{
+		E.flags.bFgMaskLaser = TRUE;
+	}
+
 	r_End();
 	return dxRenderDeviceRender::Instance().Resources->_CreateElement(E);
 }

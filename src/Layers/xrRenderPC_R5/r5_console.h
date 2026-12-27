@@ -39,6 +39,7 @@ extern int ps_r5_dlss_rr;
 extern int ps_r5_dlss_fg;
 extern int ps_r5_fsr_fg;
 extern int ps_r5_fg_pip_mode;
+extern int ps_r_fg_laser_fill;
 extern int ps_r5_transient_aliasing;
 extern int ps_r5_dxc_compute;
 extern int ps_r5_clustered_deferred;
@@ -71,5 +72,9 @@ extern int ps_r5_sunshafts_mode;
 extern int ps_r5_sunshafts_quality;
 extern float ps_r5_sunshafts_intensity;
 extern float ps_r5_sunshafts_density;
+extern int ps_r5_grav_lensing;
+extern int ps_r5_anomaly_lens_steps;
+extern float ps_r5_grav_lensing_strength;
+extern float ps_r5_grav_lensing_chroma;
 
 void xrRenderR5_initconsole();

@@ -51,6 +51,7 @@ public:
 	virtual void Center(Fvector& C) const;
 	virtual void NotificateDestroy(CPHDestroyableNotificate* dn);
 	virtual float BlowoutRadiusPercent(CPhysicsShellHolder* GO);
+	virtual u32 GetGravLensKind() const override { return 2u; } // Whirligig
 
 DECLARE_SCRIPT_REGISTER_FUNCTION
 };

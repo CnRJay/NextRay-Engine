@@ -167,6 +167,7 @@ void IGame_Persistent::Disconnect()
 {
 	ClearGrassTrailStamps();
 	ClearPhysicalShells();
+	ClearGravAnomalies();
 #ifndef _EDITOR
 	if (pEnvironment && pEnvironment->eff_Thunderbolt)
 		pEnvironment->eff_Thunderbolt->ResetFlash();
@@ -820,4 +821,28 @@ void IGame_Persistent::ClearPhysicalShells()
 {
 	xrCriticalSectionGuard guard(&m_physical_shells_cs);
 	m_physical_shell_count = 0;
+}
+
+void IGame_Persistent::PublishGravAnomalies(const SGravAnomalyData* src, u32 count)
+{
+	xrCriticalSectionGuard guard(&m_grav_anomalies_cs);
+	const u32 clamped = (src && count > 0) ? _min(count, kMaxGravAnomalies) : 0u;
+	if (clamped > 0)
+		CopyMemory(m_grav_anomalies, src, clamped * sizeof(SGravAnomalyData));
+	m_grav_anomaly_count = clamped;
+}
+
+u32 IGame_Persistent::CopyGravAnomalies(SGravAnomalyData* out_dst, u32 max_count)
+{
+	xrCriticalSectionGuard guard(&m_grav_anomalies_cs);
+	const u32 count = _min(m_grav_anomaly_count, max_count);
+	if (count > 0 && out_dst)
+		CopyMemory(out_dst, m_grav_anomalies, count * sizeof(SGravAnomalyData));
+	return count;
+}
+
+void IGame_Persistent::ClearGravAnomalies()
+{
+	xrCriticalSectionGuard guard(&m_grav_anomalies_cs);
+	m_grav_anomaly_count = 0;
 }

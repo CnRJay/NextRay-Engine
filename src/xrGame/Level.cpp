@@ -19,6 +19,7 @@
 #include "GameTaskManager.h"
 #include "Level_Bullet_Manager.h"
 #include "physical_shells.h"
+#include "CustomZone.h"
 #include "script_process.h"
 #include "script_engine.h"
 #include "script_engine_space.h"
@@ -1369,6 +1370,9 @@ void CLevel::OnFrame()
 
 	// Wave 5.2c: Physical persistent shell casings simulation & snapshot publish
 	CPhysicalShellManager::Instance().Update(Device.fTimeDelta);
+
+	// Wave 5.3d: Gravitational anomaly snapshot publish for post-upscale lensing
+	CCustomZone::PublishActiveGravAnomalies();
 
 	// Inherited update
 	inherited::OnFrame();

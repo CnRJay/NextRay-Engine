@@ -18,6 +18,7 @@
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
+#include "r5_grav_lensing.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -689,6 +690,7 @@ void CRender::EnsureMainRenderScale()
 		Target = nullptr;
 	CRainSystemDX12::Instance().OnResize();
 	CVisorRainDX12::Instance().OnResize();
+	CR5GravLensing::Instance().OnResize();
 	xr_delete(TargetMain);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
 	if (TargetSVP)
@@ -842,6 +844,7 @@ void CRender::ExtractFrame()
 	// Ensure async particle simulation has finished updating vis.box / g_SpatialSpace
 	// before dynamic capture queries g_SpatialSpace and reads particle bounding spheres.
 	CParticlesAsync::Wait();
+	CR5GravLensing::Instance().PrepareExtractDistortMask();
 	if (ps_r4_parallel_cull && !PortalTraverseDbg_Enabled())
 	{
 		tbb::task_group static_cull_task;

@@ -235,6 +235,9 @@ public:
 #if defined(USE_DX11) || defined(USE_DX12)
 	void r_dsgraph_render_hud_after_upscaling();
 #endif
+#if defined(USE_DX12)
+	void r_dsgraph_render_fg_laser_mask();
+#endif
 	void r_dsgraph_render_cam_ui();
 	void r_dsgraph_render_water_ssr();
 	void r_dsgraph_render_water(bool clearGraph = true); // pip clearGraph false keeps mapWater for the next viewport

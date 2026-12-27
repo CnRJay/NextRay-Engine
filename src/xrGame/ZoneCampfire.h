@@ -17,6 +17,7 @@ protected:
 	virtual BOOL AlwaysTheCrow();
 	virtual void UpdateWorkload(u32 dt);
 	virtual u32 GetZoneLightVfxTag() const override { return IRender_Light::VFX_TAG_CAMPFIRE; }
+	virtual u32 GetGravLensKind() const override { return u32(-1); }
 
 public:
 	CZoneCampfire();

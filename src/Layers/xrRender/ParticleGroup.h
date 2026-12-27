@@ -168,6 +168,9 @@ namespace PS
 		virtual void SetLiveUpdate(BOOL b);
 		virtual BOOL GetLiveUpdate();
 
+		virtual void SetGravLensDistort(BOOL b);
+		virtual BOOL GetGravLensDistort();
+
 		virtual float GetTimeLimit()
 		{
 			VERIFY(m_Def);

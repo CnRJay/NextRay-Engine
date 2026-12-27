@@ -274,6 +274,7 @@ void CParticleGroup::SItem::StartRelatedChild(CParticleEffect* emitter, LPCSTR e
 	CParticleEffect* C = static_cast<CParticleEffect*>(RImplementation.model_CreatePE(eff_name));
 
 	C->SetHudMode(emitter->GetHudMode());
+	C->SetGravLensDistort(emitter->GetGravLensDistort());
 
 	Fmatrix M;
 	M.identity();
@@ -307,6 +308,7 @@ void CParticleGroup::SItem::StartFreeChild(CParticleEffect* emitter, LPCSTR nm, 
 {
 	CParticleEffect* C = static_cast<CParticleEffect*>(RImplementation.model_CreatePE(nm));
 	C->SetHudMode(emitter->GetHudMode());
+	C->SetGravLensDistort(emitter->GetGravLensDistort());
 	if (!C->IsLooped())
 	{
 		Fmatrix M;
@@ -779,6 +781,32 @@ BOOL CParticleGroup::GetWeaponFX()
 	{
 		CParticleEffect* E = static_cast<CParticleEffect*>(items[0]._effect);
 		return E->GetWeaponFX();
+	}
+
+	return FALSE;
+}
+
+void CParticleGroup::SetGravLensDistort(BOOL b)
+{
+	xrCriticalSectionGuard guard(&onframe_lock);
+	for (SItem& item : items)
+	{
+		if (item._effect)
+			static_cast<CParticleEffect*>(item._effect)->SetGravLensDistort(b);
+		for (dxRender_Visual* child : item._children_related)
+			if (child) static_cast<CParticleEffect*>(child)->SetGravLensDistort(b);
+		for (dxRender_Visual* child : item._children_free)
+			if (child) static_cast<CParticleEffect*>(child)->SetGravLensDistort(b);
+	}
+}
+
+BOOL CParticleGroup::GetGravLensDistort()
+{
+	xrCriticalSectionGuard guard(&onframe_lock);
+	for (SItem& it : items)
+	{
+		if (it._effect && static_cast<CParticleEffect*>(it._effect)->GetGravLensDistort())
+			return TRUE;
 	}
 
 	return FALSE;

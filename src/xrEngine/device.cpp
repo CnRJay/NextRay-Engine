@@ -735,6 +735,10 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.physical_shell_count = g_pGamePersistent->CopyPhysicalShells(
 			m_rt_env.physical_shells, SRenderEnvSnapshot::kMaxPhysicalShells);
 
+		// Capture active gravitational anomalies once per snapshot window (Wave 5.3d)
+		m_rt_env.grav_anomaly_count = g_pGamePersistent->CopyGravAnomalies(
+			m_rt_env.grav_anomalies, SRenderEnvSnapshot::kMaxGravAnomalies);
+
 		m_rt_env.valid = true;
 	}
 	else
@@ -742,6 +746,7 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.grass_trail_stamp_count = 0;
 		m_rt_env.grass_trail_frame = u32(-1);
 		m_rt_env.physical_shell_count = 0;
+		m_rt_env.grav_anomaly_count = 0;
 		m_rt_env.lightning = SLightningFlashState{};
 		m_rt_env.valid = false;
 	}

@@ -45,6 +45,7 @@ public:
 	void SetAutoRemove(bool auto_remove);
 	void SetHudMode(bool bHudMode);
 	void MarkWeaponFX();
+	void MarkGravLensDistort();
 
 	const shared_str Name();
 	void SetLiveUpdate(BOOL b);

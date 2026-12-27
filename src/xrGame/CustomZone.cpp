@@ -24,6 +24,29 @@
 
 extern Fvector4 ps_ssfx_int_grass_params_1;
 
+namespace
+{
+	xr_vector<CCustomZone*> s_gravLensZones;
+
+	void RegisterGravLensZone(CCustomZone* zone)
+	{
+		if (!zone)
+			return;
+		if (std::find(s_gravLensZones.begin(), s_gravLensZones.end(), zone) == s_gravLensZones.end())
+			s_gravLensZones.push_back(zone);
+	}
+
+	void UnregisterGravLensZone(CCustomZone* zone)
+	{
+		auto it = std::find(s_gravLensZones.begin(), s_gravLensZones.end(), zone);
+		if (it != s_gravLensZones.end())
+		{
+			*it = s_gravLensZones.back();
+			s_gravLensZones.pop_back();
+		}
+	}
+}
+
 CCustomZone::CCustomZone(void)
 {
 	m_zone_flags.zero();
@@ -71,6 +94,11 @@ CCustomZone::CCustomZone(void)
 
 CCustomZone::~CCustomZone(void)
 {
+	if (m_registeredGravLens)
+	{
+		UnregisterGravLensZone(this);
+		m_registeredGravLens = false;
+	}
 	if (grassbender_id > 0 && grassbender_id < 16)
 		g_pGamePersistent->GrassBendersRemoveByIndex(grassbender_id);
 	m_idle_sound.destroy();
@@ -454,11 +482,23 @@ BOOL CCustomZone::net_Spawn(CSE_Abstract* DC)
 	{
 		m_zone_flags.set(eAlwaysFastmode, spawn_ini()->r_bool("fast_mode", "always_fast"));
 	}
+
+	if (!g_dedicated_server && GetGravLensKind() != u32(-1))
+	{
+		RegisterGravLensZone(this);
+		m_registeredGravLens = true;
+	}
 	return (TRUE);
 }
 
 void CCustomZone::net_Destroy()
 {
+	if (m_registeredGravLens)
+	{
+		UnregisterGravLensZone(this);
+		m_registeredGravLens = false;
+	}
+
 	StopIdleParticles();
 
 	inherited::net_Destroy();
@@ -837,6 +877,8 @@ void CCustomZone::PlayIdleParticles(bool bIdleLight)
 		if (!m_pIdleParticles)
 		{
 			m_pIdleParticles = Particles::Details::Create(m_sIdleParticles.c_str(),FALSE);
+			if (GetGravLensKind() != u32(-1))
+				m_pIdleParticles->MarkGravLensDistort();
 			ShaderBus::copy_mask(this, m_pIdleParticles.get());
 			m_pIdleParticles->UpdateParent(XFORM(), zero_vel);
 			m_pIdleParticles->Play(false);
@@ -910,6 +952,8 @@ void CCustomZone::PlayBlowoutParticles()
 	if (!m_zone_flags.test(eFastMode)) return;
 
 	intrusive_ptr<CParticlesObject> pParticles = Particles::Details::Create(*m_sBlowoutParticles,TRUE);
+	if (GetGravLensKind() != u32(-1))
+		pParticles->MarkGravLensDistort();
 	ShaderBus::copy_mask(this, pParticles.get());
 	pParticles->UpdateParent(XFORM(), zero_vel);
 	pParticles->Play(false);
@@ -1526,6 +1570,8 @@ void CCustomZone::PlayAccumParticles()
 	if (m_sAccumParticles.size())
 	{
 		intrusive_ptr<CParticlesObject> pParticles = Particles::Details::Create(*m_sAccumParticles,TRUE);
+		if (GetGravLensKind() != u32(-1))
+			pParticles->MarkGravLensDistort();
 		ShaderBus::copy_mask(this, pParticles.get());
 		pParticles->UpdateParent(XFORM(), zero_vel);
 		pParticles->Play(false);
@@ -1541,6 +1587,8 @@ void CCustomZone::PlayAwakingParticles()
 	if (m_sAwakingParticles.size())
 	{
 		intrusive_ptr<CParticlesObject> pParticles = Particles::Details::Create(*m_sAwakingParticles,TRUE);
+		if (GetGravLensKind() != u32(-1))
+			pParticles->MarkGravLensDistort();
 		ShaderBus::copy_mask(this, pParticles.get());
 		pParticles->UpdateParent(XFORM(), zero_vel);
 		pParticles->Play(false);
@@ -1797,4 +1845,127 @@ void CCustomZone::GrassZoneUpdate()
 		GData.speed[grassbender_id] += g_pGamePersistent->GrassBenderToValue(GData.speed[grassbender_id], m_BendGrass_idle_speed, 10.0f, true);
 		GData.str_target[grassbender_id] += g_pGamePersistent->GrassBenderToValue(GData.str_target[grassbender_id], m_BendGrass_idle_str, 10.0f, true);
 	}
+}
+
+void CCustomZone::ClearGravZoneRegistry()
+{
+	s_gravLensZones.clear();
+	if (g_pGamePersistent)
+		g_pGamePersistent->ClearGravAnomalies();
+}
+
+void CCustomZone::PublishActiveGravAnomalies()
+{
+	if (!g_pGamePersistent || g_dedicated_server)
+		return;
+	if (s_gravLensZones.empty())
+	{
+		g_pGamePersistent->ClearGravAnomalies();
+		return;
+	}
+
+	struct ScoredAnomaly
+	{
+		float            distSq;
+		SGravAnomalyData data;
+	};
+
+	static xr_vector<ScoredAnomaly> s_candidates;
+	s_candidates.clear();
+
+	const Fvector camPos = Device.vCameraPosition;
+	const float maxRangeSq = 120.0f * 120.0f;
+	const float timeGlobal = Device.fTimeGlobal;
+
+	for (CCustomZone* zone : s_gravLensZones)
+	{
+		if (!zone || zone->getDestroy() || !zone->IsEnabled() || !zone->CFORM())
+			continue;
+
+		const u32 kind = zone->GetGravLensKind();
+		if (kind == u32(-1))
+			continue;
+
+		Fvector center;
+		const Fsphere& sph = zone->CFORM()->getSphere();
+		zone->XFORM().transform_tiny(center, sph.P);
+		const float rawR = _max(zone->Radius(), sph.R);
+		const float effR = clampr(rawR * clampr(zone->GetEffectiveRadius(), 0.5f, 1.35f), 1.35f, 6.0f);
+
+		// Keep lensing core at chest/hover height if the collision sphere sits on the ground plane
+		const float minLift = clampr(effR * 0.42f, 0.55f, 1.45f);
+		if (center.y < zone->Position().y + minLift)
+			center.y = zone->Position().y + minLift;
+
+		const float distSq = camPos.distance_to_sqr(center);
+		if (distSq > maxRangeSq)
+			continue;
+
+		// Baseline strength per anomaly archetype: Springboard(0), Vortex(1), Whirligig(2)
+		float baseStrength = (kind == 2u) ? 0.96f : ((kind == 1u) ? 0.88f : 0.68f);
+		const float idPhase = float(zone->ID() & 255u) * 0.37f;
+		float pulsePhase = fmodf(timeGlobal * (kind == 2u ? 1.45f : (kind == 1u ? 1.15f : 0.95f)) + idPhase, PI_MUL_2);
+		float stateMult = 1.0f;
+
+		const EZoneState st = zone->ZoneState();
+		const int stateTimeMs = zone->m_iStateTime;
+		const int durMs = (st < eZoneStateMax) ? zone->m_StateTime[st] : 0;
+		const float frac = (durMs > 0) ? clampr(float(stateTimeMs) / float(durMs), 0.0f, 1.0f) : 0.0f;
+
+		switch (st)
+		{
+		case eZoneStateIdle:
+			stateMult = 1.0f + 0.08f * _sin(timeGlobal * 2.1f + idPhase);
+			break;
+		case eZoneStateAwaking:
+			stateMult = 1.0f + 0.65f * frac;
+			pulsePhase = frac * PI;
+			break;
+		case eZoneStateBlowout:
+		{
+			// Sharp surge peaking at blowout explosion then relaxing
+			const float peak = _sin(frac * PI);
+			stateMult = 1.35f + 1.05f * peak;
+			pulsePhase = frac * PI_MUL_2;
+			break;
+		}
+		case eZoneStateAccumulate:
+			stateMult = 0.55f + 0.45f * frac;
+			break;
+		default:
+			continue;
+		}
+
+		SGravAnomalyData item{};
+		item.pos = center;
+		item.radius = effR;
+		item.strength = clampr(baseStrength * stateMult, 0.25f, 2.5f);
+		item.pulsePhase = pulsePhase;
+		item.kind = kind;
+		item.zoneState = u32(st);
+
+		s_candidates.push_back({ distSq, item });
+	}
+
+	if (s_candidates.empty())
+	{
+		g_pGamePersistent->ClearGravAnomalies();
+		return;
+	}
+
+	const u32 outCount = _min<u32>(u32(s_candidates.size()), IGame_Persistent::kMaxGravAnomalies);
+	if (s_candidates.size() > outCount)
+	{
+		std::nth_element(s_candidates.begin(), s_candidates.begin() + outCount, s_candidates.end(),
+			[](const ScoredAnomaly& a, const ScoredAnomaly& b) { return a.distSq < b.distSq; });
+		s_candidates.resize(outCount);
+	}
+	std::sort(s_candidates.begin(), s_candidates.end(),
+		[](const ScoredAnomaly& a, const ScoredAnomaly& b) { return a.distSq < b.distSq; });
+
+	SGravAnomalyData publishBuf[IGame_Persistent::kMaxGravAnomalies];
+	for (u32 i = 0; i < outCount; ++i)
+		publishBuf[i] = s_candidates[i].data;
+
+	g_pGamePersistent->PublishGravAnomalies(publishBuf, outCount);
 }
