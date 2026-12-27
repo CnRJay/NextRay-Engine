@@ -54,6 +54,7 @@ static BOOL bException = FALSE;
 #endif
 #endif // USE_BUG_TRAP
 
+#include <atomic>
 #include <new.h> // for _set_new_mode
 #include <signal.h> // for signals
 
@@ -633,6 +634,10 @@ void xrDebug::do_exit(const std::string& message)
 	TerminateProcess(GetCurrentProcess(), 1);
 }
 
+#ifdef USE_OWN_MINI_DUMP
+void save_mini_dump(_EXCEPTION_POINTERS* pExceptionInfo);
+#endif
+
 #ifdef NO_BUG_TRAP
 //AVO: simplified function
 void xrDebug::backend(const char* expression, const char* description, const char* argument0, const char* argument1,
@@ -663,6 +668,19 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 		handler();
 
 	xrLogger::FlushLog();
+
+#ifdef USE_OWN_MINI_DUMP
+	{
+		static std::atomic<bool> s_assertDumpInProgress{ false };
+		if (!s_assertDumpInProgress.exchange(true, std::memory_order_acq_rel))
+		{
+			Msg("* [MiniDump] Writing crash minidump to $logs$...");
+			xrLogger::FlushLog();
+			save_mini_dump(nullptr);
+			s_assertDumpInProgress.store(false, std::memory_order_release);
+		}
+	}
+#endif
 
     if (IsDebuggerPresent())
         DebugBreak();
@@ -1118,6 +1136,23 @@ void save_mini_dump (_EXCEPTION_POINTERS* pExceptionInfo)
             }
             if (hFile!=INVALID_HANDLE_VALUE)
             {
+                CONTEXT synthCtx{};
+                EXCEPTION_RECORD synthRec{};
+                EXCEPTION_POINTERS synthEp{};
+                if (!pExceptionInfo)
+                {
+                    RtlCaptureContext(&synthCtx);
+                    synthRec.ExceptionCode = EXCEPTION_NONCONTINUABLE_EXCEPTION;
+#if defined(_M_AMD64) || defined(_M_X64)
+                    synthRec.ExceptionAddress = reinterpret_cast<PVOID>(synthCtx.Rip);
+#elif defined(_M_IX86)
+                    synthRec.ExceptionAddress = reinterpret_cast<PVOID>(synthCtx.Eip);
+#endif
+                    synthEp.ExceptionRecord = &synthRec;
+                    synthEp.ContextRecord = &synthCtx;
+                    pExceptionInfo = &synthEp;
+                }
+
                 _MINIDUMP_EXCEPTION_INFORMATION ExInfo;
 
                 ExInfo.ThreadId = ::GetCurrentThreadId();
@@ -1155,6 +1190,13 @@ void save_mini_dump (_EXCEPTION_POINTERS* pExceptionInfo)
     else
     {
         szResult = "DBGHELP.DLL not found";
+    }
+
+    if (szResult && szResult[0])
+    {
+        OutputDebugStringA("[MiniDump] ");
+        OutputDebugStringA(szResult);
+        OutputDebugStringA("\n");
     }
 }
 #endif //-USE_OWN_MINI_DUMP
