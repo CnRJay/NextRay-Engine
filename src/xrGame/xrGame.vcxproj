@@ -1281,6 +1281,7 @@
     <ClInclude Include="harvest_time.h" />
     <ClInclude Include="helicopter.h" />
     <ClInclude Include="Hit.h" />
+    <ClInclude Include="physical_shells.h" />
     <ClInclude Include="HitMarker.h" />
     <ClInclude Include="hits_store.h" />
     <ClInclude Include="hits_store_inline.h" />
@@ -3050,6 +3051,10 @@
       <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
     <ClCompile Include="Hit.cpp" />
+    <ClCompile Include="physical_shells.cpp">
+      <PrecompiledHeaderFile>pch_script.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)$(ProjectName)_script.pch</PrecompiledHeaderOutputFile>
+    </ClCompile>
     <ClCompile Include="HitMarker.cpp" />
     <ClCompile Include="hits_store.cpp" />
     <ClCompile Include="hit_immunity.cpp" />

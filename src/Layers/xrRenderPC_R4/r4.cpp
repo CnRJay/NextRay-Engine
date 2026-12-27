@@ -14,6 +14,7 @@
 #include "r4_shader_cache.h"
 #include "r4_native_wind.h"
 #include "r4_grass_trails.h"
+#include "r4_native_shells.h"
 #include "svp_stats.h" // pip render-stats overlay, query pool release on reset/destroy
 
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
@@ -678,6 +679,7 @@ void CRender::destroy()
 	TargetMain = nullptr;
 	xr_delete(TargetSVP);
 	CGrassTrails::Instance().Destroy();
+	CNativeShellsDX11::Instance().Destroy();
 	m_cascade1_cache.valid = false;
 	m_cascade2_cache.valid = false;
 	m_rain_smap_cache.valid = false;
@@ -702,6 +704,7 @@ void CRender::reset_begin()
 	TargetMain = nullptr;
 	xr_delete(TargetSVP);
 	CGrassTrails::Instance().Destroy();
+	CNativeShellsDX11::Instance().Destroy();
 	m_cascade1_cache.valid = false;
 	m_cascade2_cache.valid = false;
 	m_rain_smap_cache.valid = false;

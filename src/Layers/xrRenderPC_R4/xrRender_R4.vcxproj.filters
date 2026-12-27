@@ -243,6 +243,9 @@
     <ClInclude Include="r4_grass_trails.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="r4_native_shells.h">
+      <Filter>Core</Filter>
+    </ClInclude>
     <ClInclude Include="r4_meshlet_culler.h">
       <Filter>Core</Filter>
     </ClInclude>
@@ -1625,6 +1628,9 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="r4_grass_trails.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_native_shells.cpp">
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="r4_meshlet_culler.cpp">

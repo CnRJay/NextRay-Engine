@@ -9,6 +9,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_native_world_gi.h"
 #include "r5_volumetric_froxels.h"
 #include "r5_gpu_particles.h"
+#include "r5_native_shells.h"
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
 #include "r5_dxr.h"
@@ -2366,13 +2367,40 @@ void CRenderTarget::phase_combine()
 	const bool need_upscaler_reactive_delta = (isMain && !svp_pass && !_menu_pp &&
 		ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) &&
 		m_native_gfx && genTmp && gen0Rt);
+	const bool want_shells = (!_menu_pp && Device.m_rt_env.valid && Device.m_rt_env.physical_shell_count > 0u && gen0Rt != nullptr);
 	const bool do_copy_scene_water = (gen0_dirty || want_fwd_particle_lights);
-	if (need_upscaler_reactive_delta && do_copy_scene_water)
+	const bool pre_fwd_delta_captured = (need_upscaler_reactive_delta && do_copy_scene_water);
+	if (pre_fwd_delta_captured)
 	{
-		// Capture SSR reflections, water surface, and rain streak delta BEFORE rt_Generic_temp is refreshed
+		// Capture SSR reflections, water surface, and rain streak delta BEFORE shells & rt_Generic_temp refresh
 		m_native_gfx->AccumulateUpscalerReactiveDelta(genTmp, gen0Rt, Width, Height, 0.045f, 0.90f, 0.72f, false);
 	}
-	if (do_copy_scene_water)
+
+	// 2h. Wave 5.2c: Physical Persistent GPU-Instanced Shell Casings (Main + SVP, opaque + 3DSS-safe rt_Heat + MV)
+	// Rendered BEFORE copy_scene_water & TS_Comb1End so opaque casings are included in rt_Generic_temp (never flagged
+	// reactive by post-forward AccumulateUpscalerReactiveDelta, and properly attributed to Combine1 GPU timestamp).
+	bool shells_rendered = false;
+	if (want_shells)
+	{
+		auto* heatRt = rtPtr(rt_Heat);
+		const Fmatrix& prevV = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.mView_prev : Device.mView_prev;
+		const Fmatrix& prevP = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.mProject_prev : Device.mProject_prev;
+		Fmatrix prevVp;
+		prevVp.mul(prevP, prevV);
+		if (prevVp._44 == 0.0f && prevVp._34 == 0.0f)
+			prevVp = mFull;
+		if (CNativeShellsDX12::Instance().Render(
+			gen0Rt, heatRt, mvRt, baseZB, Width, Height, svp_pass,
+			GetActiveView(), mFull, prevVp, GetActiveCamPos(), RImplementation.is_sun()))
+		{
+			shells_rendered = true;
+			gen0_dirty = true;
+		}
+	}
+
+	const bool run_copy_scene_water = (do_copy_scene_water ||
+		(shells_rendered && (need_upscaler_reactive_delta || RImplementation.o.ssfx_glass)));
+	if (run_copy_scene_water)
 	{
 		PIX_EVENT(copy_scene_water);
 		copy_rt(rt_Generic_temp, rt_Generic_0);
@@ -2442,7 +2470,7 @@ void CRenderTarget::phase_combine()
 	{
 		// Capture forward-rendered particles (fire, smoke, gunsmoke, sparks, muzzle flashes, anomalies, glass)
 		// before volumetric fog and LUT grading so DLSS / FSR 3.1 reactive masks stay clean and ghost-free.
-		m_native_gfx->AccumulateUpscalerReactiveDelta(genTmp, gen0Rt, Width, Height, 0.025f, 1.65f, 0.95f, do_copy_scene_water);
+		m_native_gfx->AccumulateUpscalerReactiveDelta(genTmp, gen0Rt, Width, Height, 0.025f, 1.65f, 0.95f, pre_fwd_delta_captured);
 	}
 	if (isMain)
 		xrDX12::CDx12Device::Instance().WriteGpuTimestamp(6); // TS_FwdEnd

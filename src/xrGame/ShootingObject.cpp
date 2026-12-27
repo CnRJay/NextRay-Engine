@@ -15,6 +15,7 @@
 #include "level.h"
 #include "level_bullet_manager.h"
 #include "game_cl_single.h"
+#include "physical_shells.h"
 
 #define HIT_POWER_EPSILON 0.05f
 #define WALLMARK_SIZE 0.04f
@@ -320,7 +321,8 @@ void CShootingObject::LoadFlameParticles(LPCSTR section, LPCSTR prefix)
 
 
 void CShootingObject::OnShellDrop(const Fvector& play_pos,
-                                  const Fvector& parent_vel)
+                                  const Fvector& parent_vel,
+                                  LPCSTR ammo_section)
 {
     shared_str particles = m_sShellParticles;
     bool in_hud_mode = IsHudModeNow();
@@ -334,6 +336,35 @@ void CShootingObject::OnShellDrop(const Fvector& play_pos,
     }
 
 	if (!particles) return;
+
+	CSpectator* tmp_spectr = smart_cast<CSpectator*>(Level().CurrentControlEntity());
+	if (in_hud_mode && tmp_spectr &&
+		(tmp_spectr->GetActiveCam() != CSpectator::eacFirstEye))
+	{
+		in_hud_mode = false;
+	}
+
+	if (g_physical_shells)
+	{
+		Fmatrix shell_xform;
+		shell_xform.set(get_ParticlesXFORM());
+		shell_xform.c.set(play_pos);
+
+		if (in_hud_mode)
+		{
+			Device.hud_to_world(shell_xform);
+		}
+
+		if (Device.vCameraPosition.distance_to_sqr(shell_xform.c) > 25.0f * 25.0f)
+			return;
+
+		if (CPhysicalShellManager::Instance().SpawnShell(
+			shell_xform, parent_vel, ammo_section, *particles, in_hud_mode))
+		{
+			return;
+		}
+	}
+
     if (Device.vCameraPosition.distance_to_sqr(play_pos) > 2 * 2) return;
 
 	intrusive_ptr<CParticlesObject> pShellParticles = Particles::Details::Create(*particles,TRUE);
@@ -344,13 +375,6 @@ void CShootingObject::OnShellDrop(const Fvector& play_pos,
 	particles_pos.c.set(play_pos);
 
 	pShellParticles->UpdateParent(particles_pos, parent_vel);
-	CSpectator* tmp_spectr = smart_cast<CSpectator*>(Level().CurrentControlEntity());
-
-	if (in_hud_mode && tmp_spectr &&
-		(tmp_spectr->GetActiveCam() != CSpectator::eacFirstEye))
-	{
-		in_hud_mode = false;
-	}
 	pShellParticles->MarkWeaponFX();
 	pShellParticles->Play(in_hud_mode);
 }

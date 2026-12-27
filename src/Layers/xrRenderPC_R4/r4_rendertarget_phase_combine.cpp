@@ -7,6 +7,7 @@
 #include "r4_native_graphics.h"
 #include "r4_native_lighting.h"
 #include "r4_native_world_gi.h"
+#include "r4_native_shells.h"
 #include "r4_upscaler.h"
 #include "svp_stats.h" // pip combine sub timers for the breakdown panel
 void bus_readback_capture(u32 source, ID3D11Resource* res);
@@ -729,17 +730,53 @@ void CRenderTarget::phase_combine()
 		&& !RImplementation.o.dx10_msaa && ps_r4_upscaler >= 2
 		&& CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler)
 		&& m_native_gfx && rt_Generic_temp && rt_Generic_0);
+	const bool want_shells = (!_menu_pp && Device.m_rt_env.valid && Device.m_rt_env.physical_shell_count > 0u);
 	const bool do_copy_scene_water = ((RImplementation.o.ssfx_glass && !lean_glass) || want_fwd_particle_lights);
-	if (need_upscaler_reactive_delta && do_copy_scene_water)
+	const bool pre_fwd_delta_captured = (need_upscaler_reactive_delta && (do_copy_scene_water || (want_shells && gen0_dirty)));
+	if (pre_fwd_delta_captured)
 	{
-		// Capture SSR reflections, water surface, and rain streak delta BEFORE rt_Generic_temp is refreshed
+		// Capture SSR reflections, water surface, and rain streak delta BEFORE shells & rt_Generic_temp refresh
 		m_native_gfx->AccumulateUpscalerReactiveDelta(
 			rt_Generic_temp->pTexture->get_SRView(),
 			rt_Generic_0->pTexture->get_SRView(),
 			Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight,
 			0.045f, 0.90f, 0.72f, false);
 	}
-	if (do_copy_scene_water)
+
+	// Wave 5.2c: Physical Persistent GPU-Instanced Shell Casings (Main + SVP, opaque + 3DSS-safe rt_Heat + MV)
+	// Rendered BEFORE copy_scene_water so opaque casings are included in rt_Generic_temp (never flagged reactive
+	// by post-forward AccumulateUpscalerReactiveDelta, and cleanly refracted by glass / excluded from particle lighting).
+	bool shells_rendered = false;
+	if (want_shells)
+	{
+		ID3D11RenderTargetView* shellColorRtv = (!RImplementation.o.dx10_msaa)
+			? (rt_Generic_0 ? rt_Generic_0->pRT : nullptr)
+			: (rt_Generic_0_r ? rt_Generic_0_r->pRT : nullptr);
+		ID3D11RenderTargetView* shellHeatRtv = rt_Heat ? rt_Heat->pRT : nullptr;
+		ID3D11RenderTargetView* shellMvRtv   = rt_ssfx_motion_vectors ? rt_ssfx_motion_vectors->pRT : nullptr;
+		ID3D11DepthStencilView* shellDsv = (!RImplementation.o.dx10_msaa)
+			? HW.pBaseZB
+			: (RImplementation.Target->rt_MSAADepth ? RImplementation.Target->rt_MSAADepth->pZRT : nullptr);
+		const Fmatrix& prevV = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.mView_prev : Device.mView_prev;
+		const Fmatrix& prevP = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.mProject_prev : Device.mProject_prev;
+		Fmatrix prevVp;
+		prevVp.mul(prevP, prevV);
+		if (prevVp._44 == 0.0f && prevVp._34 == 0.0f)
+			prevVp = Device.m_rt_view.mFullTransform;
+		if (CNativeShellsDX11::Instance().Render(
+			shellColorRtv, shellHeatRtv, shellMvRtv, shellDsv,
+			Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, svp_pass,
+			Device.m_rt_view.mView, Device.m_rt_view.mFullTransform, prevVp,
+			Device.m_rt_view.vCameraPosition, RImplementation.is_sun()))
+		{
+			shells_rendered = true;
+			gen0_dirty = true;
+		}
+	}
+
+	const bool run_copy_scene_water = (do_copy_scene_water || pre_fwd_delta_captured ||
+		(shells_rendered && (need_upscaler_reactive_delta || RImplementation.o.ssfx_glass)));
+	if (run_copy_scene_water)
 	{
 		PIX_EVENT(copy_scene_water);
 		svp_copy_begin(SVP_CP_SCENE, rt_copy_bytes(rt_Generic_temp));
@@ -801,7 +838,7 @@ void CRenderTarget::phase_combine()
 			rt_Generic_temp->pTexture->get_SRView(),
 			rt_Generic_0->pTexture->get_SRView(),
 			Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight,
-			0.025f, 1.65f, 0.95f, do_copy_scene_water);
+			0.025f, 1.65f, 0.95f, pre_fwd_delta_captured);
 	}
 
 	//	Igor: for volumetric lights

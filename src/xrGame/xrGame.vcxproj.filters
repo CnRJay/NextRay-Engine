@@ -7224,6 +7224,9 @@
     <ClInclude Include="Hit.h">
       <Filter>Physics\Hit</Filter>
     </ClInclude>
+    <ClInclude Include="physical_shells.h">
+      <Filter>Physics\Hit</Filter>
+    </ClInclude>
     <ClInclude Include="Ik\aint.h">
       <Filter>Physics\IK</Filter>
     </ClInclude>
@@ -10973,6 +10976,9 @@
       <Filter>Physics\PhysicsSoundPlayer</Filter>
     </ClCompile>
     <ClCompile Include="Hit.cpp">
+      <Filter>Physics\Hit</Filter>
+    </ClCompile>
+    <ClCompile Include="physical_shells.cpp">
       <Filter>Physics\Hit</Filter>
     </ClCompile>
     <ClCompile Include="Ik\aint.cxx">

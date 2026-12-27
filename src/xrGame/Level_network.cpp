@@ -1,6 +1,7 @@
 #include "pch_script.h"
 #include "Level.h"
 #include "Level_Bullet_Manager.h"
+#include "physical_shells.h"
 #include "xrserver.h"
 #include "xrmessages.h"
 #include "game_cl_base.h"
@@ -125,6 +126,7 @@ extern CUISequencer* g_tutorial2;
 void CLevel::net_Stop()
 {
 	Msg("- Disconnect");
+	CPhysicalShellManager::Instance().Clear();
 	CALifeStorageManager::FlushPendingSave();
 
 	// Reset weather pause state (e.g. if user exited Debug Weather Editor without clicking Resume)

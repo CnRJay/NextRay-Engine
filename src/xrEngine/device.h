@@ -200,6 +200,21 @@ struct SGrassTrailStamp
 static_assert(sizeof(SGrassTrailStamp) == 32, "SGrassTrailStamp must be 32 bytes");
 #endif
 
+#ifndef SSHELLINSTANCEGPU_DEFINED
+#define SSHELLINSTANCEGPU_DEFINED
+struct SShellInstanceGPU
+{
+	Fvector     pos;
+	float       heat;
+	Fquaternion quat;
+	Fvector     scale;
+	u32         typeAndFlags;
+	Fvector     prevPos;
+	float       _pad0;
+};
+static_assert(sizeof(SShellInstanceGPU) == 64, "SShellInstanceGPU must be 64 bytes");
+#endif
+
 #ifndef SLIGHTNINGFLASHSTATE_DEFINED
 #define SLIGHTNINGFLASHSTATE_DEFINED
 struct SLightningFlashState
@@ -661,6 +676,10 @@ public:
 		SGrassTrailStamp grass_trail_stamps[kMaxGrassTrailStamps]{};
 		u32 grass_trail_stamp_count = 0;
 		u32 grass_trail_frame = u32(-1);
+
+		static constexpr u32 kMaxPhysicalShells = 768;
+		SShellInstanceGPU physical_shells[kMaxPhysicalShells]{};
+		u32 physical_shell_count = 0;
 
 		SLightningFlashState lightning{};
 	};

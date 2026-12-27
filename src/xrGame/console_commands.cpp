@@ -3535,6 +3535,12 @@ void CCC_RegisterCommands()
 	extern BOOL g_ballistics_plate_angle;
 	CMD4(CCC_Integer, "g_ballistics_plate_angle", &g_ballistics_plate_angle, 0, 1);
 
+	extern BOOL g_physical_shells;
+	CMD4(CCC_Integer, "g_physical_shells", &g_physical_shells, 0, 1);
+
+	extern int g_physical_shells_sound;
+	CMD4(CCC_Integer, "g_physical_shells_sound", &g_physical_shells_sound, 0, 2);
+
 	extern BOOL g_cam_stair_smooth;
 	CMD4(CCC_Integer, "cam_stair_smooth", &g_cam_stair_smooth, 0, 1);
 

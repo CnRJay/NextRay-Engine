@@ -18,6 +18,7 @@
 #include "ShootingObject.h"
 #include "GameTaskManager.h"
 #include "Level_Bullet_Manager.h"
+#include "physical_shells.h"
 #include "script_process.h"
 #include "script_engine.h"
 #include "script_engine_space.h"
@@ -309,6 +310,7 @@ extern CAI_Space* g_ai_space;
 CLevel::~CLevel()
 {
     PROF_EVENT("CLevel::~CLevel", PROF_CAT(Scene));
+    CPhysicalShellManager::Instance().Clear();
     CALifeStorageManager::ShutdownAsyncSaver();
     //crash_saving::save_impl = nullptr; // CLevel not available, disable crash save
     xr_delete(g_player_hud);
@@ -1364,6 +1366,9 @@ void CLevel::OnFrame()
 
 	// Ensure async feel_vision_update tasks complete before CObjectList::Update destroys queued objects
 	Device.secondary_tasks.wait();
+
+	// Wave 5.2c: Physical persistent shell casings simulation & snapshot publish
+	CPhysicalShellManager::Instance().Update(Device.fTimeDelta);
 
 	// Inherited update
 	inherited::OnFrame();
