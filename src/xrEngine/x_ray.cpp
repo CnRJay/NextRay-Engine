@@ -336,7 +336,7 @@ void destroyEngine()
 
 extern int psEngineCfgVer;
 extern int psEngineCfgVerR5;
-static constexpr int CURRENT_ENGINE_CFG_VER = 18;
+static constexpr int CURRENT_ENGINE_CFG_VER = 19;
 static constexpr int CURRENT_ENGINE_CFG_VER_R5 = 1;
 
 static void migrateCvar(LPCSTR name, LPCSTR value)
@@ -486,6 +486,24 @@ static void migrateUserConfig()
 				Console->GetInteger("g_enemy_manager_useful_cache_time", mn, mx) == 200)
 				migrateCvar("g_enemy_manager_useful_cache_time", "1000");
 			psEngineCfgVer = 18;
+		}
+
+		if (psEngineCfgVer < 19)
+		{
+			// v19: Align 3D fluid fire defaults to Medium (quality 1, max 3 volumes) if still at old High defaults.
+			if (Console->Commands.find("r4_fluid_fire_quality") != Console->Commands.end())
+			{
+				int mn = 0, mx = 0;
+				if (Console->GetInteger("r4_fluid_fire_quality", mn, mx) == 2)
+					migrateCvar("r4_fluid_fire_quality", "1");
+			}
+			if (Console->Commands.find("r4_fluid_fire_max_volumes") != Console->Commands.end())
+			{
+				int mn = 0, mx = 0;
+				if (Console->GetInteger("r4_fluid_fire_max_volumes", mn, mx) == 4)
+					migrateCvar("r4_fluid_fire_max_volumes", "3");
+			}
+			psEngineCfgVer = 19;
 		}
 
 		Msg("* [ConfigMigration] Migrated %s config v%d -> v%d", Console->ConfigFile, oldVer, psEngineCfgVer);

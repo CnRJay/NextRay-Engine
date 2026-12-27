@@ -381,10 +381,10 @@ int ps_r4_static_shadow_cache = 1;
 int ps_r4_native_wind = 1;
 float ps_r4_native_wind_strength = 1.0f;
 int ps_r4_fluid_fire = 1;
-int ps_r4_fluid_fire_quality = 2;       // 0=Low (48x80x48 @60Hz), 1=Med (64x112x64 @75Hz), 2=High (80x144x80 @90Hz)
+int ps_r4_fluid_fire_quality = 1;       // 0=Low (48x80x48 @60Hz), 1=Med (64x112x64 @75Hz), 2=High (80x144x80 @90Hz)
 int ps_r4_fluid_fire_replace = 1;       // 1=replace legacy campfire sprites in range, 0=augment alongside particles
 float ps_r4_fluid_fire_range = 38.0f;   // max simulation & render distance (m)
-int ps_r4_fluid_fire_max_volumes = 4;   // max simultaneous active 3D fluid fire grids
+int ps_r4_fluid_fire_max_volumes = 3;   // max simultaneous active 3D fluid fire grids
 float ps_r4_fluid_fire_intensity = 1.0f;
 float ps_r4_fluid_fire_vorticity = 7.2f;
 float ps_r4_fluid_fire_buoyancy = 6.2f;

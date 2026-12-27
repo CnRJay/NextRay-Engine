@@ -313,7 +313,7 @@ local _full = filter_false(page {
 	get_item_if_exists(list_bool { id = "r4_fluid_fire", def = "1" }),
 	get_item_if_exists(list {
 		id = "r4_fluid_fire_quality",
-		def = "2",
+		def = "1",
 		content = {
 			{ "0", "native_q_low" },
 			{ "1", "native_q_med" },

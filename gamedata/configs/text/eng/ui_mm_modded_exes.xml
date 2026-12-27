@@ -2264,7 +2264,7 @@
 		<text>Fluid Fire Simulation Quality</text>
 	</string>
 	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_quality_desc">
-		<text>Low: 48x80x48 @ 60 Hz (2 fires). Medium: 64x112x64 @ 75 Hz (3 fires). High: 80x144x80 (921,600 voxels, 1.5 cm) @ 90 Hz (4 fires).\nDefault: High. (r4_fluid_fire_quality)</text>
+		<text>Low: 48x80x48 @ 60 Hz (2 fires). Medium: 64x112x64 @ 75 Hz (3 fires). High: 80x144x80 (921,600 voxels, 1.5 cm) @ 90 Hz (4 fires).\nDefault: Medium. (r4_fluid_fire_quality)</text>
 	</string>
 	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_replace">
 		<text>Replace Legacy Campfire Flames</text>
