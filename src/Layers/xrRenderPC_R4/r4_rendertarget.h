@@ -12,6 +12,7 @@ class CNativeGraphics;
 class CNativeLighting;
 class CNativeWindField;
 class CNativeWorldGI;
+class CNativeFluidFire;
 
 // pip SVP scene render extent for the color/depth/MV targets, full display-res (svp_height) at gate 0
 // so r__svp_render_scale is inert until the DLSS scaffolding is active (r__svp_dlss != 0)
@@ -691,6 +692,7 @@ public:
 	//	Igor: for volumetric lights
 	void accum_volumetric(light* L);
 	CVolumetricFroxels* m_froxels = nullptr;
+	CNativeFluidFire*   m_fluid_fire = nullptr;
 	void phase_bloom();
 	void phase_luminance();
 	void phase_combine();

@@ -1,0 +1,205 @@
+#include "fluid_fire_common.hlsli"
+
+// ============================================================================
+// Volumetric Ray Marching Renderer for 3D Eulerian Fluid Fire
+// Accumulates physically-based Planck blackbody radiation from heated soot,
+// blue CH/C2 base chemiluminescence, soot Beer-Lambert optical absorption,
+// and warm self-illuminated rising smoke scattering along each camera ray.
+// Hardware blend state: BeerLambert (Src = ONE, Dst = SRC_ALPHA)
+//   OutRGB = radiance + SceneRGB * transmittance
+// ============================================================================
+
+Texture3D<float4> g_Scalars  : register(t0);
+#ifdef USE_MSAA
+Texture2DMS<float4> g_Position : register(t1);
+#else
+Texture2D<float4>   g_Position : register(t1);
+#endif
+Texture2D<float4> g_Tonemap  : register(t2);
+
+SamplerState g_SmpLinear : register(s0);
+
+struct PSIn
+{
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+// Ray-AABB slab intersection returning (tNear, tFar)
+float2 IntersectAABB(float3 ro, float3 invRd, float3 bMin, float3 bMax)
+{
+    float3 t0 = (bMin - ro) * invRd;
+    float3 t1 = (bMax - ro) * invRd;
+    float3 tmin = min(t0, t1);
+    float3 tmax = max(t0, t1);
+    float tNear = max(max(tmin.x, tmin.y), tmin.z);
+    float tFar  = min(min(tmax.x, tmax.y), tmax.z);
+    return float2(tNear, tFar);
+}
+
+float4 main(PSIn i) : SV_Target
+{
+    float distanceFade = saturate(vCameraPos.w);
+    if (distanceFade <= 1e-3f)
+        discard;
+
+    // Reconstruct world-space ray from screen UV and inverse ViewProj
+    float2 ndc = float2(i.uv.x * 2.0f - 1.0f, 1.0f - i.uv.y * 2.0f);
+    float4 farClip  = mul(float4(ndc, 1.0f, 1.0f), mInvViewProj);
+    float3 farWorld = farClip.xyz / max(abs(farClip.w), 1e-6f);
+    float3 ro       = vCameraPos.xyz;
+    float3 rayDir   = farWorld - ro;
+    float  rayLen   = length(rayDir);
+    float3 rd       = rayDir / max(rayLen, 1e-6f);
+
+    // Safe inverse ray direction
+    float3 invRd = 1.0f / float3(
+        abs(rd.x) > 1e-6f ? rd.x : (rd.x >= 0.0f ? 1e-6f : -1e-6f),
+        abs(rd.y) > 1e-6f ? rd.y : (rd.y >= 0.0f ? 1e-6f : -1e-6f),
+        abs(rd.z) > 1e-6f ? rd.z : (rd.z >= 0.0f ? 1e-6f : -1e-6f));
+
+    float2 hit = IntersectAABB(ro, invRd, vBoxMin.xyz, vBoxMax.xyz);
+    float tStart = max(hit.x, 0.02f);
+    float tEnd   = hit.y;
+    if (tStart >= tEnd)
+        discard;
+
+    // Exact scene depth occlusion from X-Ray view-space G-buffer position
+    int2 pix = int2(i.pos.xy);
+#ifdef USE_MSAA
+    float viewZ = g_Position.Load(pix, 0).z;
+#else
+    float viewZ = g_Position.Load(int3(pix, 0)).z;
+#endif
+
+    // Sky pixels have viewZ <= 0.001 in X-Ray G-buffer
+    bool isSky = (viewZ <= 0.001f);
+    float cosTheta = max(dot(rd, vCameraDir.xyz), 0.1f);
+    float tScene = isSky ? 1e6f : (viewZ / cosTheta);
+
+    if (tStart >= tScene)
+        discard;
+
+    float tClampedEnd = min(tEnd, tScene);
+    float marchDist = tClampedEnd - tStart;
+    if (marchDist <= 1e-4f)
+        discard;
+
+    // Adaptive step count capped by quality budget; ensures step size stays near voxel scale
+    float maxStepsF = clamp(vCameraDir.w, 32.0f, 128.0f);
+    float voxelSize = max(vGridDim.w, 0.01f);
+    int numSteps = int(clamp(ceil(marchDist / (voxelSize * 1.15f)), 16.0f, maxStepsF));
+    float ds = marchDist / float(numSteps);
+
+    // Per-pixel spatiotemporal IGN jitter removes slicing artifacts completely
+    float jitter = FluidIGN(uint2(pix), vRenderParams.w);
+
+    float3 boxSize    = max(vBoxMax.xyz - vBoxMin.xyz, float3(1e-4f, 1e-4f, 1e-4f));
+    float3 invBoxSize = 1.0f / boxSize;
+
+    float emisScale     = vRenderParams.x;
+    float sootAbsScale  = vRenderParams.y;
+    float smokeScatBase = vRenderParams.z;
+
+    float3 fireBaseWorld = float3(
+        0.5f * (vBoxMin.x + vBoxMax.x),
+        vBoxMin.y + 0.25f,
+        0.5f * (vBoxMin.z + vBoxMax.z));
+
+    float3 accumRadiance = float3(0.0f, 0.0f, 0.0f);
+    float  transmittance = 1.0f;
+
+    [loop]
+    for (int s = 0; s < numSteps; ++s)
+    {
+        float tCur = tStart + (float(s) + jitter) * ds;
+        float3 worldPos = ro + rd * tCur;
+        float3 uvw = (worldPos - vBoxMin.xyz) * invBoxSize;
+
+        float4 sc = g_Scalars.SampleLevel(g_SmpLinear, uvw, 0.0f);
+        float tempNorm = max(sc.x, 0.0f);
+        float fuel     = max(sc.y, 0.0f);
+        float oxy      = saturate(sc.z);
+        float soot     = max(sc.w, 0.0f);
+
+        // Quick skip for empty ambient air cells
+        if (tempNorm < 0.20f && soot < 0.004f)
+            continue;
+
+        // Smooth edge feathering near the outer ~4% of the box eliminates hard AABB walls
+        float edgeX = smoothstep(0.0f, 0.055f, min(uvw.x, 1.0f - uvw.x));
+        float edgeZ = smoothstep(0.0f, 0.055f, min(uvw.z, 1.0f - uvw.z));
+        float edgeY = smoothstep(0.0f, 0.025f, uvw.y) * smoothstep(0.0f, 0.085f, 1.0f - uvw.y);
+        float boxFade = edgeX * edgeY * edgeZ;
+        if (boxFade <= 1e-4f)
+            continue;
+
+        // Soft depth contact fade near opaque logs/rocks/ground
+        float depthFade = isSky ? 1.0f : saturate((tScene - tCur) / 0.06f);
+        float cellWeight = boxFade * depthFade * distanceFade;
+
+        float tempK = FLUID_T_AMBIENT + tempNorm * FLUID_T_SCALE;
+
+        // 1. Physically-based Blackbody Emission from incandescent soot & hot plasma core
+        float3 bbColor = BlackbodyRadiation(tempK);
+
+        // Soot is the primary broadband blackbody emitter in a wood campfire;
+        // incandescent gas filaments in hot zones give crisp braided ribbons & detached wisps.
+        float gasEmis = smoothstep(0.42f, 1.30f, tempNorm) * (0.42f + 0.65f * fuel);
+        float sootEmis = soot * 2.45f * smoothstep(0.28f, 0.85f, tempNorm);
+        float emisOptical = (sootEmis + gasEmis) * cellWeight;
+
+        float3 stepEmission = bbColor * emisOptical * emisScale;
+
+        // Subtle physical blue CH/C2 radical chemiluminescence right at the oxygen-rich base
+        float blueZone = fuel * oxy * smoothstep(0.45f, 0.95f, tempNorm) * (1.0f - smoothstep(0.0f, 0.22f, uvw.y));
+        stepEmission += float3(0.18f, 0.42f, 1.35f) * (blueZone * 0.18f * emisScale * cellWeight);
+
+        // 2. Optical Absorption (Beer-Lambert extinction from carbon soot + dense flame core)
+        float sigmaT = (soot * sootAbsScale + gasEmis * 0.48f) * cellWeight;
+
+        // 3. Cool Rising Smoke Scattering (ambient Zone sky + warm orange underglow from fire base!)
+        float coolSmoke = soot * (1.0f - smoothstep(0.40f, 0.95f, tempNorm)) * cellWeight;
+        float3 smokeInScatter = float3(0.0f, 0.0f, 0.0f);
+        if (coolSmoke > 1e-4f)
+        {
+            float3 toFire = worldPos - fireBaseWorld;
+            float dist2Fire = dot(toFire, toFire);
+            float underglowAtten = 1.0f / (1.0f + dist2Fire * 3.8f);
+            float3 fireUnderglow = float3(1.65f, 0.55f, 0.12f) * (underglowAtten * vBoxMin.w * 0.72f);
+
+            // Height-based soft top ambient lighting on billowing smoke curls
+            float3 ambientSmoke = vAmbientSun.rgb * (0.35f + 0.65f * uvw.y);
+            smokeInScatter = (ambientSmoke + fireUnderglow) * (coolSmoke * smokeScatBase);
+        }
+
+        // Energy-conserving analytical Beer-Lambert step integration
+        float3 totalSource = stepEmission + smokeInScatter;
+        float stepTrans = exp(-sigmaT * ds);
+        float integWeight = (sigmaT > 1e-4f) ? ((1.0f - stepTrans) / sigmaT) : ds;
+
+        accumRadiance += transmittance * totalSource * integWeight;
+        transmittance *= stepTrans;
+
+        if (transmittance < 0.005f)
+        {
+            transmittance = 0.0f;
+            break;
+        }
+    }
+
+    if (transmittance > 0.9995f && max(accumRadiance.r, max(accumRadiance.g, accumRadiance.b)) < 1e-4f)
+        discard;
+
+    // Eye-adaptation exposure scaling (matches froxel_apply.ps convention)
+    float rawTm = g_Tonemap.Load(int3(0, 0, 0)).x;
+    float tmScale = (isnan(rawTm) || isinf(rawTm)) ? 1.0f : clamp(rawTm, 0.35f, max(vAmbientSun.w, 1.8f));
+    accumRadiance *= tmScale;
+
+    if (any(isnan(accumRadiance)) || any(isinf(accumRadiance)))
+        accumRadiance = float3(0.0f, 0.0f, 0.0f);
+
+    // Hardware blend state is BeerLambert (Src = ONE, Dest = SRC_ALPHA):
+    // OutRGB = accumRadiance + SceneRGB * transmittance
+    return float4(clamp(accumRadiance, 0.0f, 48.0f), saturate(transmittance));
+}

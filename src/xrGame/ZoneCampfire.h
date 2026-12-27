@@ -11,6 +11,8 @@ protected:
 	ref_sound m_disabled_sound;
 	bool m_turned_on;
 	u32 m_turn_time;
+	bool m_bFluidFireReplacing;
+	u32 m_uFluidFireFlags;
 
 	virtual void PlayIdleParticles(bool bIdleLight = true);
 	virtual void StopIdleParticles(bool bIdleLight = true);

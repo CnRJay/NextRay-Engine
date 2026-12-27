@@ -510,6 +510,12 @@ public:
 	// Push world-space explosion / anomaly / muzzle shockwave into GPU wind & fog simulation
 	virtual void PushWindShockwave(const Fvector& worldPos, float maxRadius, float strength) {}
 
+	// Real-time 3D Eulerian GPU fluid fire emitters (campfires & burning barrels).
+	// SubmitFluidFireEmitter returns true when the GPU fluid solver is actively replacing
+	// legacy flame particles for this emitter (within range & replacement mode enabled).
+	virtual bool SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags = 0) { return false; }
+	virtual void RemoveFluidFireEmitter(u64 emitterId) {}
+
 	// Constructor/destructor
 	virtual ~IRender_interface();
 protected:

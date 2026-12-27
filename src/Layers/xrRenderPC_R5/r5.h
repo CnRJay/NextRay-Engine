@@ -341,6 +341,8 @@ public:
 
 	float GetLiveWindGustFactor() const;
 	void PushWindShockwave(const Fvector& worldPos, float maxRadius, float strength) override;
+	bool SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags = 0) override;
+	void RemoveFluidFireEmitter(u64 emitterId) override;
 
 	// HW-occlusion culling
 	IC u32 occq_begin(u32& ID) { return HWOCC.occq_begin(ID); }

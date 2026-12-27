@@ -13,6 +13,7 @@
 #include "../xrRender/xrRender_console.h" // r__shader_debug
 #include "r4_shader_cache.h"
 #include "r4_native_wind.h"
+#include "r4_fluid_fire.h"
 #include "svp_stats.h" // pip render-stats overlay, query pool release on reset/destroy
 
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
@@ -2585,6 +2586,21 @@ void CRender::PushWindShockwave(const Fvector& worldPos, float maxRadius, float 
 {
 	if (TargetMain && TargetMain->m_native_wind)
 		TargetMain->m_native_wind->PushShockwave(worldPos, maxRadius, strength);
+	if (TargetMain && TargetMain->m_fluid_fire)
+		TargetMain->m_fluid_fire->PushShockwave(worldPos, maxRadius, strength);
+}
+
+bool CRender::SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags)
+{
+	if (TargetMain && TargetMain->m_fluid_fire)
+		return TargetMain->m_fluid_fire->SubmitEmitter(emitterId, worldPos, radius, intensity, flags);
+	return false;
+}
+
+void CRender::RemoveFluidFireEmitter(u64 emitterId)
+{
+	if (TargetMain && TargetMain->m_fluid_fire)
+		TargetMain->m_fluid_fire->RemoveEmitter(emitterId);
 }
 
 float CRender::GetLiveWindGustFactor() const

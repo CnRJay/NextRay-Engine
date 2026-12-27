@@ -2251,6 +2251,45 @@
 	<string id="ui_mm_modded_exes_visual_native_graphics_r4_native_wind_strength_desc">
 		<text>Controls how strongly wind gusts sway grass and trees.\nDefault: 1.0. (r4_native_wind_strength)</text>
 	</string>
+	<string id="ui_mm_native_graphics_header_fluid_fire">
+		<text>3D Volumetric Fluid Fire</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire">
+		<text>3D GPU Fluid Fire Simulation</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_desc">
+		<text>Real-time 3D Eulerian GPU fluid solver for campfires and burning barrels with MacCormack advection, oxygen-limited combustion, vorticity confinement, Red-Black Gauss-Seidel pressure projection, and volumetric blackbody ray marching (with DXR multi-bounce firelight).\nDefault: On. (r4_fluid_fire)</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_quality">
+		<text>Fluid Fire Simulation Quality</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_quality_desc">
+		<text>Low: 48x80x48 @ 60 Hz (2 fires). Medium: 64x112x64 @ 75 Hz (3 fires). High: 80x144x80 (921,600 voxels, 1.5 cm) @ 90 Hz (4 fires).\nDefault: High. (r4_fluid_fire_quality)</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_replace">
+		<text>Replace Legacy Campfire Flames</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_replace_desc">
+		<text>Suppresses legacy 2D campfire flame sprites while a campfire is simulated in 3D fluid range (keeping crackling audio and dynamic light). Disable to augment legacy particles instead.\nDefault: On. (r4_fluid_fire_replace)</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_range">
+		<text>Fluid Fire Simulation Range</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_range_desc">
+		<text>Maximum distance (meters) from the camera at which campfires run the 3D GPU fluid simulation.\nDefault: 38 m. (r4_fluid_fire_range)</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_intensity">
+		<text>Fluid Fire Brightness</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_intensity_desc">
+		<text>Scales incandescent blackbody emission intensity and DXR upper-plume firelight bounce.\nDefault: 1.0. (r4_fluid_fire_intensity)</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_vorticity">
+		<text>Fluid Fire Turbulence</text>
+	</string>
+	<string id="ui_mm_modded_exes_visual_native_graphics_r4_fluid_fire_vorticity_desc">
+		<text>Controls vorticity confinement strength for swirling, curling flame tongues and detached wisps.\nDefault: 7.2. (r4_fluid_fire_vorticity)</text>
+	</string>
 	<string id="ui_mm_modded_exes_optimizations_r__simd_avx2">
 		<text>AVX2 SIMD Acceleration</text>
 	</string>

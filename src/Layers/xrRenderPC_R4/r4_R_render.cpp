@@ -18,6 +18,7 @@
 #include "r4_native_graphics.h"
 #include "r4_native_lighting.h"
 #include "r4_native_wind.h"
+#include "r4_fluid_fire.h"
 #include "r4_upscaler.h"
 #include "r4_streamline.h"
 #include "r4_fsr3.h"
@@ -1720,6 +1721,15 @@ void CRender::renderSceneLighting(BOOL bSUN, bool svp, bool preExtracted)
 				? TargetMain->m_native_wind->GetFieldOriginParams() : Fvector4{ 0.f, 0.f, 128.f, 0.f };
 			TargetMain->m_froxels->DispatchVolumePasses(windSrv, windOrigin);
 		}
+	}
+
+	// Step 3D Eulerian GPU Fluid Fire simulation once on TargetMain BEFORE SVP and Main combine.
+	if (ps_r4_native_graphics && ps_r4_fluid_fire && TargetMain && TargetMain->m_fluid_fire)
+	{
+		const bool onRT = CRenderThread::IsOnRenderThread();
+		const Fvector camPos = onRT ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
+		const float frameDt = onRT ? Device.m_rt_view.fTimeDelta : Device.fTimeDelta;
+		TargetMain->m_fluid_fire->UpdateSimulation(camPos, frameDt);
 	}
 
 	// pip volumetric blur + combine per viewport, the SVP is combined and captured first so the main

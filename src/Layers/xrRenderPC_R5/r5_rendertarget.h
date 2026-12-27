@@ -17,6 +17,7 @@ class CNativeLighting;
 class CNativeWorldGI;
 class CVolumetricFroxels;
 class CNativeWindField;
+class CNativeFluidFire;
 namespace xrDX12 { class CDx12ShaderModule; class CDx12NativeTexture2D; }
 
 u32 svp_render_extent();
@@ -403,6 +404,7 @@ public:
 	CNativeWorldGI*    m_native_world_gi = nullptr;
 	CVolumetricFroxels* m_froxels = nullptr;
 	CNativeWindField*  m_native_wind = nullptr;
+	CNativeFluidFire*  m_fluid_fire = nullptr;
 	xrDX12::CDx12NativeTexture2D* m_fsrHudLessTex = nullptr;
 	bool               m_taa_seed_history = false;
 	bool               m_ssfx_il_cleared = false;

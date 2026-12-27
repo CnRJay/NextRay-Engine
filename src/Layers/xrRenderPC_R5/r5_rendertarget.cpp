@@ -6,6 +6,7 @@
 #include "r5_native_world_gi.h"
 #include "r5_volumetric_froxels.h"
 #include "r5_native_wind.h"
+#include "r5_fluid_fire.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -497,6 +498,7 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		m_native_world_gi = xr_new<CNativeWorldGI>();
 		m_froxels = xr_new<CVolumetricFroxels>();
 		m_native_wind = xr_new<CNativeWindField>();
+		m_fluid_fire = xr_new<CNativeFluidFire>();
 	}
 }
 
@@ -506,6 +508,7 @@ CRenderTarget::~CRenderTarget()
 		RImplementation.smap_cache_invalidate();
 
 	xr_delete(m_fsrHudLessTex);
+	xr_delete(m_fluid_fire);
 	xr_delete(m_native_wind);
 	xr_delete(m_froxels);
 	xr_delete(m_native_world_gi);

@@ -32,6 +32,8 @@ local TIERS = {
 	r4_volumetric_quality             = { false, 0, 1, 1, 2 },
 	r4_native_ssr                     = { 0, 1, 1, 1, 1 },
 	r4_native_ssr_quality             = { false, 0, 1, 1, 2 },
+	r4_fluid_fire                     = { 0, 1, 1, 1, 1 },
+	r4_fluid_fire_quality             = { false, 0, 1, 2, 2 },
 }
 
 -- The preset that the values on the page add up to, applied or not. "0" (Custom) when they match none.
@@ -302,6 +304,37 @@ local _full = filter_false(page {
 		id = "r4_native_wind_strength",
 		def = 1.0,
 		step = 0.05,
+	}),
+
+	line {},
+
+	-- 3D Eulerian GPU Fluid Fire Simulation
+	{ id = "title_fluid_fire", type = "title", text = "ui_mm_native_graphics_header_fluid_fire", align = "l", clr = { 255, 220, 200, 150 } },
+	get_item_if_exists(list_bool { id = "r4_fluid_fire", def = "1" }),
+	get_item_if_exists(list {
+		id = "r4_fluid_fire_quality",
+		def = "2",
+		content = {
+			{ "0", "native_q_low" },
+			{ "1", "native_q_med" },
+			{ "2", "native_q_high" },
+		},
+	}),
+	get_item_if_exists(list_bool { id = "r4_fluid_fire_replace", def = "1" }),
+	get_item_if_exists(track {
+		id = "r4_fluid_fire_range",
+		def = 38.0,
+		step = 2.0,
+	}),
+	get_item_if_exists(track {
+		id = "r4_fluid_fire_intensity",
+		def = 1.0,
+		step = 0.05,
+	}),
+	get_item_if_exists(track {
+		id = "r4_fluid_fire_vorticity",
+		def = 7.2,
+		step = 0.2,
 	}),
 })
 

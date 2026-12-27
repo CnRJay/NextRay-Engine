@@ -17,13 +17,16 @@ void turn_zone()
 }
 */
 CZoneCampfire::CZoneCampfire()
-	: m_pDisabledParticles(NULL), m_pEnablingParticles(NULL), m_turned_on(true), m_turn_time(0)
+	: m_pDisabledParticles(NULL), m_pEnablingParticles(NULL), m_turned_on(true), m_turn_time(0),
+	  m_bFluidFireReplacing(false), m_uFluidFireFlags(0)
 {
 	//.	g_zone = this;
 }
 
 CZoneCampfire::~CZoneCampfire()
 {
+	if (::Render)
+		::Render->RemoveFluidFireEmitter(u64(ID()) + 1ull);
 	Particles::Details::Destroy(m_pDisabledParticles);
 	Particles::Details::Destroy(m_pEnablingParticles);
 	m_disabled_sound.destroy();
@@ -32,6 +35,15 @@ CZoneCampfire::~CZoneCampfire()
 void CZoneCampfire::Load(LPCSTR section)
 {
 	inherited::Load(section);
+	m_uFluidFireFlags = 0;
+	if (section && *section)
+	{
+		string256 lowerSect;
+		xr_strcpy(lowerSect, section);
+		strlwr(lowerSect);
+		if (strstr(lowerSect, "barrel") || strstr(lowerSect, "stove") || strstr(lowerSect, "brazier"))
+			m_uFluidFireFlags |= 1u;
+	}
 }
 
 void CZoneCampfire::GoEnabledState()
@@ -54,15 +66,22 @@ void CZoneCampfire::GoEnabledState()
 		m_pEnablingParticles->Stop(FALSE);
 		Particles::Details::Destroy(m_pEnablingParticles);
 	}
-	m_pEnablingParticles = Particles::Details::Create(str,FALSE);
-	ShaderBus::copy_mask(this, m_pEnablingParticles.get());
-	m_pEnablingParticles->UpdateParent(XFORM(), zero_vel);
-	m_pEnablingParticles->Play(false);
+	if (!m_bFluidFireReplacing)
+	{
+		m_pEnablingParticles = Particles::Details::Create(str,FALSE);
+		ShaderBus::copy_mask(this, m_pEnablingParticles.get());
+		m_pEnablingParticles->UpdateParent(XFORM(), zero_vel);
+		m_pEnablingParticles->Play(false);
+	}
 }
 
 void CZoneCampfire::GoDisabledState()
 {
 	inherited::GoDisabledState();
+
+	m_bFluidFireReplacing = false;
+	if (::Render && m_turn_time == 0)
+		::Render->RemoveFluidFireEmitter(u64(ID()) + 1ull);
 
 	if (m_pDisabledParticles)
 	{
@@ -116,6 +135,57 @@ void CZoneCampfire::shedule_Update(u32 dt)
 		UpdateWorkload(dt);
 	}
 
+	// Submit active campfire to real-time 3D GPU Eulerian fluid fire solver
+	if (::Render)
+	{
+		float fireIntensity = 0.0f;
+		if (m_turn_time > Device.dwTimeGlobal)
+		{
+			const float rem = float(m_turn_time - Device.dwTimeGlobal) / float(OVL_TIME);
+			fireIntensity = m_turned_on ? (1.0f - rem) : rem;
+		}
+		else if (IsEnabled() && m_turned_on)
+		{
+			fireIntensity = 1.0f;
+		}
+
+		const u64 emitterId = u64(ID()) + 1ull;
+		if (fireIntensity > 0.01f)
+		{
+			const float emitRadius = clampr(Radius() * 0.45f, 0.22f, 0.40f);
+			const bool replacing = ::Render->SubmitFluidFireEmitter(
+				emitterId, Position(), emitRadius, fireIntensity, m_uFluidFireFlags);
+			m_bFluidFireReplacing = replacing;
+
+			if (replacing)
+			{
+				// Suppress legacy 2D flame/smoke sprites while keeping sound & dynamic light active
+				if (m_pIdleParticles)
+				{
+					ShaderBus::copy_mask(nullptr, m_pIdleParticles.get());
+					m_pIdleParticles->Stop(FALSE);
+					Particles::Details::Destroy(m_pIdleParticles);
+				}
+				if (m_pEnablingParticles)
+				{
+					ShaderBus::copy_mask(nullptr, m_pEnablingParticles.get());
+					m_pEnablingParticles->Stop(FALSE);
+					Particles::Details::Destroy(m_pEnablingParticles);
+				}
+			}
+			else if (IsEnabled() && m_turned_on && !m_pIdleParticles && m_zone_flags.test(eFastMode))
+			{
+				if (m_turn_time == 0 || m_turn_time - Device.dwTimeGlobal < (OVL_TIME - 2000))
+					inherited::PlayIdleParticles(false);
+			}
+		}
+		else
+		{
+			m_bFluidFireReplacing = false;
+			::Render->RemoveFluidFireEmitter(emitterId);
+		}
+	}
+
 	if (m_pIdleParticles)
 	{
 		Fvector vel;
@@ -136,7 +206,21 @@ void CZoneCampfire::PlayIdleParticles(bool bIdleLight)
 {
 	if (m_turn_time == 0 || m_turn_time - Device.dwTimeGlobal < (OVL_TIME - 2000))
 	{
-		inherited::PlayIdleParticles(bIdleLight);
+		if (m_bFluidFireReplacing)
+		{
+			if (m_zone_flags.test(eFastMode))
+			{
+				if (!m_idle_sound._feedback())
+					m_idle_sound.play_at_pos(0, Position(), true);
+				if (bIdleLight)
+					StartIdleLight();
+			}
+		}
+		else
+		{
+			inherited::PlayIdleParticles(bIdleLight);
+		}
+
 		if (m_pEnablingParticles)
 		{
 			m_pEnablingParticles->Stop(FALSE);
