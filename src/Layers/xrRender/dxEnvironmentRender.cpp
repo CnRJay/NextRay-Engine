@@ -360,8 +360,7 @@ void dxEnvironmentRender::RenderSky(CEnvironment& env, bool OnlyMV)
 	mSky.translate_over(cam_pos);
 
 	u32 i_offset, v_offset;
-	u32 C = color_rgba(iFloor(sky_col.x * 255.f), iFloor(sky_col.y * 255.f),
-	                   iFloor(sky_col.z * 255.f), iFloor(env_weight * 255.f));
+	u32 C = color_rgba_f(sky_col.x, sky_col.y, sky_col.z, env_weight);
 
 	// Fill index buffer
 	u16* pib = RCache.Index.Lock(20 * 3, i_offset);
@@ -443,8 +442,7 @@ void dxEnvironmentRender::RenderClouds(CEnvironment& env)
 	wind_dir.set(wd0.x, wd0.z, wd1.x, wd1.z).mul(0.5f).add(0.5f).mul(255.f);
 	u32 i_offset, v_offset;
 	u32 C0 = color_rgba(iFloor(wind_dir.x), iFloor(wind_dir.y), iFloor(wind_dir.w), iFloor(wind_dir.z));
-	u32 C1 = color_rgba(iFloor(clouds_col.x * 255.f), iFloor(clouds_col.y * 255.f),
-	                    iFloor(clouds_col.z * 255.f), iFloor(clouds_col.w * 255.f));
+	u32 C1 = color_rgba_f(clouds_col.x, clouds_col.y, clouds_col.z, clouds_col.w);
 
 	// Fill index buffer
 	u16* pib = RCache.Index.Lock(env.CloudsIndices.size(), i_offset);
