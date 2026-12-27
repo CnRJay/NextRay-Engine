@@ -504,6 +504,7 @@ public:
 	}
 
 private:
+	void Bone_Calculate_Impl(CBoneData* bd, Fmatrix* parent);
 	bool m_is_original_lod;
 };
 

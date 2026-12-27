@@ -192,23 +192,18 @@ void player_legs_controller::copy_bones_from_actor(CActor* actor)
     // Legs only for the main pass
     m_model->CopyBonesFrom(actor_K);
 
-    // Offset spine & descendants vertically WITHOUT calling Bone_Calculate (m_model has no playing
-    // animations, so Bone_Calculate would overwrite the copied animation with raw bind pose!).
-    if (!fis_zero(legs_spine_offset_y))
+    // Anchor bip01_spine and upper-body descendants onto bip01_pelvis + (0, legs_spine_offset_y, 0)
+    // using a local copy of the pelvis transform so upper-torso sprint/look-down pitch never leans
+    // into the first-person camera and bip01_pelvis itself is not mutated in place.
+    if (u16 spine_id = m_model->LL_BoneID("bip01_spine"); spine_id != BI_NONE)
     {
-        if (u16 spine_id = m_model->LL_BoneID("bip01_spine"); spine_id != BI_NONE)
+        CBoneData& bd = m_model->LL_GetData(spine_id);
+        u16 parent_id = bd.GetParentID();
+        if (parent_id != BI_NONE)
         {
-            std::function<void(u16)> shift_spine = [&](u16 bid)
-            {
-                CBoneData& bd = m_model->LL_GetData(bid);
-                CBoneInstance& bi = m_model->LL_GetBoneInstance(bid);
-                bi.mTransformHidden.c.y += legs_spine_offset_y;
-                bi.mTransform.c.y += legs_spine_offset_y;
-                bi.mRenderTransform.mul_43(bi.mTransform, bd.m2b_transform);
-                for (CBoneData* child : bd.children)
-                    shift_spine(child->GetSelfID());
-            };
-            shift_spine(spine_id);
+            Fmatrix parent_xform = m_model->LL_GetTransform(parent_id);
+            parent_xform.c.y += legs_spine_offset_y;
+            m_model->Bone_Calculate(&bd, &parent_xform);
         }
     }
 

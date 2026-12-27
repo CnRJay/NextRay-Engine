@@ -621,13 +621,42 @@ bool CKinematics::CopyBonesFrom(IKinematics* _from)
 	if (!from || from == this)
 		return false;
 
+	// Snapshot 'from' under its own mutex first and release it BEFORE acquiring our UCalc_Mutex,
+	// preventing AB-BA deadlock while guaranteeing a consistent source pose and bounds.
+	Fmatrix src_xforms_stack[64];
+	xr_vector<Fmatrix> src_xforms_heap;
+	const Fmatrix* src_xforms = nullptr;
+	u16 src_count = 0;
+	Fbox src_box;
+	Fsphere src_sphere;
+	{
+		xrCriticalSectionGuard from_guard(&from->UCalc_Mutex);
+		if (!from->bone_instances)
+			return false;
+		src_count = from->LL_BoneCount();
+		Fmatrix* dst_buf = src_xforms_stack;
+		if (src_count > 64)
+		{
+			src_xforms_heap.resize(src_count);
+			dst_buf = src_xforms_heap.data();
+		}
+		for (u16 i = 0; i < src_count; ++i)
+			dst_buf[i] = from->LL_GetTransform(i);
+		src_xforms = dst_buf;
+		src_box = from->vis.box;
+		src_sphere = from->vis.sphere;
+	}
+
 	xrCriticalSectionGuard guard(&UCalc_Mutex);
+	if (!bone_instances)
+		return false;
+
 	// Calculate now, so that the renderer doesn't recalculate the bones this frame and overwrite the copy
 	CalculateBones_Invalidate();
 	CalculateBones(TRUE);
 
 	const u16 dst_count = LL_BoneCount();
-	bool same_layout = (dst_count == from->LL_BoneCount());
+	bool same_layout = (dst_count == src_count);
 	if (same_layout)
 	{
 		for (u16 i = 0; i < dst_count; ++i)
@@ -655,8 +684,8 @@ bool CKinematics::CopyBonesFrom(IKinematics* _from)
 
 		const u16 src_id = same_layout ? dst_id : from->LL_BoneID(bd->name);
 		Fmatrix pose;
-		if (src_id != BI_NONE)
-			pose = from->LL_GetTransform(src_id);
+		if (src_id != BI_NONE && src_id < src_count)
+			pose = src_xforms[src_id];
 		else if (parent_pose)
 			pose.mul_43(*parent_pose, bd->bind_transform);
 		else
@@ -684,8 +713,8 @@ bool CKinematics::CopyBonesFrom(IKinematics* _from)
 	copy_hierarchy((*bones)[iRoot], nullptr, nullptr);
 
 	// Bounds of the copied pose
-	vis.box = from->vis.box;
-	vis.sphere = from->vis.sphere;
+	vis.box = src_box;
+	vis.sphere = src_sphere;
 	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 
 	return true;
