@@ -22,6 +22,10 @@ public:
 	BOOL cache_relative = FALSE;
 	float cache_rolloff = 0.f;
 	BOOL cache_parameters_valid = FALSE;
+	BOOL cache_bus_valid = FALSE;
+	ALint cache_spatialize = -1;
+	ALint cache_direct_channels = -1;
+	ALuint cache_aux_slot = u32(-1);
 	u32 startup_buffers_queued = 0;
 	ALuint m_queued_format = 0;
 	ALuint m_queued_sample_rate = 0;
@@ -35,8 +39,13 @@ private:
 	void invalidate_parameter_cache()
 	{
 		cache_parameters_valid = FALSE;
+		cache_bus_valid = FALSE;
+		cache_spatialize = -1;
+		cache_direct_channels = -1;
+		cache_aux_slot = u32(-1);
 		cache_filter_gainhf = -1.f;
 	}
+	void update_bus_routing();
 	void prepare_block_storage();
 	void queue_initial_buffer();
 	bool fill_block(ALuint BufferID, ALuint block_size);

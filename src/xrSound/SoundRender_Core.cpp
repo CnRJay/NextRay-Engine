@@ -407,6 +407,7 @@ void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, fl
 	ref_sound_data_ptr orig = S._p;
 	S._p = xr_new<ref_sound_data>();
 	S._p->handle = orig->handle;
+	S._p->s_type = orig->s_type;
 	S._p->g_type = orig->g_type;
 	S._p->g_object = O;
 	S._p->dwBytesTotal = orig->dwBytesTotal;
