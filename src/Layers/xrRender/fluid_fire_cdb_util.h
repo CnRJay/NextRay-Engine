@@ -124,7 +124,7 @@ namespace FluidFireCdb
 		if (levelLoaded && g_pGameLevel)
 		{
 			CDB::MODEL* cform = g_pGameLevel->ObjectSpace.GetStaticModel();
-			if (cform && cform->status.load(std::memory_order_acquire) == CDB::MODEL::S_READY &&
+			if (cform && cform->is_ready() &&
 				cform->get_tris() && cform->get_verts())
 			{
 				const Fvector center{
@@ -252,7 +252,7 @@ namespace FluidFireCdb
 			return;
 
 		CDB::MODEL* cform = g_pGameLevel->ObjectSpace.GetStaticModel();
-		if (!cform || cform->status.load(std::memory_order_acquire) != CDB::MODEL::S_READY ||
+		if (!cform || !cform->is_ready() ||
 			!cform->get_tris() || !cform->get_verts())
 		{
 			return;

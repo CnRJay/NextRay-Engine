@@ -93,6 +93,7 @@ namespace CDB
 		IC const TRI* get_tris() const { return tris; }
 		IC TRI* get_tris() { return tris; }
 		IC int get_tris_count() const { return tris_count; }
+		IC bool is_ready() const { return S_READY == status.load(std::memory_order_acquire); }
 		xr_task_group async_cform_load;
 		IC void syncronize()
 		{
