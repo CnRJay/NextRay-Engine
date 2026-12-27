@@ -5,6 +5,7 @@
 #include "r4_volumetric_froxels.h"
 #include "r4_native_wind.h"
 #include "r4_grass_trails.h"
+#include "r4_native_shells.h"
 #include "r4_shader_cache.h"
 #include "r4_meshlet_culler.h"
 #include "../xrRender/ResourceManager.h"
@@ -502,6 +503,7 @@ void CRender::level_Unload()
 	if (TargetMain && TargetMain->m_native_wind)
 		TargetMain->m_native_wind->ResetHistory();
 	CGrassTrails::Instance().Clear();
+	CNativeShellsDX11::Instance().OnLevelUnload();
 	if (TargetSVP && TargetSVP->m_native_gfx)
 		TargetSVP->m_native_gfx->InvalidateHistory();
 	UpdateSSFXTerrain_Textures = false;

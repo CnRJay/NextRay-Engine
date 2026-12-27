@@ -937,7 +937,8 @@ void CWeaponMagazined::OnShot()
 	// Shell Drop
 	Fvector vel;
 	PHGetLinearVell(vel);
-	OnShellDrop(get_LastSP(), vel);
+	LPCSTR ammoSec = (m_ammoType < m_ammoTypes.size()) ? *m_ammoTypes[m_ammoType] : nullptr;
+	OnShellDrop(get_LastSP(), vel, ammoSec);
 
 	// Огонь из ствола
 	StartFlameParticles();

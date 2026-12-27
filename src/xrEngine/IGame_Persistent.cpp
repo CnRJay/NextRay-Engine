@@ -46,6 +46,8 @@ IGame_Persistent::IGame_Persistent()
 	ZeroMemory(&grass_shader_data, sizeof(grass_shader_data));
 	ZeroMemory(m_grass_trail_stamps, sizeof(m_grass_trail_stamps));
 	m_grass_trail_count = 0;
+	ZeroMemory(m_physical_shells, sizeof(m_physical_shells));
+	m_physical_shell_count = 0;
 
 	PerlinNoise1D = xr_new<CPerlinNoise1D>(Random.randI(0, 0xFFFF));
 	PerlinNoise1D->SetOctaves(2);
@@ -164,6 +166,7 @@ void IGame_Persistent::Start(LPCSTR op)
 void IGame_Persistent::Disconnect()
 {
 	ClearGrassTrailStamps();
+	ClearPhysicalShells();
 #ifndef _EDITOR
 	if (pEnvironment && pEnvironment->eff_Thunderbolt)
 		pEnvironment->eff_Thunderbolt->ResetFlash();
@@ -793,4 +796,28 @@ void IGame_Persistent::ClearGrassTrailStamps()
 {
 	xrCriticalSectionGuard guard(&m_grass_trails_cs);
 	m_grass_trail_count = 0;
+}
+
+void IGame_Persistent::PublishPhysicalShells(const SShellInstanceGPU* src, u32 count)
+{
+	xrCriticalSectionGuard guard(&m_physical_shells_cs);
+	const u32 clamped = (src && count > 0) ? _min(count, kMaxPhysicalShells) : 0u;
+	if (clamped > 0)
+		CopyMemory(m_physical_shells, src, clamped * sizeof(SShellInstanceGPU));
+	m_physical_shell_count = clamped;
+}
+
+u32 IGame_Persistent::CopyPhysicalShells(SShellInstanceGPU* out_dst, u32 max_count)
+{
+	xrCriticalSectionGuard guard(&m_physical_shells_cs);
+	const u32 count = _min(m_physical_shell_count, max_count);
+	if (count > 0 && out_dst)
+		CopyMemory(out_dst, m_physical_shells, count * sizeof(SShellInstanceGPU));
+	return count;
+}
+
+void IGame_Persistent::ClearPhysicalShells()
+{
+	xrCriticalSectionGuard guard(&m_physical_shells_cs);
+	m_physical_shell_count = 0;
 }

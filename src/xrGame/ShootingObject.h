@@ -251,7 +251,7 @@ protected:
 	void StartShotParticles();
 
 	//партиклы гильз
-	void OnShellDrop(const Fvector& play_pos, const Fvector& parent_vel);
+	void OnShellDrop(const Fvector& play_pos, const Fvector& parent_vel, LPCSTR ammo_section = nullptr);
 protected:
 	//имя пратиклов для гильз
 	shared_str m_sShellParticles;

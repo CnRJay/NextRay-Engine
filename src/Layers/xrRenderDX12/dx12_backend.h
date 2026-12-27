@@ -164,6 +164,7 @@ namespace xrDX12
 		SDescriptorIndex GetNullSrv() const { return m_nullSrv; }
 		SDescriptorIndex GetNullUav() const { return m_nullUav; }
 		D3D12_GPU_VIRTUAL_ADDRESS GetNullCbvAddr() const { return m_nullCbv.GetGpuAddress(); }
+		D3D12_CPU_DESCRIPTOR_HANDLE GetNullRtvHandle() const { return m_nullRtvHandle; }
 
 	private:
 		CDx12Backend() = default;

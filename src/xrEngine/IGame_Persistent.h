@@ -31,6 +31,21 @@ struct SGrassTrailStamp
 static_assert(sizeof(SGrassTrailStamp) == 32, "SGrassTrailStamp must be 32 bytes");
 #endif
 
+#ifndef SSHELLINSTANCEGPU_DEFINED
+#define SSHELLINSTANCEGPU_DEFINED
+struct SShellInstanceGPU
+{
+	Fvector     pos;
+	float       heat;
+	Fquaternion quat;
+	Fvector     scale;
+	u32         typeAndFlags;
+	Fvector     prevPos;
+	float       _pad0;
+};
+static_assert(sizeof(SShellInstanceGPU) == 64, "SShellInstanceGPU must be 64 bytes");
+#endif
+
 //-----------------------------------------------------------------------------------------------------------
 class ENGINE_API IGame_Persistent :
 #ifndef _EDITOR
@@ -126,10 +141,19 @@ public:
 	u32  ConsumeGrassTrailStamps(SGrassTrailStamp* out_dst, u32 max_count);
 	void ClearGrassTrailStamps();
 
+	static constexpr u32 kMaxPhysicalShells = 768;
+	void PublishPhysicalShells(const SShellInstanceGPU* src, u32 count);
+	u32  CopyPhysicalShells(SShellInstanceGPU* out_dst, u32 max_count);
+	void ClearPhysicalShells();
+
 private:
 	xrCriticalSection m_grass_trails_cs;
 	SGrassTrailStamp  m_grass_trail_stamps[kMaxGrassTrailStamps];
 	u32               m_grass_trail_count = 0;
+
+	xrCriticalSection m_physical_shells_cs;
+	SShellInstanceGPU m_physical_shells[kMaxPhysicalShells];
+	u32               m_physical_shell_count = 0;
 
 public:
 	void destroy_particles(bool all_particles);
