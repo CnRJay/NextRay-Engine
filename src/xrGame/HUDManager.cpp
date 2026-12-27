@@ -84,6 +84,8 @@ void CFontManager::InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)
 	else
 		F->Initialize(sh_name, font_tex_name);
 
+	F->ApplyMsdfSectionOverrides(section);
+
 #ifdef DEBUG
     F->m_font_name = section;
 #endif

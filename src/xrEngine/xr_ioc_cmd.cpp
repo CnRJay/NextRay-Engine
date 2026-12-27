@@ -18,6 +18,7 @@
 #include "xr_object.h"
 #include "MonitorList.h"
 #include "renderdoc_integration.h"
+#include "GameFont.h"
 
 xr_token* vid_quality_token = NULL;
 
@@ -1216,6 +1217,20 @@ public:
 	}
 };
 
+class CCC_MsdfFonts : public CCC_Integer
+{
+public:
+	CCC_MsdfFonts(LPCSTR N, int* V, int _min = 0, int _max = 1) : CCC_Integer(N, V, _min, _max) {};
+
+	virtual void Execute(LPCSTR args)
+	{
+		const int prev = GetValue();
+		CCC_Integer::Execute(args);
+		if (GetValue() != prev && Device.b_is_Ready)
+			Msg("* [MSDF] r_msdf_fonts changed to %d; takes effect after vid_restart or level reload", GetValue());
+	}
+};
+
 class CCC_Editor : public IConsole_Command
 {
 public:
@@ -1370,6 +1385,7 @@ void CCC_Register()
 
 	// Render device states
 	CMD4(CCC_Integer, "r__supersample", &ps_r__Supersample, 1, 4);
+	CMD4(CCC_MsdfFonts, "r_msdf_fonts", &ps_r_msdf_fonts, 0, 1);
 
     CMD4(CCC_Integer, "r_wallmarks_static", &r_wallmarks_static, 0, 1);
     CMD4(CCC_Integer, "r_wallmarks_dynamic", &r_wallmarks_dynamic, 0, 1);

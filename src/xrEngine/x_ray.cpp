@@ -1683,6 +1683,8 @@ void _InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)
 	else
 		F->Initialize(sh_name, font_tex_name);
 
+	F->ApplyMsdfSectionOverrides(section);
+
 	if (pSettings->line_exist(section, "size"))
 	{
 		float sz = pSettings->r_float(section, "size");

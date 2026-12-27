@@ -114,11 +114,13 @@ public:
 	// Helpers used by dxFontRenderR5, dxConsoleRenderR5, dxApplicationRenderR5
 	void DrawQuadsTL(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 		ER5UiBlendMode blend, bool invertAlpha, bool clampSampler,
-		const SR5UiVertexTL* verts, u32 vertCount);
+		const SR5UiVertexTL* verts, u32 vertCount,
+		bool isMsdf = false, float msdfPxRange = 4.0f, float msdfAtlasW = 1.0f, float msdfAtlasH = 1.0f);
 	void DrawPrimTL(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 		const ref_shader& customShader, bool isNullShader,
 		ER5UiBlendMode blend, bool invertAlpha, bool clampSampler,
-		ePrimitiveType primType, const SR5UiVertexTL* verts, u32 vertCount);
+		ePrimitiveType primType, const SR5UiVertexTL* verts, u32 vertCount,
+		bool isMsdf = false, float msdfPxRange = 4.0f, float msdfAtlasW = 1.0f, float msdfAtlasH = 1.0f);
 	void DrawPrimLIT(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 		const ref_shader& customShader, bool isNullShader,
 		ER5UiBlendMode blend, bool invertAlpha, bool clampSampler,
@@ -155,6 +157,10 @@ private:
 		ER5UiBlendMode                        blend = ER5UiBlendMode::AlphaBlend;
 		bool                                  invertAlpha = false;
 		bool                                  clampSampler = true;
+		bool                                  isMsdf = false;
+		float                                 msdfPxRange = 4.0f;
+		float                                 msdfAtlasW = 1.0f;
+		float                                 msdfAtlasH = 1.0f;
 		u32                                   vertOffset = 0;
 		u32                                   vertCount = 0;
 	};
@@ -173,14 +179,16 @@ private:
 	};
 
 	bool CompileUiShaders();
-	ID3D12PipelineState* GetUiPso(bool isLit, ER5UiBlendMode blend, D3D12_PRIMITIVE_TOPOLOGY_TYPE topoType, CullMode cull);
+	ID3D12PipelineState* GetUiPso(bool isLit, ER5UiBlendMode blend, D3D12_PRIMITIVE_TOPOLOGY_TYPE topoType, CullMode cull, bool isMsdf = false);
 
 	std::vector<uint8_t> m_vsTLBytecode;
 	std::vector<uint8_t> m_vsLITBytecode;
 	std::vector<uint8_t> m_psUiBytecode;
+	std::vector<uint8_t> m_psMsdfBytecode;
 	uint64_t             m_vsTLHash = 0;
 	uint64_t             m_vsLITHash = 0;
 	uint64_t             m_psUiHash = 0;
+	uint64_t             m_psMsdfHash = 0;
 	bool                 m_shadersReady = false;
 
 	// Immediate primitive state
@@ -235,11 +243,14 @@ public:
 	~dxFontRender() override = default;
 
 	void Initialize(LPCSTR cShader, LPCSTR cTexture) override;
+	void InitializeMsdf(LPCSTR cShader, LPCSTR cTexture) override;
 	void OnRender(CGameFont& owner) override;
+	bool SupportsMsdf() const override { return true; }
 
 private:
 	std::shared_ptr<xrDX12::CDx12Texture> m_texture;
 	bool                                  m_invertAlpha = false;
+	bool                                  m_isMsdf = false;
 };
 
 class dxConsoleRenderR5 : public IConsoleRender

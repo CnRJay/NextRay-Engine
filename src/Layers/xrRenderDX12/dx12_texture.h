@@ -30,7 +30,7 @@ namespace xrDX12
 		bool CreateFromRaw1D(uint32_t width, DXGI_FORMAT fmt, const void* data, uint32_t dataSize, const wchar_t* debugName = nullptr);
 		bool CreateFromRaw2D(uint32_t width, uint32_t height, DXGI_FORMAT fmt, const void* data, uint32_t rowPitch, const wchar_t* debugName = nullptr);
 		bool CreateFromRaw3D(uint32_t width, uint32_t height, uint32_t depth, DXGI_FORMAT fmt, const void* data, uint32_t rowPitch, uint32_t slicePitch, const wchar_t* debugName = nullptr);
-		bool CreateFromDDSMemory(const void* ddsBytes, size_t ddsSize, const wchar_t* debugName = nullptr);
+		bool CreateFromDDSMemory(const void* ddsBytes, size_t ddsSize, const wchar_t* debugName = nullptr, bool linearNoMipCap = false);
 		bool CreateFromTheora(const char* ogmFullPath);
 		bool CreateFromGif(const char* gifFullPath);
 		bool CreateFromSequence(const std::vector<std::shared_ptr<CDx12Texture>>& frames, uint32_t msPerFrame, bool cycled);
@@ -141,7 +141,7 @@ namespace xrDX12
 		void Shutdown();
 
 		// Resolves and caches a texture by X-Ray name (supports .dds, .seq, .ogm; searches $game_textures$, $level$, $game_saves$)
-		std::shared_ptr<CDx12Texture> Load(const char* name, bool noCache = false);
+		std::shared_ptr<CDx12Texture> Load(const char* name, bool noCache = false, bool linearNoMipCap = false);
 		std::shared_ptr<CDx12Texture> Find(const char* name);
 		std::shared_ptr<CDx12Texture> GetWhiteTexture() const { return m_whiteTex; }
 		std::shared_ptr<CDx12Texture> GetGreyTexture() const { return m_greyTex; }

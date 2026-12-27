@@ -6,6 +6,61 @@
 
 #include "../Include/xrRender/FontRender.h"
 
+extern ENGINE_API int ps_r_msdf_fonts;
+
+struct SMsdfGlyph
+{
+	u32   unicode = 0;
+	float advance = 0.0f;     // horizontal advance in em units
+	float planeLeft = 0.0f;   // quad left relative to pen X (em)
+	float planeBottom = 0.0f; // quad bottom relative to baseline (em, Y-up)
+	float planeRight = 0.0f;  // quad right relative to pen X (em)
+	float planeTop = 0.0f;    // quad top relative to baseline (em, Y-up)
+	float uvLeft = 0.0f;      // D3D UV [0..1]
+	float uvTop = 0.0f;       // D3D UV [0..1] (top of glyph)
+	float uvRight = 0.0f;     // D3D UV [0..1]
+	float uvBottom = 0.0f;    // D3D UV [0..1] (bottom of glyph)
+	bool  hasQuad = false;    // false for whitespace glyphs (advance only)
+};
+
+struct ENGINE_API SMsdfFontData
+{
+	struct SUnicodeEntry
+	{
+		u32 unicode;
+		int index;
+	};
+
+	struct SKerningEntry
+	{
+		u64   pairKey;
+		float advance;
+	};
+
+	float pxRange = 4.0f;
+	float atlasWidth = 0.0f;
+	float atlasHeight = 0.0f;
+	float atlasSize = 32.0f;
+	float lineHeight = 1.2f;
+	float ascender = 0.9f;
+	float descender = -0.25f;
+	float baselineOffsetEm = 0.9f;
+	bool  isMtsdf = false;
+	bool  isWestCodepage = false;
+
+	int                      byteToGlyph[256];
+	xr_vector<SMsdfGlyph>    glyphs;
+	xr_vector<SUnicodeEntry> unicodeMap;
+	xr_vector<SKerningEntry> kerning;
+	int                      fallbackGlyph = -1;
+
+	SMsdfFontData() { Clear(); }
+	void Clear();
+	const SMsdfGlyph* FindByUnicode(u32 cp) const;
+	const SMsdfGlyph* FindByByte(u8 b) const;
+	float GetKerning(u32 leftCp, u32 rightCp) const;
+};
+
 class ENGINE_API CGameFont
 {
 	friend class dxFontRender;
@@ -46,6 +101,9 @@ protected:
 
 	IFontRender* pFontRender;
 
+	SMsdfFontData* m_msdf;
+	bool m_bMsdfExplicitHeight;
+
 	u32 nNumChars;
 
 	u32 uFlags;
@@ -64,6 +122,8 @@ public:
 
 protected:
 	IC const Fvector& GetCharTC(u16 c) { return TCMap[c]; }
+	bool TryLoadMsdf(LPCSTR cTexture);
+	void SetMsdfHeightMetrics(float newHeight);
 
 public:
 	CGameFont(LPCSTR section, u32 flags = 0);
@@ -71,6 +131,10 @@ public:
 	~CGameFont();
 
 	void Initialize(LPCSTR shader, LPCSTR texture);
+	void ApplyMsdfSectionOverrides(LPCSTR section);
+
+	IC bool IsMsdf() const { return m_msdf != nullptr; }
+	IC const SMsdfFontData* GetMsdfData() const { return m_msdf; }
 
 	IC void SetColor(u32 C) { dwCurrentColor = C; };
 

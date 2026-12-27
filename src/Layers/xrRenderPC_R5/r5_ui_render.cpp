@@ -96,12 +96,13 @@ namespace
 {
 	struct alignas(16) SUiConstants
 	{
-		float mWVP[16];     // Used by LIT shader (transposed column-major for HLSL mul)
-		float screenInv[2]; // 1/width, 1/height
-		float alphaRef;     // 0..1 threshold
-		float invertAlpha;  // 1.0 for font2, 0.0 otherwise
-		float hdr10P1[4];   // x=whitepointNits, y=uiNitsScalar, z=hdr10Active, w=isPda
-		float hdr10P2[4];   // x=colorspace, y=pdaIntensity, z=uiSaturation, w=0
+		float mWVP[16];      // Used by LIT shader (transposed column-major for HLSL mul)
+		float screenInv[2];  // 1/width, 1/height
+		float alphaRef;      // 0..1 threshold
+		float invertAlpha;   // 1.0 for font2, 0.0 otherwise
+		float hdr10P1[4];    // x=whitepointNits, y=uiNitsScalar, z=hdr10Active, w=isPda
+		float hdr10P2[4];    // x=colorspace, y=pdaIntensity, z=uiSaturation, w=0
+		float msdfParams[4]; // x=pxRange, y=atlasWidth, z=atlasHeight, w=msdfFlags
 	};
 
 	void FillUiHdr10Constants(SUiConstants& cb)
@@ -132,8 +133,9 @@ cbuffer UiCB : register(b0)
 	float2   gScreenInv;
 	float    gAlphaRef;
 	float    gInvertAlpha;
-	float4   gHdr10P1; // x=whitepoint, y=uiScalar, z=hdr10On, w=isPda
-	float4   gHdr10P2; // x=colorspace, y=pdaIntensity, z=uiSaturation, w=0
+	float4   gHdr10P1;    // x=whitepoint, y=uiScalar, z=hdr10On, w=isPda
+	float4   gHdr10P2;    // x=colorspace, y=pdaIntensity, z=uiSaturation, w=0
+	float4   gMsdfParams; // x=pxRange, y=atlasWidth, z=atlasHeight, w=msdfFlags
 };
 
 Texture2D    gTex : register(t0);
@@ -186,7 +188,7 @@ float3 UiHdr10Convert(float3 col, float alpha)
 	col = pow(col, 2.2f);
 	if (gHdr10P1.w > 0.5f)
 	{
-		col *= gHdr10P1.y * gHdr10P2.y;
+		col = max(0.0f, col * gHdr10P1.y * gHdr10P2.y);
 		return pow(col, 1.0f / 2.2f);
 	}
 
@@ -224,7 +226,7 @@ float3 UiHdr10Convert(float3 col, float alpha)
 	static const float c2 = 2413.0f / 4096.0f * 32.0f;
 	static const float c3 = 2392.0f / 4096.0f * 32.0f;
 	float3 cp = pow(norm, m1);
-	return pow((c1 + c2 * cp) / (1.0f + c3 * cp), m2);
+	return pow(max(0.0f, (c1 + c2 * cp) / (1.0f + c3 * cp)), m2);
 }
 
 float4 PS_UI(PSIn i) : SV_TARGET
@@ -233,6 +235,31 @@ float4 PS_UI(PSIn i) : SV_TARGET
 	if (gInvertAlpha > 0.5f)
 		tex.a = 1.0f - tex.a;
 	float4 outCol = tex * i.color;
+	if (gAlphaRef > 0.0f && outCol.a < gAlphaRef)
+		discard;
+	if (gHdr10P1.z > 0.5f)
+		outCol.rgb = UiHdr10Convert(outCol.rgb, outCol.a);
+	return outCol;
+}
+
+float MsdfMedian(float r, float g, float b)
+{
+	return max(min(r, g), min(max(r, g), b));
+}
+
+float4 PS_UI_MSDF(PSIn i) : SV_TARGET
+{
+	// Always sample mip 0 so mipmaps never blur/corrupt signed distance channels
+	float4 msd = gTex.SampleLevel(gSmp, i.uv, 0.0f);
+	float sd = MsdfMedian(msd.r, msd.g, msd.b);
+
+	float2 unitRange = gMsdfParams.xx / max(gMsdfParams.yz, float2(1.0f, 1.0f));
+	float2 screenTexSize = 1.0f / max(fwidth(i.uv), float2(1e-6f, 1e-6f));
+	float screenPxRange = max(0.5f * dot(unitRange, screenTexSize), 1.0f);
+	float screenPxDistance = screenPxRange * (sd - 0.5f);
+	float opacity = saturate(screenPxDistance + 0.5f);
+
+	float4 outCol = float4(i.color.rgb, i.color.a * opacity);
 	if (gAlphaRef > 0.0f && outCol.a < gAlphaRef)
 		discard;
 	if (gHdr10P1.z > 0.5f)
@@ -416,12 +443,14 @@ bool dxUIRenderR5::CompileUiShaders()
 		return false;
 	if (!CompileHlslStage("PS_UI", "ps_5_0", m_psUiBytecode, m_psUiHash))
 		return false;
+	if (!CompileHlslStage("PS_UI_MSDF", "ps_5_0", m_psMsdfBytecode, m_psMsdfHash))
+		return false;
 
 	m_shadersReady = true;
 	return true;
 }
 
-ID3D12PipelineState* dxUIRenderR5::GetUiPso(bool isLit, ER5UiBlendMode blend, D3D12_PRIMITIVE_TOPOLOGY_TYPE topoType, CullMode cull)
+ID3D12PipelineState* dxUIRenderR5::GetUiPso(bool isLit, ER5UiBlendMode blend, D3D12_PRIMITIVE_TOPOLOGY_TYPE topoType, CullMode cull, bool isMsdf)
 {
 	if (!CompileUiShaders())
 		return nullptr;
@@ -440,7 +469,7 @@ ID3D12PipelineState* dxUIRenderR5::GetUiPso(bool isLit, ER5UiBlendMode blend, D3
 
 	xrDX12::SGraphicsPsoKey key{};
 	key.vsHash = isLit ? m_vsLITHash : m_vsTLHash;
-	key.psHash = m_psUiHash;
+	key.psHash = isMsdf ? m_psMsdfHash : m_psUiHash;
 	key.inputLayoutHash = isLit ? 2ull : 1ull;
 	key.renderStateHash = (uint64_t(blend) << 0) | (uint64_t(topoType) << 8) |
 		(uint64_t(cull) << 16) | (uint64_t(rtvFmt) << 24) | (uint64_t(dsvFmt) << 36);
@@ -462,7 +491,9 @@ ID3D12PipelineState* dxUIRenderR5::GetUiPso(bool isLit, ER5UiBlendMode blend, D3
 	desc.VS = isLit
 		? D3D12_SHADER_BYTECODE{ m_vsLITBytecode.data(), m_vsLITBytecode.size() }
 		: D3D12_SHADER_BYTECODE{ m_vsTLBytecode.data(), m_vsTLBytecode.size() };
-	desc.PS = D3D12_SHADER_BYTECODE{ m_psUiBytecode.data(), m_psUiBytecode.size() };
+	desc.PS = isMsdf
+		? D3D12_SHADER_BYTECODE{ m_psMsdfBytecode.data(), m_psMsdfBytecode.size() }
+		: D3D12_SHADER_BYTECODE{ m_psUiBytecode.data(), m_psUiBytecode.size() };
 
 	desc.BlendState.AlphaToCoverageEnable = FALSE;
 	desc.BlendState.IndependentBlendEnable = FALSE;
@@ -839,7 +870,8 @@ void dxUIRenderR5::FlushPrimitive()
 void dxUIRenderR5::DrawPrimTL(const std::shared_ptr<xrDX12::CDx12Texture>& texIn,
 	const ref_shader& customShader, bool isNullShader,
 	ER5UiBlendMode blend, bool invertAlpha, bool clampSampler,
-	ePrimitiveType primType, const SR5UiVertexTL* verts, u32 vertCount)
+	ePrimitiveType primType, const SR5UiVertexTL* verts, u32 vertCount,
+	bool isMsdf, float msdfPxRange, float msdfAtlasW, float msdfAtlasH)
 {
 	if (!verts || vertCount == 0 || m_scissorEmpty || isNullShader)
 		return;
@@ -889,7 +921,7 @@ void dxUIRenderR5::DrawPrimTL(const std::shared_ptr<xrDX12::CDx12Texture>& texIn
 	if (!srvIdx.IsValid())
 		return;
 
-	ID3D12PipelineState* pso = GetUiPso(false, blend, ToD3D12TopologyType(primType), m_cullMode);
+	ID3D12PipelineState* pso = GetUiPso(false, blend, ToD3D12TopologyType(primType), m_cullMode, isMsdf);
 	if (!pso)
 		return;
 
@@ -905,9 +937,16 @@ void dxUIRenderR5::DrawPrimTL(const std::shared_ptr<xrDX12::CDx12Texture>& texIn
 	SUiConstants cb{};
 	cb.screenInv[0] = 1.0f / float(std::max(dev.GetWidth(), 1u));
 	cb.screenInv[1] = 1.0f / float(std::max(dev.GetHeight(), 1u));
-	cb.alphaRef = float(m_alphaRef) / 255.0f;
-	cb.invertAlpha = invertAlpha ? 1.0f : 0.0f;
+	cb.alphaRef = isMsdf ? 0.0f : (float(m_alphaRef) / 255.0f);
+	cb.invertAlpha = (!isMsdf && invertAlpha) ? 1.0f : 0.0f;
 	FillUiHdr10Constants(cb);
+	if (isMsdf)
+	{
+		cb.msdfParams[0] = (msdfPxRange > 0.0f) ? msdfPxRange : 4.0f;
+		cb.msdfParams[1] = (msdfAtlasW > 0.0f) ? msdfAtlasW : float(std::max(tex->GetWidth(), 1u));
+		cb.msdfParams[2] = (msdfAtlasH > 0.0f) ? msdfAtlasH : float(std::max(tex->GetHeight(), 1u));
+		cb.msdfParams[3] = 1.0f;
+	}
 	memcpy(cbSlice.cpuPtr, &cb, sizeof(cb));
 
 	cmd->SetPipelineState(pso);
@@ -1027,7 +1066,8 @@ void dxUIRenderR5::DrawPrimLIT(const std::shared_ptr<xrDX12::CDx12Texture>& texI
 
 void dxUIRenderR5::DrawQuadsTL(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 	ER5UiBlendMode blend, bool invertAlpha, bool clampSampler,
-	const SR5UiVertexTL* verts, u32 vertCount)
+	const SR5UiVertexTL* verts, u32 vertCount,
+	bool isMsdf, float msdfPxRange, float msdfAtlasW, float msdfAtlasH)
 {
 	if (!verts || vertCount < 4)
 		return;
@@ -1045,6 +1085,10 @@ void dxUIRenderR5::DrawQuadsTL(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 			b.cmds.back().blend == blend &&
 			b.cmds.back().invertAlpha == invertAlpha &&
 			b.cmds.back().clampSampler == clampSampler &&
+			b.cmds.back().isMsdf == isMsdf &&
+			(!isMsdf || (b.cmds.back().msdfPxRange == msdfPxRange &&
+				b.cmds.back().msdfAtlasW == msdfAtlasW &&
+				b.cmds.back().msdfAtlasH == msdfAtlasH)) &&
 			(b.cmds.back().vertOffset + b.cmds.back().vertCount == offset) &&
 			(b.cmds.back().vertCount + vCount <= 16384u);
 		if (canCoalesce)
@@ -1059,6 +1103,10 @@ void dxUIRenderR5::DrawQuadsTL(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 			cmd.blend = blend;
 			cmd.invertAlpha = invertAlpha;
 			cmd.clampSampler = clampSampler;
+			cmd.isMsdf = isMsdf;
+			cmd.msdfPxRange = msdfPxRange;
+			cmd.msdfAtlasW = msdfAtlasW;
+			cmd.msdfAtlasH = msdfAtlasH;
 			cmd.vertOffset = offset;
 			cmd.vertCount = vCount;
 			b.cmds.push_back(std::move(cmd));
@@ -1084,7 +1132,9 @@ void dxUIRenderR5::DrawQuadsTL(const std::shared_ptr<xrDX12::CDx12Texture>& tex,
 	const CullMode prevCull = m_cullMode;
 	m_cullMode = cmNONE;
 	static const ref_shader kNoCustomShader;
-	DrawPrimTL(tex, kNoCustomShader, false, blend, invertAlpha, clampSampler, ptTriList, expanded.data(), static_cast<u32>(expanded.size()));
+	DrawPrimTL(tex, kNoCustomShader, false, blend, invertAlpha, clampSampler, ptTriList,
+		expanded.data(), static_cast<u32>(expanded.size()),
+		isMsdf, msdfPxRange, msdfAtlasW, msdfAtlasH);
 	m_cullMode = prevCull;
 }
 
@@ -1176,7 +1226,8 @@ void dxUIRenderR5::Replay(int bucket)
 		case SUiCmd::DrawFontQuads:
 			if (cmd.vertOffset + cmd.vertCount <= b.tlVerts.size())
 				DrawQuadsTL(cmd.tex, cmd.blend, cmd.invertAlpha, cmd.clampSampler,
-					b.tlVerts.data() + cmd.vertOffset, cmd.vertCount);
+					b.tlVerts.data() + cmd.vertOffset, cmd.vertCount,
+					cmd.isMsdf, cmd.msdfPxRange, cmd.msdfAtlasW, cmd.msdfAtlasH);
 			break;
 		case SUiCmd::DrawUI3DDirect:
 			if (::Render)
@@ -1195,6 +1246,7 @@ void dxUIRenderR5::Replay(int bucket)
 
 void dxFontRender::Initialize(LPCSTR cShader, LPCSTR cTexture)
 {
+	m_isMsdf = false;
 	m_invertAlpha = false;
 	if (cShader)
 	{
@@ -1204,6 +1256,15 @@ void dxFontRender::Initialize(LPCSTR cShader, LPCSTR cTexture)
 			m_invertAlpha = true;
 	}
 	m_texture = xrDX12::CDx12TextureManager::Instance().Load(cTexture);
+}
+
+void dxFontRender::InitializeMsdf(LPCSTR cShader, LPCSTR cTexture)
+{
+	(void)cShader;
+	m_isMsdf = true;
+	m_invertAlpha = false;
+	// Force uncompressed linear sampling with mip 0 preserved (never BC-compressed, never mip-capped, never sRGB)
+	m_texture = xrDX12::CDx12TextureManager::Instance().Load(cTexture, false, true);
 }
 
 void dxFontRender::OnRender(CGameFont& owner)
@@ -1221,6 +1282,8 @@ void dxFontRender::OnRender(CGameFont& owner)
 
 	if (owner.vTS.x <= 0 || owner.vTS.y <= 0 || owner.strings.empty())
 		return;
+
+	const SMsdfFontData* msdf = (m_isMsdf && owner.IsMsdf()) ? owner.GetMsdfData() : nullptr;
 
 	std::vector<SR5UiVertexTL> verts;
 	verts.reserve(256);
@@ -1270,37 +1333,88 @@ void dxFontRender::OnRender(CGameFont& owner)
 		Y -= 0.5f;
 		Y2 -= 0.5f;
 
-		for (int j = 0; j < len; ++j)
+		if (msdf)
 		{
-			Fvector l = owner.IsMultibyte() ? owner.GetCharTC(wsStr[1 + j]) : owner.GetCharTC((u16)(u8)PS.string[j]);
-			float scw = l.z * hs * g_current_font_scale.x;
-			float fTCWidth = l.z / float(owner.vTS.x);
+			const float invLineH = (msdf->lineHeight > EPS_S) ? (1.0f / msdf->lineHeight) : (1.0f / 1.2f);
+			const float emScaleY = S * invLineH;
+			const float emScaleX = (PS.height * g_current_font_scale.x) * invLineH;
+			const float baselineY = Y + msdf->baselineOffsetEm * emScaleY;
+			u32 prevCp = 0;
 
-			if (!fis_zero(l.z))
+			for (int j = 0; j < len; ++j)
 			{
-				const float tu = l.x / float(owner.vTS.x);
-				const float tv = l.y / float(owner.vTS.y);
+				const SMsdfGlyph* g = owner.IsMultibyte()
+					? msdf->FindByUnicode(wsStr[1 + j])
+					: msdf->FindByByte(static_cast<u8>(PS.string[j]));
+				if (!g)
+				{
+					prevCp = 0;
+					continue;
+				}
 
-				verts.push_back({ X,       Y2, 0.0001f, 0.9999f, clr2, tu,            tv + owner.fTCHeight });
-				verts.push_back({ X,       Y,  0.0001f, 0.9999f, clr,  tu,            tv });
-				verts.push_back({ X + scw, Y2, 0.0001f, 0.9999f, clr2, tu + fTCWidth, tv + owner.fTCHeight });
-				verts.push_back({ X + scw, Y,  0.0001f, 0.9999f, clr,  tu + fTCWidth, tv });
+				if (prevCp != 0 && !msdf->kerning.empty())
+					X += msdf->GetKerning(prevCp, g->unicode) * emScaleX * owner.vInterval.x;
+
+				if (g->hasQuad)
+				{
+					const float qx0 = X + g->planeLeft * emScaleX;
+					const float qx1 = X + g->planeRight * emScaleX;
+					const float qy0 = baselineY - g->planeTop * emScaleY;
+					const float qy1 = baselineY - g->planeBottom * emScaleY;
+
+					verts.push_back({ qx0, qy1, 0.0001f, 0.9999f, clr2, g->uvLeft,  g->uvBottom });
+					verts.push_back({ qx0, qy0, 0.0001f, 0.9999f, clr,  g->uvLeft,  g->uvTop    });
+					verts.push_back({ qx1, qy1, 0.0001f, 0.9999f, clr2, g->uvRight, g->uvBottom });
+					verts.push_back({ qx1, qy0, 0.0001f, 0.9999f, clr,  g->uvRight, g->uvTop    });
+				}
+
+				X += g->advance * emScaleX * owner.vInterval.x;
+				prevCp = g->unicode;
 			}
-
-			X += scw * owner.vInterval.x;
-			if (owner.IsMultibyte())
+		}
+		else
+		{
+			for (int j = 0; j < len; ++j)
 			{
-				X -= 2.0f;
-				if (IsNeedSpaceCharacter(wsStr[1 + j]))
-					X += owner.fXStep;
+				Fvector l = owner.IsMultibyte() ? owner.GetCharTC(wsStr[1 + j]) : owner.GetCharTC((u16)(u8)PS.string[j]);
+				float scw = l.z * hs * g_current_font_scale.x;
+				float fTCWidth = l.z / float(owner.vTS.x);
+
+				if (!fis_zero(l.z))
+				{
+					const float tu = l.x / float(owner.vTS.x);
+					const float tv = l.y / float(owner.vTS.y);
+
+					verts.push_back({ X,       Y2, 0.0001f, 0.9999f, clr2, tu,            tv + owner.fTCHeight });
+					verts.push_back({ X,       Y,  0.0001f, 0.9999f, clr,  tu,            tv });
+					verts.push_back({ X + scw, Y2, 0.0001f, 0.9999f, clr2, tu + fTCWidth, tv + owner.fTCHeight });
+					verts.push_back({ X + scw, Y,  0.0001f, 0.9999f, clr,  tu + fTCWidth, tv });
+				}
+
+				X += scw * owner.vInterval.x;
+				if (owner.IsMultibyte())
+				{
+					X -= 2.0f;
+					if (IsNeedSpaceCharacter(wsStr[1 + j]))
+						X += owner.fXStep;
+				}
 			}
 		}
 	}
 
 	if (!verts.empty())
 	{
-		UIRenderImplR5.DrawQuadsTL(m_texture, ER5UiBlendMode::AlphaBlend, m_invertAlpha, true,
-			verts.data(), static_cast<u32>(verts.size()));
+		if (msdf)
+		{
+			UIRenderImplR5.DrawQuadsTL(m_texture, ER5UiBlendMode::AlphaBlend, false, true,
+				verts.data(), static_cast<u32>(verts.size()),
+				true, msdf->pxRange, msdf->atlasWidth, msdf->atlasHeight);
+		}
+		else
+		{
+			UIRenderImplR5.DrawQuadsTL(m_texture, ER5UiBlendMode::AlphaBlend, m_invertAlpha, true,
+				verts.data(), static_cast<u32>(verts.size()));
+		}
 	}
 }
 

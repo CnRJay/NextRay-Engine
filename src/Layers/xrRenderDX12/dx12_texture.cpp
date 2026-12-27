@@ -745,7 +745,7 @@ namespace xrDX12
 		return true;
 	}
 
-	bool CDx12Texture::CreateFromDDSMemory(const void* ddsBytes, size_t ddsSize, const wchar_t* debugName)
+	bool CDx12Texture::CreateFromDDSMemory(const void* ddsBytes, size_t ddsSize, const wchar_t* debugName, bool linearNoMipCap)
 	{
 		if (!ddsBytes || ddsSize < 4 + sizeof(DDS_HDR))
 			return false;
@@ -822,6 +822,17 @@ namespace xrDX12
 				isCube = false;
 		}
 
+		if (linearNoMipCap)
+		{
+			// MSDF / data atlases must stay linear UNORM without sRGB gamma decode
+			if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)
+				fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+			else if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+				fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+			else if (fmt == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
+				fmt = DXGI_FORMAT_B8G8R8X8_UNORM;
+		}
+
 		bool isBC = false;
 		uint32_t bpb = 0;
 		if (fmt == DXGI_FORMAT_UNKNOWN || !GetFormatMetrics(fmt, isBC, bpb))
@@ -833,6 +844,8 @@ namespace xrDX12
 		uint32_t maxLegalMips = 1;
 		while (maxDim > 1) { maxDim >>= 1; ++maxLegalMips; }
 		origMipCount = std::min(origMipCount, maxLegalMips);
+		if (linearNoMipCap && arraySize == 1 && !isCube)
+			origMipCount = 1;
 
 		Destroy(0);
 
@@ -844,7 +857,7 @@ namespace xrDX12
 
 		// VRAM-budget automatic mip-cap guard for huge 4K/8K mod textures (prevents WDDM PCIe eviction)
 		uint32_t skipMips = 0;
-		if (!isCube && origMipCount > 1 && std::max(hdr.dwWidth, hdr.dwHeight) >= 1024u)
+		if (!linearNoMipCap && !isCube && origMipCount > 1 && std::max(hdr.dwWidth, hdr.dwHeight) >= 1024u)
 		{
 			extern int psTextureLOD;
 			uint32_t maxDimCap = 4096u; // Always step 8K atlases down to 4K (-75% VRAM per texture)
@@ -1157,7 +1170,7 @@ namespace xrDX12
 		else
 		{
 			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			srvDesc.Texture2D.MipLevels = mipCount;
+			srvDesc.Texture2D.MipLevels = linearNoMipCap ? 1u : mipCount;
 		}
 		dev.GetSrvUavHeap().WriteSrv(d3d, m_srvIndex.index, m_gpuAlloc.resource, &srvDesc);
 
@@ -1541,16 +1554,18 @@ namespace xrDX12
 		return (it != m_cache.end()) ? it->second : nullptr;
 	}
 
-	std::shared_ptr<CDx12Texture> CDx12TextureManager::Load(const char* name, bool noCache)
+	std::shared_ptr<CDx12Texture> CDx12TextureManager::Load(const char* name, bool noCache, bool linearNoMipCap)
 	{
 		const std::string key = NormalizeName(name);
 		if (key.empty() || key[0] == '$')
 			return m_whiteTex;
 
+		const std::string cacheKey = linearNoMipCap ? (key + "|linear0") : key;
+
 		if (!noCache)
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			auto it = m_cache.find(key);
+			auto it = m_cache.find(cacheKey);
 			if (it != m_cache.end())
 				return it->second;
 		}
@@ -1574,13 +1589,15 @@ namespace xrDX12
 			if (ddsKey.empty() || ddsKey[0] == '$')
 				return m_whiteTex;
 
+			const std::string ddsCacheKey = linearNoMipCap ? (ddsKey + "|linear0") : ddsKey;
+
 			// If a .seq file references a frame with the same base name as the .seq itself
 			// (e.g. foo.seq -> foo.dds), never look up or overwrite parentSeqKey in m_cache.
-			const bool canUseCache = !bypassCache && (ddsKey != parentSeqKey);
+			const bool canUseCache = !bypassCache && (ddsCacheKey != parentSeqKey);
 			if (canUseCache)
 			{
 				std::lock_guard<std::mutex> lock(m_mutex);
-				auto it = m_cache.find(ddsKey);
+				auto it = m_cache.find(ddsCacheKey);
 				if (it != m_cache.end())
 					return it->second;
 			}
@@ -1625,7 +1642,7 @@ namespace xrDX12
 				MultiByteToWideChar(CP_UTF8, 0, ddsKey.c_str(), -1, wname, 128);
 
 				const bool isOnDemandSky = (canUseCache && ddsKey.compare(0, 4, "sky\\") == 0);
-				if (!outFromSaves && !isOnDemandSky)
+				if (!outFromSaves && !isOnDemandSky && !linearNoMipCap)
 				{
 					std::vector<u8> cachedDds;
 					if (CTextureCompressor::Instance().LoadBytes(ddsFn, cachedDds))
@@ -1642,7 +1659,7 @@ namespace xrDX12
 					if (ddsReader)
 					{
 						auto t = std::make_shared<CDx12Texture>();
-						if (isOnDemandSky && t->InitOnDemand(ddsFn, ddsReader->pointer(), ddsReader->length()))
+						if (isOnDemandSky && !linearNoMipCap && t->InitOnDemand(ddsFn, ddsReader->pointer(), ddsReader->length()))
 						{
 							std::lock_guard<std::mutex> lock(m_mutex);
 							m_skies.push_back(t);
@@ -1650,9 +1667,9 @@ namespace xrDX12
 						}
 						else
 						{
-							if (!outFromSaves)
+							if (!outFromSaves && !linearNoMipCap)
 								CTextureCompressor::Instance().Consider(ddsFn, ddsKey.c_str(), ddsReader->pointer(), ddsReader->length());
-							if (t->CreateFromDDSMemory(ddsReader->pointer(), ddsReader->length(), wname))
+							if (t->CreateFromDDSMemory(ddsReader->pointer(), ddsReader->length(), wname, linearNoMipCap))
 								ddsTex = std::move(t);
 							else
 								Msg("! [DX12] Failed to decode DDS '%s' (bytes=%u) — falling back to neutral 1x1", ddsKey.c_str(), ddsReader->length());
@@ -1669,9 +1686,9 @@ namespace xrDX12
 			if (canUseCache && !outFromSaves)
 			{
 				std::lock_guard<std::mutex> lock(m_mutex);
-				m_cache[ddsKey] = ddsTex;
+				m_cache[ddsCacheKey] = ddsTex;
 				if (fromLevel)
-					m_levelKeys.insert(ddsKey);
+					m_levelKeys.insert(ddsCacheKey);
 			}
 			return ddsTex;
 		};
@@ -1716,7 +1733,7 @@ namespace xrDX12
 						else
 						{
 							bool seqFrameFromSaves = false;
-							f = loadDdsOnly(line, key, noCache, seqFrameFromSaves);
+							f = loadDdsOnly(line, cacheKey, noCache, seqFrameFromSaves);
 							localFrameCache[frameKey] = f;
 						}
 						if (f && f != m_whiteTex)
@@ -1752,7 +1769,7 @@ namespace xrDX12
 		if (!noCache && !fromSaves)
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			m_cache[key] = tex;
+			m_cache[cacheKey] = tex;
 		}
 		return tex;
 	}
