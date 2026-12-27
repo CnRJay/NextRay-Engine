@@ -373,8 +373,15 @@ void CBackend::set_ClipPlanes(u32 _enable, Fmatrix* _xform /*=NULL */, u32 fmask
 
 #if defined(USE_DX11) || defined(USE_DX12)
 void CBackend::override_Texture(shared_str name, ref_texture texture) {
-	textureOverrides[name] = texture;
+	if (texture)
+		textureOverrides[name] = texture;
+	else
+		textureOverrides.erase(name);
 	T = NULL; // Make sure to clear the current cached textures to force a rebind
+}
+void CBackend::clear_override_Texture(shared_str name) {
+	if (textureOverrides.erase(name) > 0)
+		T = NULL;
 }
 void CBackend::clear_TextureOverrides() {
 	textureOverrides.clear();

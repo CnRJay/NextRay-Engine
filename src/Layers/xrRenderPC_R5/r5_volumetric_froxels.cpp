@@ -2,6 +2,7 @@
 #include "r5_volumetric_froxels.h"
 #include "r5.h"
 #include "r5_dxr.h"
+#include "r5_physical_sky.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -297,11 +298,34 @@ void CVolumetricFroxels::EvaluateSunCascade(u32 cascadeIdx, xrDX12::CDx12RenderT
 	m_cbData.vSunCascadeUVClip.z = float(cascadeIdx);
 
 	using namespace xrDX12::NativePass;
+	const auto& physSky = CR5PhysicalSky::Instance();
+	SSrvBind cloudSrv = SSrvBind::Null();
+	if (physSky.HasCloudShadowsThisFrame())
+	{
+		const auto& cs = physSky.GetCloudShadowParams();
+		cloudSrv = physSky.GetCloudShadowSrv();
+		if (cloudSrv.srv.IsValid())
+		{
+			m_cbData.vCloudShadowU = cs.projU;
+			m_cbData.vCloudShadowV = cs.projV;
+		}
+		else
+		{
+			m_cbData.vCloudShadowU.set(0.f, 0.f, 0.f, 0.f);
+			m_cbData.vCloudShadowV.set(0.f, 0.f, 0.f, 0.f);
+		}
+	}
+	else
+	{
+		m_cbData.vCloudShadowU.set(0.f, 0.f, 0.f, 0.f);
+		m_cbData.vCloudShadowV.set(0.f, 0.f, 0.f, 0.f);
+	}
+
 	const auto cbSlice = UploadCB(&m_cbData, sizeof(m_cbData));
-	const SSrvBind srvs[1] = { SSrvBind::FromRT(smapRt) };
+	const SSrvBind srvs[2] = { SSrvBind::FromRT(smapRt), cloudSrv };
 	const SUavBind uavs[1] = { SUavBind::FromTex3D(m_sunVisTex) };
-	const xrDX12::SDescriptorIndex smp[1] = { SmpShadowCmp() };
-	DispatchCS(m_csSunShadow.get(), cbSlice, {}, srvs, 1, uavs, 1, smp, 1,
+	const xrDX12::SDescriptorIndex smp[2] = { SmpShadowCmp(), SmpLinearClamp() };
+	DispatchCS(m_csSunShadow.get(), cbSlice, {}, srvs, 2, uavs, 1, smp, 2,
 		(m_gridW + 7u) / 8u, (m_gridH + 7u) / 8u, (m_gridD + 3u) / 4u);
 }
 

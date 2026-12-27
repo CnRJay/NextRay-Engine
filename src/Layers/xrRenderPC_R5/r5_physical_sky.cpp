@@ -261,6 +261,8 @@ void CR5PhysicalSky::OnLevelUnload()
 	m_forceFullCubeBake = true;
 	m_cubemapsReady = false;
 	m_prePassRanThisFrame = false;
+	m_cloudShadowActiveThisFrame = false;
+	m_cloudShadowParams = SCloudShadowParams{};
 	m_nextBakeFace = 0u;
 	m_wfxBlend = 0.0f;
 	m_prevLightningActive = false;
@@ -279,6 +281,7 @@ void CR5PhysicalSky::OnDeviceReset()
 	m_shapeNoise3D.Destroy();
 	m_detailNoise3D.Destroy();
 	m_weatherMap2D.Destroy();
+	m_cloudShadowTex.Destroy();
 	for (int i = 0; i < 2; ++i)
 	{
 		m_bakedSkyCube[i].Destroy();
@@ -298,6 +301,8 @@ void CR5PhysicalSky::OnDeviceReset()
 	m_forceFullCubeBake = true;
 	m_cloudHistValid = false;
 	m_prePassRanThisFrame = false;
+	m_cloudShadowActiveThisFrame = false;
+	m_cloudShadowParams = SCloudShadowParams{};
 	m_cubeReadIdx = 0u;
 	m_nextBakeFace = 0u;
 	m_cloudHistIdx = 0u;
@@ -317,6 +322,8 @@ void CR5PhysicalSky::Destroy()
 	m_csGenShapeNoise.reset();
 	m_csGenDetailNoise.reset();
 	m_csWeatherMap.reset();
+	m_csCloudShadowMap.reset();
+	m_csApplyCloudShadows.reset();
 	m_csCloudTrace.reset();
 	m_csCloudResolve.reset();
 	m_csBakeSkyFace.reset();
@@ -354,6 +361,8 @@ bool CR5PhysicalSky::EnsureShaders()
 	m_csGenShapeNoise     = CompileSkyDxil("native_clouds.hlsl",        "CSGenShapeNoise3D",    "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
 	m_csGenDetailNoise    = CompileSkyDxil("native_clouds.hlsl",        "CSGenDetailNoise3D",   "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
 	m_csWeatherMap        = CompileSkyDxil("native_clouds.hlsl",        "CSCloudWeatherMap",    "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
+	m_csCloudShadowMap    = CompileSkyDxil("native_clouds.hlsl",        "CSCloudShadowMap",     "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
+	m_csApplyCloudShadows = CompileSkyDxil("native_clouds.hlsl",        "CSApplyCloudShadows",  "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
 	m_csCloudTrace        = CompileSkyDxil("native_clouds.hlsl",        "CSCloudTrace",         "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
 	m_csCloudResolve      = CompileSkyDxil("native_clouds.hlsl",        "CSCloudResolve",       "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
 	m_csBakeSkyFace       = CompileSkyDxil("native_sky_cubemap.hlsl",   "CSBakeSkyFace",        "cs_6_6", xrDX12::EShaderStage::Compute, enable16Bit);
@@ -363,7 +372,8 @@ bool CR5PhysicalSky::EnsureShaders()
 	m_psComposite         = CompileSkyDxil("native_sky_composite.hlsl", "PSMain",               "ps_6_6", xrDX12::EShaderStage::Pixel,   enable16Bit);
 
 	if (!m_csTransmittance || !m_csMultiScatter || !m_csSkyView || !m_csAerialPersp ||
-		!m_csGenShapeNoise || !m_csGenDetailNoise || !m_csWeatherMap || !m_csCloudTrace ||
+		!m_csGenShapeNoise || !m_csGenDetailNoise || !m_csWeatherMap ||
+		!m_csCloudShadowMap || !m_csApplyCloudShadows || !m_csCloudTrace ||
 		!m_csCloudResolve || !m_csBakeSkyFace || !m_csDownsampleCubeMip || !m_csBakeIrrFace ||
 		!m_vsComposite || !m_psComposite)
 	{
@@ -373,9 +383,10 @@ bool CR5PhysicalSky::EnsureShaders()
 	}
 
 	// Pre-create compute PSOs up front to avoid first-frame stutter
-	const xrDX12::CDx12ShaderModule* csList[12] = {
+	const xrDX12::CDx12ShaderModule* csList[14] = {
 		m_csTransmittance.get(), m_csMultiScatter.get(), m_csSkyView.get(), m_csAerialPersp.get(),
-		m_csGenShapeNoise.get(), m_csGenDetailNoise.get(), m_csWeatherMap.get(), m_csCloudTrace.get(),
+		m_csGenShapeNoise.get(), m_csGenDetailNoise.get(), m_csWeatherMap.get(),
+		m_csCloudShadowMap.get(), m_csApplyCloudShadows.get(), m_csCloudTrace.get(),
 		m_csCloudResolve.get(), m_csBakeSkyFace.get(), m_csDownsampleCubeMip.get(), m_csBakeIrrFace.get()
 	};
 	for (const xrDX12::CDx12ShaderModule* cs : csList)
@@ -399,6 +410,7 @@ bool CR5PhysicalSky::EnsureStaticResources()
 	if (m_staticResReady && m_transmittanceLut.IsValid() && m_multiScatterLut.IsValid() &&
 		m_skyViewLut.IsValid() && m_aerialPerspLut.IsValid() &&
 		m_shapeNoise3D.IsValid() && m_detailNoise3D.IsValid() && m_weatherMap2D.IsValid() &&
+		m_cloudShadowTex.IsValid() &&
 		m_bakedSkyCube[0].IsValid() && m_bakedSkyCube[1].IsValid() &&
 		m_bakedEnvIrrCube[0].IsValid() && m_bakedEnvIrrCube[1].IsValid())
 	{
@@ -413,6 +425,7 @@ bool CR5PhysicalSky::EnsureStaticResources()
 		m_shapeNoise3D.Create("R5_Sky_CloudShape3D", kShapeNoise, kShapeNoise, kShapeNoise, DXGI_FORMAT_R8G8B8A8_UNORM, true) &&
 		m_detailNoise3D.Create("R5_Sky_CloudDetail3D", kDetailNoise, kDetailNoise, kDetailNoise, DXGI_FORMAT_R8G8B8A8_UNORM, true) &&
 		m_weatherMap2D.Create("R5_Sky_CloudWeather2D", kWeatherSz, kWeatherSz, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true, false, false) &&
+		m_cloudShadowTex.Create("R5_Sky_CloudShadow2D", kCloudShadowSz, kCloudShadowSz, DXGI_FORMAT_R16_FLOAT, 1, true, false, false) &&
 		m_bakedSkyCube[0].Create("R5_Sky_BakedCube0", kSkyCubeSz, DXGI_FORMAT_R16G16B16A16_FLOAT, kSkyCubeMips, true) &&
 		m_bakedSkyCube[1].Create("R5_Sky_BakedCube1", kSkyCubeSz, DXGI_FORMAT_R16G16B16A16_FLOAT, kSkyCubeMips, true) &&
 		m_bakedEnvIrrCube[0].Create("R5_Sky_BakedIrr0", kIrrCubeSz, DXGI_FORMAT_R16G16B16A16_FLOAT, kIrrCubeMips, true) &&
@@ -604,6 +617,9 @@ void CR5PhysicalSky::BuildAtmosphereAndCloudCB(
 	float ltxCloudCov = -1.0f;
 	float ltxMieTurb = -1.0f;
 	Fvector3 ltxOzoneTint{ -1.f, -1.f, -1.f };
+	float env0Rain = 0.0f, env1Rain = 0.0f;
+	float env0CloudsA = 0.45f, env1CloudsA = 0.45f;
+	bool  envPairValid = false;
 	SLightningFlashState lightning{};
 
 	if (Device.m_rt_env.valid)
@@ -630,6 +646,11 @@ void CR5PhysicalSky::BuildAtmosphereAndCloudCB(
 		ltxCloudCov = snap.phys_cloud_coverage;
 		ltxMieTurb = snap.phys_mie_turbidity;
 		ltxOzoneTint = snap.phys_ozone_tint;
+		env0Rain = snap.env0_rain_density;
+		env1Rain = snap.env1_rain_density;
+		env0CloudsA = snap.env0_clouds_alpha;
+		env1CloudsA = snap.env1_clouds_alpha;
+		envPairValid = snap.env_pair_valid;
 		lightning = snap.lightning;
 	}
 	else if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
@@ -667,6 +688,14 @@ void CR5PhysicalSky::BuildAtmosphereAndCloudCB(
 		ltxCloudCov = desc.phys_cloud_coverage;
 		ltxMieTurb = desc.phys_mie_turbidity;
 		ltxOzoneTint = desc.phys_ozone_tint;
+		if (env.Current[0] && env.Current[1])
+		{
+			env0Rain = env.Current[0]->rain_density;
+			env1Rain = env.Current[1]->rain_density;
+			env0CloudsA = env.Current[0]->clouds_color.w;
+			env1CloudsA = env.Current[1]->clouds_color.w;
+			envPairValid = true;
+		}
 		if (env.eff_Thunderbolt)
 			env.eff_Thunderbolt->GetFlashState(lightning);
 	}
@@ -714,6 +743,12 @@ void CR5PhysicalSky::BuildAtmosphereAndCloudCB(
 			m_windOffsetKmZ = std::fmod(m_windOffsetKmZ + double(dzM) * 0.001, 48.0);
 			if (m_windOffsetKmX < 0.0) m_windOffsetKmX += 48.0;
 			if (m_windOffsetKmZ < 0.0) m_windOffsetKmZ += 48.0;
+
+			// Authoritative CPU double2 storm-front squall origin (16 km toroidal grid)
+			m_frontOriginKmX = std::fmod(m_frontOriginKmX + double(dxM) * 0.001 * 1.15, 16.0);
+			m_frontOriginKmZ = std::fmod(m_frontOriginKmZ + double(dzM) * 0.001 * 1.15, 16.0);
+			if (m_frontOriginKmX < 0.0) m_frontOriginKmX += 16.0;
+			if (m_frontOriginKmZ < 0.0) m_frontOriginKmZ += 16.0;
 		}
 	}
 
@@ -970,6 +1005,123 @@ void CR5PhysicalSky::BuildAtmosphereAndCloudCB(
 	outCloud.vCloudExtra[3] = legSky1Idx;
 	outCloud.vCloudExtraF.set(envWeight, (ps_r5_sky_wfx_mode == 0) ? m_wfxBlend : 0.0f, rainClamped, 1.0f);
 
+	// Wave 5.3b (Part D.2a): ochre Approaching Storm Fronts (yields by 1 - m_wfxBlend during Blowouts)
+	{
+		const float windRad = -windDir + PI_DIV_2;
+		const float fDirX = std::cos(windRad);
+		const float fDirZ = std::sin(windRad);
+		const float wfxYield = clampr(1.0f - m_wfxBlend, 0.0f, 1.0f);
+		const bool frontsEnabled = (ps_r5_weather_fronts != 0) && (ps_ssfx_is_underground == 0) &&
+			(ps_r5_clouds_coverage < 0.0f) && (ltxCloudCov < 0.0f) && (wfxYield > 1e-3f);
+
+		float frontBlend = 0.0f;
+		float frontPosKm = 0.0f;
+		float wallAnvilBoost = 0.0f;
+		float squallStrength = 0.0f;
+		float cov0 = globalCoverage, type0 = cloudType, r0 = rainClamped, dens0 = densityScale;
+		float cov1 = globalCoverage, type1 = cloudType, r1 = rainClamped, dens1 = densityScale;
+
+		if (frontsEnabled)
+		{
+			if (envPairValid)
+			{
+				const float cA0 = clampr(env0CloudsA, 0.0f, 1.0f);
+				const float cA1 = clampr(env1CloudsA, 0.0f, 1.0f);
+				r0 = clampr(env0Rain, 0.0f, 1.0f);
+				r1 = clampr(env1Rain, 0.0f, 1.0f);
+				cov0  = clampr(0.15f + 0.70f * cA0 + 0.35f * r0, 0.0f, 1.0f);
+				cov1  = clampr(0.15f + 0.70f * cA1 + 0.35f * r1, 0.0f, 1.0f);
+				type0 = clampr(0.25f + 0.45f * cA0 + 0.45f * r0, 0.0f, 1.0f);
+				type1 = clampr(0.25f + 0.45f * cA1 + 0.45f * r1, 0.0f, 1.0f);
+				dens0 = LerpF(0.65f, 1.75f, clampr(r0 * 0.65f + cA0 * 0.35f, 0.0f, 1.0f));
+				dens1 = LerpF(0.65f, 1.75f, clampr(r1 * 0.65f + cA1 * 0.35f, 0.0f, 1.0f));
+
+				const float deltaCov = std::fabs(cov1 - cov0);
+				const float deltaRain = std::fabs(r1 - r0);
+				const float transitionMag = std::max(deltaCov, deltaRain * 1.25f);
+				if (transitionMag > 0.04f)
+				{
+					// Advance front across [-18 km .. +18 km] along wind direction as envWeight progresses 0 -> 1
+					frontPosKm = LerpF(-18.0f, 18.0f, clampr(envWeight, 0.0f, 1.0f));
+					frontBlend = SmoothStepF(0.04f, 0.22f, transitionMag) * wfxYield;
+					// Leading-edge cumulonimbus anvil wall strengthens when stormier weather approaches
+					const float stormAdvance = clampr((cov1 - cov0) * 1.2f + (r1 - r0) * 1.8f, 0.0f, 1.0f);
+					wallAnvilBoost = clampr(stormAdvance * 0.85f + std::max(r0, r1) * 0.35f, 0.0f, 1.0f) * frontBlend;
+				}
+			}
+
+			// Mesoscale moving squall bands roll across partly-cloudy and rainy skies even between keyframes
+			const float midCovActivity = SmoothStepF(0.12f, 0.35f, globalCoverage) * (1.0f - SmoothStepF(0.88f, 0.99f, globalCoverage) * 0.45f);
+			squallStrength = clampr(midCovActivity * 0.45f + rainClamped * 0.65f, 0.0f, 1.0f) * wfxYield;
+		}
+
+		outCloud.vFrontDirWeight.set(fDirX, fDirZ, frontPosKm, frontBlend);
+		outCloud.vFrontState0.set(cov0, type0, r0, dens0);
+		outCloud.vFrontState1.set(cov1, type1, r1, dens1);
+		outCloud.vFrontSquall.set(float(m_frontOriginKmX), float(m_frontOriginKmZ), squallStrength, wallAnvilBoost);
+	}
+
+	// Wave 5.3b (Part D.2a): solstice World-Texel-Snapped Light-Ortho Cloud Shadow Projection
+	m_cloudShadowParams = SCloudShadowParams{};
+	{
+		const float shadowStrength = clampr(ps_r5_cloud_shadow_strength, 0.0f, 1.0f);
+		const float shadowExtentM = clampr(ps_r5_cloud_shadow_extent, 512.0f, 4096.0f);
+		const bool wantShadow = (ps_r5_cloud_shadows != 0) && (ps_ssfx_is_underground == 0) &&
+			(sunDirToward.y > 0.015f) && (globalCoverage > 0.005f) && (shadowStrength > 0.001f);
+
+		if (wantShadow)
+		{
+			// Camera-rotation-independent orthonormal basis (R, U, L) from un-hijacked base_sun_dir
+			Fvector refAxis = (std::fabs(sunDirToward.y) < 0.98f) ? Fvector{ 0.f, 1.f, 0.f } : Fvector{ 0.f, 0.f, 1.f };
+			Fvector axisR;
+			axisR.crossproduct(refAxis, sunDirToward);
+			axisR.normalize_safe();
+			Fvector axisU;
+			axisU.crossproduct(sunDirToward, axisR);
+			axisU.normalize_safe();
+
+			// Snap camera projection in (R, U) plane to exact integer multiples of world texel size (double precision!)
+			const double texelM = double(shadowExtentM) / double(kCloudShadowSz);
+			const double camR = double(camPos.x) * double(axisR.x) + double(camPos.y) * double(axisR.y) + double(camPos.z) * double(axisR.z);
+			const double camU = double(camPos.x) * double(axisU.x) + double(camPos.y) * double(axisU.y) + double(camPos.z) * double(axisU.z);
+			const double snappedCx = std::floor(camR / texelM) * texelM;
+			const double snappedCy = std::floor(camU / texelM) * texelM;
+			const double invExt = 1.0 / double(shadowExtentM);
+
+			m_cloudShadowParams.active = true;
+			m_cloudShadowParams.axisR = axisR;
+			m_cloudShadowParams.axisU = axisU;
+			m_cloudShadowParams.snappedCx = float(snappedCx);
+			m_cloudShadowParams.snappedCy = float(snappedCy);
+			m_cloudShadowParams.extentM = shadowExtentM;
+			m_cloudShadowParams.strength = shadowStrength;
+			m_cloudShadowParams.projU.set(
+				float(double(axisR.x) * invExt),
+				float(double(axisR.y) * invExt),
+				float(double(axisR.z) * invExt),
+				float(0.5 - snappedCx * invExt));
+			m_cloudShadowParams.projV.set(
+				float(double(axisU.x) * invExt),
+				float(double(axisU.y) * invExt),
+				float(double(axisU.z) * invExt),
+				float(0.5 - snappedCy * invExt));
+
+			outCloud.vCloudShadowU = m_cloudShadowParams.projU;
+			outCloud.vCloudShadowV = m_cloudShadowParams.projV;
+			outCloud.vCloudShadowAxisX.set(axisR.x, axisR.y, axisR.z, m_cloudShadowParams.snappedCx);
+			outCloud.vCloudShadowAxisY.set(axisU.x, axisU.y, axisU.z, m_cloudShadowParams.snappedCy);
+			outCloud.vCloudShadowParams.set(shadowExtentM, shadowStrength, 1.0f / float(kCloudShadowSz), 1.0f);
+		}
+		else
+		{
+			outCloud.vCloudShadowU.set(0.f, 0.f, 0.f, 0.f);
+			outCloud.vCloudShadowV.set(0.f, 0.f, 0.f, 0.f);
+			outCloud.vCloudShadowAxisX.set(1.f, 0.f, 0.f, 0.f);
+			outCloud.vCloudShadowAxisY.set(0.f, 0.f, 1.f, 0.f);
+			outCloud.vCloudShadowParams.set(shadowExtentM, 0.0f, 1.0f / float(kCloudShadowSz), 0.0f);
+		}
+	}
+
 	// Publish read-only cloud params for Part D.2
 	m_cloudParams.baseAltKm = baseAltKm;
 	m_cloudParams.topAltKm = topAltKm;
@@ -1175,6 +1327,7 @@ bool CR5PhysicalSky::UpdateAndDispatchPrePass(
 	bool hasPrevMainViewProj)
 {
 	m_prePassRanThisFrame = false;
+	m_cloudShadowActiveThisFrame = false;
 
 	if (!IsActive())
 	{
@@ -1331,6 +1484,32 @@ bool CR5PhysicalSky::UpdateAndDispatchPrePass(
 	m_aerialPerspLut.TransitionTo(cmd, kSrvAll);
 	m_weatherMap2D.TransitionTo(cmd, kSrvAll);
 	dev.FlushBarriers(cmd);
+
+	// 3b. Wave 5.3b (Part D.2a): solstice World-Texel-Snapped Moving Cloud Shadow Map (512x512 R16F)
+	// Runs right after CSCloudWeatherMap so DXR Sun Shadows, Raster Sun, DXR GI/SHaRC & Froxels read fresh transmittance!
+	if (m_cloudShadowParams.active && m_cloudShadowTex.IsValid() && m_csCloudShadowMap)
+	{
+		if (ID3D12PipelineState* psoSh = GetComputePso(m_csCloudShadowMap.get()))
+		{
+			m_cloudShadowTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			dev.FlushBarriers(cmd);
+
+			u32 shIdx[16]{};
+			shIdx[0] = m_shapeNoise3D.GetSrv().index;
+			shIdx[1] = m_detailNoise3D.GetSrv().index;
+			shIdx[2] = m_weatherMap2D.GetSrv().index;
+			shIdx[3] = m_cloudShadowTex.GetMipUav(0u).index;
+			shIdx[4] = xrDX12::NativePass::SmpLinearWrap().index;
+
+			cmd->SetPipelineState(psoSh);
+			cmd->SetComputeRoot32BitConstants(0, 16, shIdx, 0);
+			cmd->Dispatch(DivUp(kCloudShadowSz, 8u), DivUp(kCloudShadowSz, 8u), 1u);
+
+			m_cloudShadowTex.TransitionTo(cmd, kSrvAll);
+			dev.FlushBarriers(cmd);
+			m_cloudShadowActiveThisFrame = true;
+		}
+	}
 
 	// 4. Amortized Real-Time SkyLight Radiance & Irradiance Cubemap Bake
 	BakeCubemaps(cmd, cbAtmo, m_forceFullCubeBake || !m_cubemapsReady);
@@ -1577,6 +1756,98 @@ bool CR5PhysicalSky::RenderSkyAndClouds(
 	cmd->DrawInstanced(3, 1, 0, 0);
 
 	return true;
+}
+
+bool CR5PhysicalSky::ApplyCloudShadowsToAccumulator(
+	xrDX12::CDx12RenderTarget* accumRt,
+	xrDX12::CDx12RenderTarget* posRt,
+	xrDX12::CDx12RenderTarget* mvRt,
+	u32 width,
+	u32 height,
+	bool isSVP)
+{
+	if (!HasCloudShadowsThisFrame() || !accumRt || !accumRt->IsValid() || !accumRt->GetUavIndex().IsValid() ||
+		!posRt || !posRt->IsValid() || !m_csApplyCloudShadows || width == 0u || height == 0u)
+		return false;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
+	ID3D12PipelineState* psoApply = GetComputePso(m_csApplyCloudShadows.get());
+	if (!dev.IsFrameActive() || dev.IsDeviceRemoved() || !cmd || !bindlessRS || !psoApply)
+		return false;
+
+	// Build local CB copies (SVP uses its own camera matrices without mutating Main m_atmoCB!)
+	SSkyAtmosphereCB applyAtmo = m_atmoCB;
+	if (isSVP)
+	{
+		const bool onRT = CRenderThread::IsOnRenderThread();
+		const auto& svpMat = onRT ? Device.m_rt_view.matrices[1] : Device.matrices[1];
+		Fmatrix mInvView;
+		mInvView.invert(svpMat.mView);
+		const Fvector svpCamPos = mInvView.c;
+
+		Fmatrix mVP;
+		mVP.mul(svpMat.mProject, svpMat.mView);
+		Fmatrix mInvVP = Fidentity;
+		D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&mInvVP), nullptr, reinterpret_cast<const D3DXMATRIX*>(&mVP));
+
+		applyAtmo.mViewProj = mVP;
+		applyAtmo.mInvViewProj = mInvVP;
+		applyAtmo.mInvView = mInvView;
+		applyAtmo.vCamPosKm.set(svpCamPos.x, svpCamPos.y, svpCamPos.z, std::max(svpCamPos.y * 0.001f + 0.08f, 0.011f));
+		applyAtmo.vFlags[2] = 1u;
+	}
+	applyAtmo.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
+
+	const auto cbAtmo = xrDX12::NativePass::UploadCB(&applyAtmo, sizeof(applyAtmo));
+	const auto cbCloud = xrDX12::NativePass::UploadCB(&m_cloudCB, sizeof(m_cloudCB));
+	if (!cbAtmo.IsValid() || !cbCloud.IsValid())
+		return false;
+
+	auto& be = xrDX12::CDx12Backend::Instance();
+	SPipelineResetGuard resetGuard{ be, true };
+	be.SetRenderTargets(0, nullptr, nullptr);
+
+	PIX_EVENT(NATIVE_CLOUD_SHADOW_ACCUM_APPLY);
+
+	posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+	if (mvRt && mvRt->IsValid())
+		mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+	m_cloudShadowTex.TransitionTo(cmd, kSrvAll);
+	accumRt->TransitionTo(cmd, xrDX12::EResourceState::UnorderedAccess);
+	dev.FlushBarriers(cmd);
+
+	ID3D12DescriptorHeap* heaps[2] = {
+		dev.GetSrvUavHeap().GetHeap(),
+		dev.GetSamplerHeap().GetHeap()
+	};
+	cmd->SetDescriptorHeaps(2, heaps);
+	cmd->SetComputeRootSignature(bindlessRS);
+	cmd->SetPipelineState(psoApply);
+
+	u32 idx[16]{};
+	idx[0] = posRt->GetSrvIndex().index;
+	idx[1] = m_cloudShadowTex.GetSrv().index;
+	idx[2] = (mvRt && mvRt->IsValid()) ? mvRt->GetSrvIndex().index : kInvalidSrv;
+	idx[3] = accumRt->GetUavIndex().index;
+	idx[4] = xrDX12::NativePass::SmpLinearClamp().index;
+
+	cmd->SetComputeRoot32BitConstants(0, 16, idx, 0);
+	cmd->SetComputeRootConstantBufferView(1, cbAtmo.gpuAddr);
+	cmd->SetComputeRootConstantBufferView(2, cbCloud.gpuAddr);
+	cmd->Dispatch(DivUp(width, 8u), DivUp(height, 8u), 1u);
+
+	accumRt->TransitionTo(cmd, xrDX12::EResourceState::RenderTarget);
+	dev.FlushBarriers(cmd);
+	return true;
+}
+
+xrDX12::NativePass::SSrvBind CR5PhysicalSky::GetCloudShadowSrv() const
+{
+	return HasCloudShadowsThisFrame()
+		? xrDX12::NativePass::SSrvBind::FromTex2DConst(m_cloudShadowTex)
+		: xrDX12::NativePass::SSrvBind::Null();
 }
 
 xrDX12::NativePass::SSrvBind CR5PhysicalSky::GetTransmittanceSrv() const

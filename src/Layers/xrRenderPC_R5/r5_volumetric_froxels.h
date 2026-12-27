@@ -84,6 +84,8 @@ private:
 		Fvector4 vSunCascadeUVClip;
 		Fvector4 vFroxelV2;
 		Fvector4 vWindFieldOrigin;
+		Fvector4 vCloudShadowU;
+		Fvector4 vCloudShadowV;
 	};
 
 	struct SFroxelLightGPU

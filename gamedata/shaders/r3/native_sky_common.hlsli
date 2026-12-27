@@ -75,6 +75,17 @@ cbuffer SkyCloudCB : register(b2)
     uint4  vCloudParams;       // x = bayerIndex (0..15), y = quality (0..2), z = bakeFace (0..5), w = bakeMipSize
     uint4  vCloudExtra;        // x = stepCount, y = sunSteps, z = legacyWfxSky0Idx, w = legacyWfxSky1Idx
     float4 vCloudExtraF;       // x = legacyEnvWeight, y = wfxStormAnvil [0..1], z = rainDensity [0..1], w = cubeBakeCount
+
+    // Wave 5.3b (Part D.2a): ochre Approaching Storm Fronts & solstice Cloud Shadows
+    float4 vFrontDirWeight;    // xy = wind-aligned front march dir (unit XZ), z = frontPosKm [-18..+18], w = frontBlend [0..1]
+    float4 vFrontState0;       // x = cov0, y = type0, z = rain0, w = densMul0 (outgoing Current[0])
+    float4 vFrontState1;       // x = cov1, y = type1, z = rain1, w = densMul1 (incoming Current[1])
+    float4 vFrontSquall;       // xy = wrapped 16km frontOriginKm (CPU double2), z = squallStrength [0..1], w = wallAnvilBoost [0..1]
+    float4 vCloudShadowU;      // xyz = R * invExtent, w = 0.5 - snappedCx * invExtent (0 when inactive)
+    float4 vCloudShadowV;      // xyz = U * invExtent, w = 0.5 - snappedCy * invExtent (0 when inactive)
+    float4 vCloudShadowAxisX;  // xyz = R (unit world right), w = snappedCx (m)
+    float4 vCloudShadowAxisY;  // xyz = U (unit world up),    w = snappedCy (m)
+    float4 vCloudShadowParams; // x = shadowExtentM, y = shadowStrength [0..1], z = invShadowRes (1/512), w = active (0/1)
 };
 
 // ============================================================================

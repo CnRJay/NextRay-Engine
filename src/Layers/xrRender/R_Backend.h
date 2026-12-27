@@ -348,6 +348,7 @@ public:
 
 #if defined(USE_DX11) || defined(USE_DX12)
 	void override_Texture(shared_str name, ref_texture texture);
+	void clear_override_Texture(shared_str name);
 	void clear_TextureOverrides();
 #endif
 

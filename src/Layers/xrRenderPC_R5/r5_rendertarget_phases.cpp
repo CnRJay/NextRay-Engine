@@ -774,8 +774,9 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 		}
 	}
 
+	const bool usePhysCloudShadow = CR5PhysicalSky::Instance().HasCloudShadowsThisFrame();
 	Fmatrix m_clouds_shadow = Fidentity;
-	if (g_pGamePersistent)
+	if (!usePhysCloudShadow && g_pGamePersistent)
 	{
 		static float w_shift = 0.0f;
 		Fmatrix m_xform;
@@ -858,6 +859,33 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 
 	if (!s_accum_direct->E[sub_phase])
 		return;
+
+	// Suppress legacy scrolling 2D r2_sunmask texture while solstice physical cloud shadows are active
+	// (zero double-darkening, zero mod shader edits; RAII-cleared immediately after render so rain pass stays untouched).
+	struct SSunmaskOverrideGuard
+	{
+		bool active = false;
+		static const shared_str& Key()
+		{
+			static const shared_str k(r2_sunmask);
+			return k;
+		}
+		void Enable(const ref_texture& whiteTex)
+		{
+			if (whiteTex)
+			{
+				RCache.override_Texture(Key(), whiteTex);
+				active = true;
+			}
+		}
+		~SSunmaskOverrideGuard()
+		{
+			if (active)
+				RCache.clear_override_Texture(Key());
+		}
+	} sunmaskGuard;
+	if (usePhysCloudShadow)
+		sunmaskGuard.Enable(GetWhite1x1Texture());
 
 	RCache.set_Geometry(g_combine_cuboid);
 	RCache.set_Element(s_accum_direct->E[sub_phase]);

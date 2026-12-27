@@ -403,8 +403,10 @@ public:
 		Fvector4 vAmbColorRot;
 		Fvector4 vLightningDirIntensity; // xyz = world dir toward bolt (normalized), w = sky-flash envelope (0 when inactive)
 		Fvector4 vLightningColorEnv;     // rgb = flashColor, w = bolt/glint peak envelope (0 when inactive)
+		Fvector4 vCloudShadowU;          // xyz = R * invExtent, w = 0.5 - snappedCx * invExtent (0 when inactive)
+		Fvector4 vCloudShadowV;          // xyz = U * invExtent, w = 0.5 - snappedCy * invExtent (0 when inactive)
 	};
-	static_assert(sizeof(SDxrSceneCB) == 256 && (sizeof(SDxrSceneCB) % 16) == 0,
+	static_assert(sizeof(SDxrSceneCB) == 288 && (sizeof(SDxrSceneCB) % 16) == 0,
 		"SDxrSceneCB must match DxrSceneCBData 16-byte aligned layout");
 
 	xrDX12::SDescriptorIndex GetActiveTlasSrv() const { return m_activeTlasSrv; }
