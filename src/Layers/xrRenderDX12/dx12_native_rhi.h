@@ -142,6 +142,52 @@ namespace xrDX12
 	};
 
 	// ------------------------------------------------------------------------
+	// Cubemap Native Texture (Texture2DArray[6] UAV + TextureCube SRV)
+	// Used for real-time amortized SkyLight radiance & irradiance cubemaps.
+	// ------------------------------------------------------------------------
+	class CDx12NativeTextureCube
+	{
+	public:
+		CDx12NativeTextureCube() = default;
+		~CDx12NativeTextureCube() { Destroy(); }
+
+		CDx12NativeTextureCube(const CDx12NativeTextureCube&) = delete;
+		CDx12NativeTextureCube& operator=(const CDx12NativeTextureCube&) = delete;
+
+		bool Create(const char* name, uint32_t faceSize, DXGI_FORMAT format,
+			uint32_t mipLevels = 1, bool allowUav = true);
+		void Destroy();
+
+		void TransitionTo(ID3D12GraphicsCommandList* cmd, D3D12_RESOURCE_STATES target);
+		void SetTrackedState(D3D12_RESOURCE_STATES state) { m_state = state; }
+
+		bool                   IsValid() const { return m_alloc.IsValid(); }
+		ID3D12Resource*        GetResource() const { return m_alloc.resource; }
+		uint32_t               GetFaceSize() const { return m_faceSize; }
+		uint32_t               GetMipLevels() const { return m_mipLevels; }
+		DXGI_FORMAT            GetFormat() const { return m_format; }
+		D3D12_RESOURCE_STATES  GetState() const { return m_state; }
+		D3D12_RESOURCE_STATES* StatePtr() { return &m_state; }
+
+		SDescriptorIndex       GetCubeSrv() const { return m_cubeSrv; }
+		SDescriptorIndex       GetMipArraySrv(uint32_t mip) const { return (mip < m_mipArraySrvs.size()) ? m_mipArraySrvs[mip] : SDescriptorIndex{}; }
+		SDescriptorIndex       GetMipArrayUav(uint32_t mip = 0) const { return (mip < m_mipArrayUavs.size()) ? m_mipArrayUavs[mip] : SDescriptorIndex{}; }
+		SDx12ResourceHandle*   GetResourceHandle() const { return m_handle; }
+
+	private:
+		SGpuAllocation                m_alloc;
+		uint32_t                      m_faceSize = 0;
+		uint32_t                      m_mipLevels = 1;
+		DXGI_FORMAT                   m_format = DXGI_FORMAT_UNKNOWN;
+		D3D12_RESOURCE_STATES         m_state = D3D12_RESOURCE_STATE_COMMON;
+
+		SDescriptorIndex              m_cubeSrv;
+		std::vector<SDescriptorIndex> m_mipArraySrvs;
+		std::vector<SDescriptorIndex> m_mipArrayUavs;
+		SDx12ResourceHandle*          m_handle = nullptr;
+	};
+
+	// ------------------------------------------------------------------------
 	// Structured / Raw GPU Buffer (Clustered lights, Froxel lights, Histogram)
 	// ------------------------------------------------------------------------
 	class CDx12NativeBuffer
@@ -242,6 +288,30 @@ namespace xrDX12
 			{
 				SSrvBind b;
 				if (t.IsValid()) { b.srv = t.GetSrv(); b.res = t.GetResource(); b.statePtr = t.StatePtr(); }
+				return b;
+			}
+			static SSrvBind FromTexCube(CDx12NativeTextureCube& t)
+			{
+				SSrvBind b;
+				if (t.IsValid()) { b.srv = t.GetCubeSrv(); b.res = t.GetResource(); b.statePtr = t.StatePtr(); }
+				return b;
+			}
+			static SSrvBind FromTexCubeConst(const CDx12NativeTextureCube& t)
+			{
+				SSrvBind b;
+				if (t.IsValid()) { b.srv = t.GetCubeSrv(); b.res = t.GetResource(); }
+				return b;
+			}
+			static SSrvBind FromTex2DConst(const CDx12NativeTexture2D& t)
+			{
+				SSrvBind b;
+				if (t.IsValid()) { b.srv = t.GetSrv(); b.res = t.GetResource(); b.isDepth = t.IsDepth(); }
+				return b;
+			}
+			static SSrvBind FromTex3DConst(const CDx12NativeTexture3D& t)
+			{
+				SSrvBind b;
+				if (t.IsValid()) { b.srv = t.GetSrv(); b.res = t.GetResource(); }
 				return b;
 			}
 			static SSrvBind FromBuffer(CDx12NativeBuffer& buf)

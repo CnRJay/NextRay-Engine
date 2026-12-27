@@ -8,6 +8,7 @@
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_unified_skin.h"
+#include "r5_physical_sky.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -3269,6 +3270,11 @@ bool CDxrManagerDX12::DispatchRayTracedReflections(
 		rainDens = desc.rain_density;
 		envWeight = desc.weight;
 		skyRot = desc.sky_rotation;
+	}
+	if (CR5PhysicalSky::Instance().IsActive() && CR5PhysicalSky::Instance().HasBakedCubemaps())
+	{
+		envWeight = 0.0f;
+		skyRot = 0.0f;
 	}
 
 	const u32 quality = static_cast<u32>(clampr(ps_r5_dxr_quality, 0, 2));

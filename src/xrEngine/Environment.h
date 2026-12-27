@@ -200,6 +200,11 @@ public:
 	float bloom_exposure;
 	float bloom_sky_intensity;
 
+	// Optional per-weather physical sky/cloud overrides (< 0 = auto-derive from .ltx weather parameters)
+	float    phys_cloud_coverage;
+	float    phys_mie_turbidity;
+	Fvector3 phys_ozone_tint;
+
 	// int lens_flare_id;
 	// int tb_id;
 	shared_str lens_flare_id;
@@ -319,6 +324,7 @@ public:
 
 	bool bWFX;
 	float wfx_time;
+	float wfx_total_time;
 	CEnvDescriptor* WFX_end_desc[2];
 
 	EnvVec* CurrentWeather;

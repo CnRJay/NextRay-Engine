@@ -3,6 +3,7 @@
 #include "r5.h"
 #include "r5_console.h"
 #include "r5_upscaler.h"
+#include "r5_physical_sky.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -1495,6 +1496,11 @@ void CNativeGraphics::DispatchSSR(CDx12RenderTarget* posRt, CDx12RenderTarget* d
 		rainDens = desc.rain_density;
 		envWeight = desc.weight;
 		skyRot = desc.sky_rotation;
+	}
+	if (CR5PhysicalSky::Instance().IsActive() && CR5PhysicalSky::Instance().HasBakedCubemaps())
+	{
+		envWeight = 0.0f;
+		skyRot = 0.0f;
 	}
 
 	static const float kSteps[3] = { 16.0f, 28.0f, 44.0f };

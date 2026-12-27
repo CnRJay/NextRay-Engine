@@ -155,6 +155,12 @@ public:
 	void GetFlashState(SLightningFlashState& out) const;
 	void ResetFlash();
 
+	bool IsFlashApplied() const { return flash_applied; }
+	const Fvector3& GetBaseSunDir() const { return base_sun_dir; }
+	const Fvector3& GetBaseSunColor() const { return base_sun_color; }
+	const Fvector3& GetBaseSkyColor() const { return base_sky_color; }
+	const Fvector3& GetBaseFogColor() const { return base_fog_color; }
+
 	shared_str AppendDef(CEnvironment& environment, CInifile* pIni, CInifile* thunderbolts, LPCSTR sect);
 
 private:

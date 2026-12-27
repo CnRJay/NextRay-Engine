@@ -62,6 +62,8 @@ CEnvironment::CEnvironment() :
 {
 	bNeed_re_create_env = FALSE;
 	bWFX = false;
+	wfx_time = 0.f;
+	wfx_total_time = 0.f;
 	Current[0] = 0;
 	Current[1] = 0;
 	CurrentWeather = 0;
@@ -259,6 +261,8 @@ CEnvironment::~CEnvironment()
 void CEnvironment::Invalidate()
 {
 	bWFX = false;
+	wfx_time = 0.f;
+	wfx_total_time = 0.f;
 	Current[0] = 0;
 	Current[1] = 0;
 	if (eff_Rain)eff_Rain->InvalidateState();
@@ -410,6 +414,7 @@ bool CEnvironment::SetWeatherFX(shared_str name)
 		CT->copy(*WFX_end_desc[0]);
 		CT->exec_time = NormalizeTime(CE->exec_time + rewind_tm);
 		wfx_time = TimeDiff(fGameTime, CT->exec_time);
+		wfx_total_time = wfx_time;
 		bWFX = true;
 
 		// sort wfx envs
@@ -441,6 +446,8 @@ bool CEnvironment::StartWeatherFXFromTime(shared_str name, float time)
 		(*it)->exec_time = NormalizeTime((*it)->exec_time - wfx_time + time);
 
 	wfx_time = time;
+	if (wfx_total_time < time)
+		wfx_total_time = time;
 	return true;
 }
 
@@ -448,6 +455,8 @@ void CEnvironment::StopWFX()
 {
 	VERIFY(CurrentCycleName.size());
 	bWFX = false;
+	wfx_time = 0.f;
+	wfx_total_time = 0.f;
 	SetWeather(CurrentCycleName, false);
 	Current[0] = WFX_end_desc[0];
 	Current[1] = WFX_end_desc[1];

@@ -600,6 +600,139 @@ namespace xrDX12
 	}
 
 	// ========================================================================
+	// CDx12NativeTextureCube (Texture2DArray[6] UAV + TextureCube SRV)
+	// ========================================================================
+	bool CDx12NativeTextureCube::Create(const char* name, uint32_t faceSize, DXGI_FORMAT format,
+		uint32_t mipLevels, bool allowUav)
+	{
+		Destroy();
+
+		auto& dev = CDx12Device::Instance();
+		ID3D12Device* d3d = dev.GetDevice();
+		if (!d3d || faceSize == 0)
+			return false;
+
+		m_faceSize = faceSize;
+		m_mipLevels = std::max(mipLevels, 1u);
+		m_format = format;
+
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		desc.Width = faceSize;
+		desc.Height = faceSize;
+		desc.DepthOrArraySize = 6;
+		desc.MipLevels = static_cast<UINT16>(m_mipLevels);
+		desc.Format = format;
+		desc.SampleDesc.Count = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		desc.Flags = allowUav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+
+		m_state = D3D12_RESOURCE_STATE_COMMON;
+		wchar_t wname[128]{};
+		if (name)
+			MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 127);
+
+		if (!CDx12Allocator::Instance().CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, m_state, nullptr, m_alloc, wname))
+			return false;
+
+		auto& srvHeap = dev.GetSrvUavHeap();
+
+		// Full-chain TextureCube SRV
+		m_cubeSrv = srvHeap.Allocate();
+		if (m_cubeSrv.IsValid())
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+			sd.Format = format;
+			sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+			sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			sd.TextureCube.MostDetailedMip = 0;
+			sd.TextureCube.MipLevels = m_mipLevels;
+			sd.TextureCube.ResourceMinLODClamp = 0.0f;
+			srvHeap.WriteSrv(d3d, m_cubeSrv.index, m_alloc.resource, &sd);
+		}
+
+		// Per-mip Texture2DArray[6] SRVs (for compute mipmap downsample)
+		m_mipArraySrvs.resize(m_mipLevels);
+		for (uint32_t m = 0; m < m_mipLevels; ++m)
+		{
+			m_mipArraySrvs[m] = srvHeap.Allocate();
+			if (m_mipArraySrvs[m].IsValid())
+			{
+				D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = format;
+				sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+				sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				sd.Texture2DArray.MostDetailedMip = m;
+				sd.Texture2DArray.MipLevels = 1;
+				sd.Texture2DArray.FirstArraySlice = 0;
+				sd.Texture2DArray.ArraySize = 6;
+				srvHeap.WriteSrv(d3d, m_mipArraySrvs[m].index, m_alloc.resource, &sd);
+			}
+		}
+
+		// Per-mip RWTexture2DArray[6] UAVs
+		if (allowUav)
+		{
+			m_mipArrayUavs.resize(m_mipLevels);
+			for (uint32_t m = 0; m < m_mipLevels; ++m)
+			{
+				m_mipArrayUavs[m] = srvHeap.Allocate();
+				if (m_mipArrayUavs[m].IsValid())
+				{
+					D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+					ud.Format = format;
+					ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+					ud.Texture2DArray.MipSlice = m;
+					ud.Texture2DArray.FirstArraySlice = 0;
+					ud.Texture2DArray.ArraySize = 6;
+					srvHeap.WriteUav(d3d, m_mipArrayUavs[m].index, m_alloc.resource, nullptr, &ud);
+				}
+			}
+		}
+
+		m_handle = SDx12ResourceHandle::FromPersistentSrv(m_cubeSrv, m_alloc.resource, faceSize, faceSize, format);
+		return m_cubeSrv.IsValid();
+	}
+
+	void CDx12NativeTextureCube::Destroy()
+	{
+		if (m_handle)
+		{
+			m_handle->persistentSrv = {};
+			m_handle->persistentRes = nullptr;
+			m_handle->Release();
+			m_handle = nullptr;
+		}
+
+		auto& dev = CDx12Device::Instance();
+		const uint64_t retireFence = dev.GetCurrentFrameFenceTarget();
+		auto& srvHeap = dev.GetSrvUavHeap();
+
+		if (m_cubeSrv.IsValid()) { srvHeap.FreeDeferred(m_cubeSrv, retireFence); m_cubeSrv = {}; }
+		for (auto& s : m_mipArraySrvs)
+			if (s.IsValid()) srvHeap.FreeDeferred(s, retireFence);
+		m_mipArraySrvs.clear();
+		for (auto& u : m_mipArrayUavs)
+			if (u.IsValid()) srvHeap.FreeDeferred(u, retireFence);
+		m_mipArrayUavs.clear();
+
+		if (m_alloc.IsValid())
+			CDx12Allocator::Instance().DeferRelease(m_alloc, retireFence);
+
+		m_faceSize = 0;
+		m_mipLevels = 1;
+		m_state = D3D12_RESOURCE_STATE_COMMON;
+	}
+
+	void CDx12NativeTextureCube::TransitionTo(ID3D12GraphicsCommandList* cmd, D3D12_RESOURCE_STATES target)
+	{
+		if (!cmd || !m_alloc.resource || m_state == target)
+			return;
+		CDx12Device::Instance().QueueTransition(cmd, m_alloc.resource, m_state, target, false, false);
+		m_state = target;
+	}
+
+	// ========================================================================
 	// CDx12NativeBuffer
 	// ========================================================================
 	bool CDx12NativeBuffer::CreateStructured(const char* name, uint32_t elementCount, uint32_t strideBytes, bool allowUav)

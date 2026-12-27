@@ -273,6 +273,7 @@ namespace xrDX12
 		m_height = 0;
 		m_mipLevels = 1;
 		m_format = DXGI_FORMAT_UNKNOWN;
+		m_isCube = false;
 	}
 
 	bool CDx12Texture::InitFromUploadedResource(SGpuAllocation& alloc, uint32_t width, uint32_t height, uint32_t mipLevels, DXGI_FORMAT fmt)
@@ -1164,6 +1165,7 @@ namespace xrDX12
 		m_height = effHeight;
 		m_mipLevels = mipCount;
 		m_format = fmt;
+		m_isCube = isCube;
 		m_state = EResourceState::ShaderResourceAll;
 		return true;
 	}

@@ -87,6 +87,8 @@ void CTexture::surface_set(ID3DBaseTexture* surf)
 			m_pSRView = xrDX12::SDx12SrvView::FromRenderTarget(pSurface->renderTarget, false);
 		else if (pSurface->texture)
 			m_pSRView = xrDX12::SDx12SrvView::FromTexture(pSurface->texture);
+		else if (pSurface->persistentSrv.IsValid())
+			m_pSRView = xrDX12::SDx12SrvView::FromPersistentSrv(pSurface->persistentSrv);
 	}
 
 	// Invalidate RCache texture slots referencing this wrapper (e.g. t_LUM_src/dest, t_envmap_0/1, tsky0/1)

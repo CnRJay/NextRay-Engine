@@ -12,6 +12,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_native_shells.h"
 #include "r5_rt_rain.h"
 #include "r5_visor_rain.h"
+#include "r5_physical_sky.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -1725,10 +1726,18 @@ void CRenderTarget::SyncLiveEnvmapsForDxr()
 	if (!g_pGamePersistent)
 		return;
 	CEnvDescriptorMixer& envdesc = *g_pGamePersistent->Environment().CurrentEnv;
-	if (envdesc.m_pDescriptorMixer)
+	CR5PhysicalSky::SResolvedEnvCubemaps resolvedSky;
+	const bool useBakedCubes = CR5PhysicalSky::Instance().ResolveActiveEnvCubemaps(resolvedSky);
+	if (useBakedCubes)
+	{
+		if (t_envmap_0) t_envmap_0->surface_set(resolvedSky.irr0);
+		if (t_envmap_1) t_envmap_1->surface_set(resolvedSky.irr1);
+	}
+	else if (envdesc.m_pDescriptorMixer)
 	{
 		auto& envdescren = *reinterpret_cast<dxEnvDescriptorMixerRender*>(&*envdesc.m_pDescriptorMixer);
-		const STextureList& env_textures = envdescren.sky_r_textures_env;
+		const STextureList& env_textures = (CRenderThread::IsOnRenderThread() && envdescren.rt_snapshot_valid)
+			? envdescren.rt_sky_r_textures_env : envdescren.sky_r_textures_env;
 		if (env_textures.size() >= 1 && env_textures[0].second && !env_textures[0].second->IsLoaded())
 			env_textures[0].second->Load();
 		if (env_textures.size() >= 2 && env_textures[1].second && !env_textures[1].second->IsLoaded())
@@ -1773,9 +1782,18 @@ void CRenderTarget::SyncLiveEnvmapsForDxr()
 		powf(_max(envdesc.ambient.z * 2.0f, minamb) * ambMul, 2.2f)
 	};
 
-	CDxrManagerDX12::Instance().SetEnvironmentLighting(
-		texSrvBind(t_envmap_0), texSrvBind(t_envmap_1),
-		envdesc.weight, envColLin, ambColLin, envdesc.sky_rotation);
+	if (useBakedCubes)
+	{
+		CDxrManagerDX12::Instance().SetEnvironmentLighting(
+			resolvedSky.irrSrv0, resolvedSky.irrSrv1,
+			resolvedSky.envWeight, envColLin, ambColLin, resolvedSky.skyRot);
+	}
+	else
+	{
+		CDxrManagerDX12::Instance().SetEnvironmentLighting(
+			texSrvBind(t_envmap_0), texSrvBind(t_envmap_1),
+			envdesc.weight, envColLin, ambColLin, envdesc.sky_rotation);
+	}
 }
 
 void CRenderTarget::phase_combine()
@@ -2007,7 +2025,7 @@ void CRenderTarget::phase_combine()
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
 
-	// 1. Skybox & Clouds (pin SVP sky to Main tonemap under NVG so scope clouds match eye view)
+	// 1. Skybox & Clouds (Wave 5.3a 2-Mode Physical UE5 Atmosphere + 3D Clouds, or Legacy Skybox)
 	if (g_pGamePersistent)
 	{
 		extern Fvector4 ps_dev_param_8;
@@ -2018,8 +2036,45 @@ void CRenderTarget::phase_combine()
 		if (svp_nvg_sky)
 			t_LUM_dest->surface_set(RImplementation.TargetMain->rt_LUM_pool[0]->pSurface);
 
-		g_pGamePersistent->Environment().RenderSky();
-		g_pGamePersistent->Environment().RenderClouds();
+		auto& physSky = CR5PhysicalSky::Instance();
+		const bool skipLegacySky = physSky.ShouldSkipLegacySkybox();
+		const bool blendLegacyWfx = physSky.ShouldBlendLegacyWfxSkybox();
+
+		if (!skipLegacySky)
+		{
+			g_pGamePersistent->Environment().RenderSky();
+			if (!blendLegacyWfx)
+				g_pGamePersistent->Environment().RenderClouds();
+		}
+
+		if ((skipLegacySky || blendLegacyWfx) && gen0Rt && posRt)
+		{
+			auto* skyTmRt = svp_nvg_sky ? rtPtr(RImplementation.TargetMain->rt_LUM_pool[0]) : lum0Rt;
+			xrDX12::CDx12RenderTarget* skyDsvRt = nullptr;
+			bool skyUseSwapDsv = false;
+			if (baseZB == HW.secret_pBaseZB)
+				skyUseSwapDsv = true;
+			else if (isMain && rt_scaledDepth && baseZB == rt_scaledDepth->pZRT)
+				skyDsvRt = rtPtr(rt_scaledDepth);
+			else if (!isMain && rt_baseZB && baseZB == rt_baseZB->pZRT)
+				skyDsvRt = rtPtr(rt_baseZB);
+
+			if (!physSky.RenderSkyAndClouds(gen0Rt, posRt, skyTmRt, skyDsvRt, skyUseSwapDsv, Width, Height, svp_pass) && skipLegacySky)
+			{
+				// Safety fallback if physical sky composite could not run
+				u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, baseZB);
+				RCache.set_CullMode(CULL_NONE);
+				RCache.set_Stencil(FALSE);
+				g_pGamePersistent->Environment().RenderSky();
+				g_pGamePersistent->Environment().RenderClouds();
+			}
+			else
+			{
+				u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, baseZB);
+				RCache.set_CullMode(CULL_NONE);
+				RCache.set_Stencil(FALSE);
+			}
+		}
 
 		if (svp_nvg_sky && rt_LUM_pool[1] && rt_LUM_pool[1]->pSurface)
 			t_LUM_dest->surface_set(rt_LUM_pool[1]->pSurface);
@@ -2077,16 +2132,24 @@ void CRenderTarget::phase_combine()
 			sundir.set(L_dir.x, L_dir.y, L_dir.z, 0.0f);
 		}
 
-		// Bind live environment cubemaps (force lazy-load if deferred during level_Load)
-		if (envdesc.m_pDescriptorMixer)
+		// Bind live environment cubemaps (Site 3 of 4: ResolveActiveEnvCubemaps prevents clobbering back to .dds cubes!)
+		CR5PhysicalSky::SResolvedEnvCubemaps resolvedCombineEnv;
+		if (CR5PhysicalSky::Instance().ResolveActiveEnvCubemaps(resolvedCombineEnv))
+		{
+			if (t_envmap_0) t_envmap_0->surface_set(resolvedCombineEnv.irr0);
+			if (t_envmap_1) t_envmap_1->surface_set(resolvedCombineEnv.irr1);
+			envclr.w = resolvedCombineEnv.envWeight;
+		}
+		else if (envdesc.m_pDescriptorMixer)
 		{
 			auto& envdescren = *reinterpret_cast<dxEnvDescriptorMixerRender*>(&*envdesc.m_pDescriptorMixer);
-			const STextureList& sky_textures = envdescren.sky_r_textures;
+			const bool useRtSnap = CRenderThread::IsOnRenderThread() && envdescren.rt_snapshot_valid;
+			const STextureList& sky_textures = useRtSnap ? envdescren.rt_sky_r_textures : envdescren.sky_r_textures;
 			if (sky_textures.size() >= 1 && sky_textures[0].second && !sky_textures[0].second->IsLoaded())
 				sky_textures[0].second->Load();
 			if (sky_textures.size() >= 2 && sky_textures[1].second && !sky_textures[1].second->IsLoaded())
 				sky_textures[1].second->Load();
-			const STextureList& env_textures = envdescren.sky_r_textures_env;
+			const STextureList& env_textures = useRtSnap ? envdescren.rt_sky_r_textures_env : envdescren.sky_r_textures_env;
 			if (env_textures.size() >= 1 && env_textures[0].second && !env_textures[0].second->IsLoaded())
 				env_textures[0].second->Load();
 			if (env_textures.size() >= 2 && env_textures[1].second && !env_textures[1].second->IsLoaded())
@@ -2176,9 +2239,16 @@ void CRenderTarget::phase_combine()
 		if (hasWgiIbl)
 			wgiCb = xrDX12::NativePass::UploadCB(&wgiSrc->GetSpecFallbackCB(), sizeof(CNativeWorldGI::SWgiSpecFallbackCB));
 
+		// Site 4 of 4: ResolveActiveEnvCubemaps prevents SSR/DXR Reflections from bypassing to legacy rt_sky_r_textures
 		auto ssrEnv0 = texSrvBind(t_envmap_0);
 		auto ssrEnv1 = texSrvBind(t_envmap_1);
-		if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv && g_pGamePersistent->Environment().CurrentEnv->m_pDescriptorMixer)
+		CR5PhysicalSky::SResolvedEnvCubemaps resolvedSsrEnv;
+		if (CR5PhysicalSky::Instance().ResolveActiveEnvCubemaps(resolvedSsrEnv))
+		{
+			ssrEnv0 = resolvedSsrEnv.skySrv0;
+			ssrEnv1 = resolvedSsrEnv.skySrv1;
+		}
+		else if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv && g_pGamePersistent->Environment().CurrentEnv->m_pDescriptorMixer)
 		{
 			auto& envdescren = *reinterpret_cast<dxEnvDescriptorMixerRender*>(&*g_pGamePersistent->Environment().CurrentEnv->m_pDescriptorMixer);
 			const STextureList& sky_textures = (CRenderThread::IsOnRenderThread() && envdescren.rt_snapshot_valid)

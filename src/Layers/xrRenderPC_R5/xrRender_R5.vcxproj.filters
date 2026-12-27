@@ -52,6 +52,7 @@
     <ClInclude Include="r5_rain_bake.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_rt_rain.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_visor_rain.h"><Filter>R5 Renderer</Filter></ClInclude>
+    <ClInclude Include="r5_physical_sky.h"><Filter>R5 Renderer</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\xrRenderDX12\dx12_allocator.cpp"><Filter>DX12 Core</Filter></ClCompile>
@@ -98,6 +99,7 @@
     <ClCompile Include="r5_rain_bake.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_rt_rain.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_visor_rain.cpp"><Filter>R5 Renderer</Filter></ClCompile>
+    <ClCompile Include="r5_physical_sky.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="..\..\3rd party\D3D12MA\D3D12MemAlloc.cpp"><Filter>3rd Party</Filter></ClCompile>
     <ClCompile Include="..\..\3rd party\imgui\backends\imgui_impl_dx12.cpp"><Filter>3rd Party</Filter></ClCompile>
   </ItemGroup>
