@@ -18,6 +18,7 @@ protected:
 	virtual void UpdateWorkload(u32 dt);
 	virtual u32 GetZoneLightVfxTag() const override { return IRender_Light::VFX_TAG_CAMPFIRE; }
 	virtual u32 GetGravLensKind() const override { return u32(-1); }
+	virtual bool FillVolumetricFireEmitter(SVolFireEmitterData& outEmitter) override;
 
 public:
 	CZoneCampfire();

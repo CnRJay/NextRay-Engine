@@ -112,6 +112,8 @@ void CLevel::remove_objects()
 
 	g_pGamePersistent->destroy_particles(false);
 	CCustomZone::ClearGravZoneRegistry();
+	CCustomZone::ClearFireZoneRegistry();
+	g_pGamePersistent->ClearVolumetricVfx();
 
 	//.	xr_delete									(m_seniority_hierarchy_holder);
 	//.	m_seniority_hierarchy_holder				= xr_new<CSeniorityHierarchyHolder>();

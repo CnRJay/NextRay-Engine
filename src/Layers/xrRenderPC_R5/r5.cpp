@@ -17,6 +17,7 @@
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_volumetric_vfx.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
@@ -410,6 +411,7 @@ void CRender::destroy()
 	CR5PhysicalSky::Instance().Destroy();
 	CR5EpipolarShafts::Instance().Destroy();
 	CR5GravLensing::Instance().Destroy();
+	CR5VolumetricVfx::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
@@ -470,6 +472,7 @@ void CRender::reset_begin()
 	CR5PhysicalSky::Instance().OnDeviceReset();
 	CR5EpipolarShafts::Instance().OnDeviceReset();
 	CR5GravLensing::Instance().OnDeviceReset();
+	CR5VolumetricVfx::Instance().OnDeviceReset();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();

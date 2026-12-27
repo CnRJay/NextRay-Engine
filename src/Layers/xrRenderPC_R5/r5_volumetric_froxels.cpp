@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "r5_volumetric_froxels.h"
 #include "r5.h"
+#include "r5_console.h"
 #include "r5_dxr.h"
 #include "r5_physical_sky.h"
 #include "../xrRenderDX12/dx12_device.h"
@@ -554,6 +555,8 @@ uint64_t CVolumetricFroxels::DispatchVolumePasses(
 		m_lightBuf.UploadData(directCmd, dev.GetFrameIndex(), m_collectedLights.data(), numLights * sizeof(SFroxelLightGPU));
 
 	m_cbData.vCascadeAndLights.z = float(numLights);
+	// Reset cascadeIndex slot before froxel_inject: 1.0 enables opt-in legacy orange-color heuristic for untagged mod lights
+	m_cbData.vSunCascadeUVClip.z = (ps_r5_vfx_legacy_fire_heuristic != 0) ? 1.0f : 0.0f;
 	if (windFieldSrv.srv.IsValid() && windOriginParams.z > 1.0f)
 		m_cbData.vWindFieldOrigin.set(windOriginParams.x, windOriginParams.y, 1.0f / windOriginParams.z, 1.0f);
 	else

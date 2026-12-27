@@ -739,6 +739,14 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.grav_anomaly_count = g_pGamePersistent->CopyGravAnomalies(
 			m_rt_env.grav_anomalies, SRenderEnvSnapshot::kMaxGravAnomalies);
 
+		// Capture active volumetric VFX snapshots once per snapshot window (Wave 5.3e / Part D.4)
+		m_rt_env.vol_explosion_count = g_pGamePersistent->CopyVolExplosions(
+			m_rt_env.vol_explosions, SRenderEnvSnapshot::kMaxVolExplosions);
+		m_rt_env.vol_fire_emitter_count = g_pGamePersistent->CopyVolFireEmitters(
+			m_rt_env.vol_fire_emitters, SRenderEnvSnapshot::kMaxVolFireEmitters);
+		m_rt_env.vol_brush_fire_count = g_pGamePersistent->CopyVolBrushFires(
+			m_rt_env.vol_brush_fires, SRenderEnvSnapshot::kMaxVolBrushFires);
+
 		m_rt_env.valid = true;
 	}
 	else
@@ -747,6 +755,9 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.grass_trail_frame = u32(-1);
 		m_rt_env.physical_shell_count = 0;
 		m_rt_env.grav_anomaly_count = 0;
+		m_rt_env.vol_explosion_count = 0;
+		m_rt_env.vol_fire_emitter_count = 0;
+		m_rt_env.vol_brush_fire_count = 0;
 		m_rt_env.lightning = SLightningFlashState{};
 		m_rt_env.valid = false;
 	}

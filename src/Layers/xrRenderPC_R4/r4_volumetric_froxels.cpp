@@ -8,6 +8,7 @@
 #include "../xrRender/xrRender_console.h"
 #include <d3dcompiler.h>
 #include <algorithm>
+#include <cstring>
 
 namespace
 {
@@ -679,6 +680,13 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 			item.gpu.dirCone.set(0.f, -1.f, 0.f, -2.0f);
 			item.gpu.spotParams.set(1.0f, volScale * 2.4f, 0.0f, 0.0f);
 		}
+		// DX11/DX12 parity (Wave 5.3e / Part D.4): pack 4-bit VFX light tags into spotParams.w
+		u32 tagBits = 0u;
+		const u32 vfx = L->rt_vfx_tags();
+		if (vfx & IRender_Light::VFX_TAG_CAMPFIRE)  tagBits |= 2u;
+		if (vfx & IRender_Light::VFX_TAG_EXPLOSION) tagBits |= 4u;
+		if (vfx & IRender_Light::VFX_TAG_BURNER)    tagBits |= 8u;
+		std::memcpy(&item.gpu.spotParams.w, &tagBits, sizeof(u32));
 		candidates.push_back(item);
 	};
 
@@ -719,6 +727,7 @@ void CVolumetricFroxels::DispatchVolumePasses(ID3D11ShaderResourceView* windFiel
 	}
 
 	m_cbData.vCascadeAndLights.z = float(numLights);
+	m_cbData.vSunCascadeUVClip.z = 0.0f; // Explicitly clear cascadeIndex before froxel_inject (0 = explicit 4-bit VFX tags)
 	if (windFieldSrv && windOriginParams.z > 1.0f)
 		m_cbData.vWindFieldOrigin.set(windOriginParams.x, windOriginParams.y, 1.0f / windOriginParams.z, 1.0f);
 	else

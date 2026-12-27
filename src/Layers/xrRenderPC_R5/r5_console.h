@@ -76,5 +76,11 @@ extern int ps_r5_grav_lensing;
 extern int ps_r5_anomaly_lens_steps;
 extern float ps_r5_grav_lensing_strength;
 extern float ps_r5_grav_lensing_chroma;
+extern int ps_r5_vfx_volumetric_mode;
+extern int ps_r5_volumetric_explosions;
+extern int ps_r5_volumetric_fire;
+extern int ps_r5_brush_fire;
+extern float ps_r5_brush_fire_quench;
+extern int ps_r5_vfx_legacy_fire_heuristic;
 
 void xrRenderR5_initconsole();

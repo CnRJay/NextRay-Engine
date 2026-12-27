@@ -19,6 +19,7 @@
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_volumetric_vfx.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -691,6 +692,7 @@ void CRender::EnsureMainRenderScale()
 	CRainSystemDX12::Instance().OnResize();
 	CVisorRainDX12::Instance().OnResize();
 	CR5GravLensing::Instance().OnResize();
+	CR5VolumetricVfx::Instance().OnResize();
 	xr_delete(TargetMain);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
 	if (TargetSVP)

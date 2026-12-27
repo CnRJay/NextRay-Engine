@@ -229,6 +229,52 @@ struct SGravAnomalyData
 static_assert(sizeof(SGravAnomalyData) == 32, "SGravAnomalyData must be 32 bytes");
 #endif
 
+#ifndef SVOLEXPLOSIONDATA_DEFINED
+#define SVOLEXPLOSIONDATA_DEFINED
+struct SVolExplosionData
+{
+	Fvector pos;
+	float   blastRadius;
+	Fvector normal;
+	float   ageSec;
+	float   durationSec;
+	float   intensity;
+	u32     flags;     // bit 0: allowAirburst, bit 1: isIncendiary
+	u32     seed;
+};
+static_assert(sizeof(SVolExplosionData) == 48, "SVolExplosionData must be 48 bytes");
+#endif
+
+#ifndef SVOLFIREEMITTERDATA_DEFINED
+#define SVOLFIREEMITTERDATA_DEFINED
+struct SVolFireEmitterData
+{
+	Fvector pos;       // physical flame base in logs / ground (below m_fIdleLightHeight)
+	float   radius;
+	float   height;
+	float   intensity;
+	u32     kind;      // 0 = Campfire, 1 = Burner idle/awaking, 2 = Burner blowout
+	u32     seed;
+};
+static_assert(sizeof(SVolFireEmitterData) == 32, "SVolFireEmitterData must be 32 bytes");
+#endif
+
+#ifndef SVOLBRUSHFIREPATCHDATA_DEFINED
+#define SVOLBRUSHFIREPATCHDATA_DEFINED
+struct SVolBrushFirePatchData
+{
+	Fvector pos;
+	float   radius;
+	Fvector normal;
+	float   ageSec;
+	float   fuel;
+	float   rainQuench;
+	u32     flags;     // bit 0: skyOpen
+	u32     seed;
+};
+static_assert(sizeof(SVolBrushFirePatchData) == 48, "SVolBrushFirePatchData must be 48 bytes");
+#endif
+
 #ifndef SLIGHTNINGFLASHSTATE_DEFINED
 #define SLIGHTNINGFLASHSTATE_DEFINED
 struct SLightningFlashState
@@ -720,6 +766,16 @@ public:
 		static constexpr u32 kMaxGravAnomalies = 32;
 		SGravAnomalyData grav_anomalies[kMaxGravAnomalies]{};
 		u32 grav_anomaly_count = 0;
+
+		static constexpr u32 kMaxVolExplosions   = 16;
+		static constexpr u32 kMaxVolFireEmitters = 32;
+		static constexpr u32 kMaxVolBrushFires   = 32;
+		SVolExplosionData      vol_explosions[kMaxVolExplosions]{};
+		u32                    vol_explosion_count = 0;
+		SVolFireEmitterData    vol_fire_emitters[kMaxVolFireEmitters]{};
+		u32                    vol_fire_emitter_count = 0;
+		SVolBrushFirePatchData vol_brush_fires[kMaxVolBrushFires]{};
+		u32                    vol_brush_fire_count = 0;
 
 		SLightningFlashState lightning{};
 	};

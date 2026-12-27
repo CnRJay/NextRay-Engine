@@ -109,6 +109,30 @@ bool CZoneCampfire::is_on()
 	return m_turned_on;
 }
 
+bool CZoneCampfire::FillVolumetricFireEmitter(SVolFireEmitterData& outEmitter)
+{
+	// Strictly require lit & active campfire so unlit campfires NEVER render volumetric fire
+	if (!m_turned_on || !IsEnabled() || getDestroy())
+		return false;
+
+	float k = 1.0f;
+	if (m_turn_time > Device.dwTimeGlobal)
+	{
+		k = 1.0f - clampr(float(m_turn_time - Device.dwTimeGlobal) / float(OVL_TIME), 0.0f, 1.0f);
+		k = clampr(k, 0.08f, 1.0f);
+	}
+
+	// Anchor strictly at physical flame base inside the logs (Position()), NOT lifted by m_fIdleLightHeight!
+	outEmitter.pos = Position();
+	outEmitter.pos.y += 0.06f;
+	outEmitter.radius = clampr(0.42f + m_fIdleLightRange * 0.025f, 0.42f, 0.82f);
+	outEmitter.height = clampr(0.95f + m_fIdleLightRange * 0.045f, 0.95f, 1.55f) * (0.35f + 0.65f * k);
+	outEmitter.intensity = 1.15f * k;
+	outEmitter.kind = 0u;
+	outEmitter.seed = (u32(ID()) * 2654435761u) ^ 0x43414D50u;
+	return true;
+}
+
 void CZoneCampfire::shedule_Update(u32 dt)
 {
 	if (!IsEnabled() && m_turn_time)

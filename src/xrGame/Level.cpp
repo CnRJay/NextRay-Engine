@@ -1374,6 +1374,16 @@ void CLevel::OnFrame()
 	// Wave 5.3d: Gravitational anomaly snapshot publish for post-upscale lensing
 	CCustomZone::PublishActiveGravAnomalies();
 
+	// Wave 5.3e (Part D.4): Lit campfire/burner fire emitters + explosion & brush-fire lifecycle tick
+	CCustomZone::PublishActiveFireEmitters();
+	if (!Device.Paused() && g_pGamePersistent)
+	{
+		float rainDensity = 0.0f;
+		if (g_pGamePersistent->pEnvironment && g_pGamePersistent->Environment().CurrentEnv)
+			rainDensity = g_pGamePersistent->Environment().CurrentEnv->rain_density;
+		g_pGamePersistent->TickVolumetricVfx(Device.fTimeDelta, rainDensity);
+	}
+
 	// Inherited update
 	inherited::OnFrame();
 #if XRCORE_PROFILER == PROFILER_OPTICK

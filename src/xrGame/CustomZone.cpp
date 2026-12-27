@@ -27,6 +27,7 @@ extern Fvector4 ps_ssfx_int_grass_params_1;
 namespace
 {
 	xr_vector<CCustomZone*> s_gravLensZones;
+	xr_vector<CCustomZone*> s_fireZones;
 
 	void RegisterGravLensZone(CCustomZone* zone)
 	{
@@ -43,6 +44,24 @@ namespace
 		{
 			*it = s_gravLensZones.back();
 			s_gravLensZones.pop_back();
+		}
+	}
+
+	void RegisterFireZone(CCustomZone* zone)
+	{
+		if (!zone)
+			return;
+		if (std::find(s_fireZones.begin(), s_fireZones.end(), zone) == s_fireZones.end())
+			s_fireZones.push_back(zone);
+	}
+
+	void UnregisterFireZone(CCustomZone* zone)
+	{
+		auto it = std::find(s_fireZones.begin(), s_fireZones.end(), zone);
+		if (it != s_fireZones.end())
+		{
+			*it = s_fireZones.back();
+			s_fireZones.pop_back();
 		}
 	}
 }
@@ -98,6 +117,11 @@ CCustomZone::~CCustomZone(void)
 	{
 		UnregisterGravLensZone(this);
 		m_registeredGravLens = false;
+	}
+	if (m_registeredFireZone)
+	{
+		UnregisterFireZone(this);
+		m_registeredFireZone = false;
 	}
 	if (grassbender_id > 0 && grassbender_id < 16)
 		g_pGamePersistent->GrassBendersRemoveByIndex(grassbender_id);
@@ -488,6 +512,12 @@ BOOL CCustomZone::net_Spawn(CSE_Abstract* DC)
 		RegisterGravLensZone(this);
 		m_registeredGravLens = true;
 	}
+	if (!g_dedicated_server &&
+		(lightVfxTag == IRender_Light::VFX_TAG_CAMPFIRE || lightVfxTag == IRender_Light::VFX_TAG_BURNER))
+	{
+		RegisterFireZone(this);
+		m_registeredFireZone = true;
+	}
 	return (TRUE);
 }
 
@@ -497,6 +527,11 @@ void CCustomZone::net_Destroy()
 	{
 		UnregisterGravLensZone(this);
 		m_registeredGravLens = false;
+	}
+	if (m_registeredFireZone)
+	{
+		UnregisterFireZone(this);
+		m_registeredFireZone = false;
 	}
 
 	StopIdleParticles();
@@ -1380,6 +1415,47 @@ void CCustomZone::OnStateSwitch(EZoneState new_state)
 	if (new_state == eZoneStateAwaking)
 		PlayAwakingParticles();
 
+	// Wave 5.3e (Part D.4): Burner blowout ignites a localized ground-snapped rain-quenched brush fire patch
+	if (new_state == eZoneStateBlowout && m_eZoneState != eZoneStateBlowout &&
+		!g_dedicated_server && g_pGamePersistent &&
+		GetZoneLightVfxTag() == IRender_Light::VFX_TAG_BURNER)
+	{
+		Fvector downOrigin = Position();
+		downOrigin.y += 0.35f;
+		collide::rq_result rqDown;
+		if (Level().ObjectSpace.RayPick(downOrigin, Fvector().set(0.0f, -1.0f, 0.0f), 4.35f, collide::rqtStatic, rqDown, NULL))
+		{
+			Fvector groundPos = downOrigin;
+			groundPos.y -= rqDown.range;
+			Fvector groundNorm = { 0.0f, 1.0f, 0.0f };
+			if (!rqDown.O && rqDown.element >= 0)
+			{
+				const Fvector* pVerts = Level().ObjectSpace.GetStaticVerts();
+				const CDB::TRI* pTris = Level().ObjectSpace.GetStaticTris();
+				if (pVerts && pTris)
+				{
+					const CDB::TRI* pTri = pTris + rqDown.element;
+					groundNorm.mknormal(pVerts[pTri->verts[0]], pVerts[pTri->verts[1]], pVerts[pTri->verts[2]]);
+					if (groundNorm.y < 0.0f)
+						groundNorm.invert();
+				}
+			}
+			if (groundNorm.y >= 0.45f)
+			{
+				Fvector skyOrigin = groundPos;
+				skyOrigin.y += 0.35f;
+				collide::rq_result rqSky;
+				const BOOL roofHit = Level().ObjectSpace.RayPick(
+					skyOrigin, Fvector().set(0.0f, 1.0f, 0.0f), 60.0f, collide::rqtStatic, rqSky, NULL);
+				const bool skyOpen = !roofHit;
+				const float patchR = clampr(Radius() * 0.85f, 1.4f, 3.2f);
+				const float patchLife = 8.0f + float((ID() ^ Device.dwFrame) & 7u) * 0.55f;
+				const u32 patchSeed = (u32(ID()) * 2654435761u) ^ (Device.dwTimeGlobal * 2246822519u) ^ 0x4255524Eu;
+				g_pGamePersistent->PushVolBrushFire(groundPos, groundNorm, patchR, patchLife, skyOpen, patchSeed);
+			}
+		}
+	}
+
 	m_eZoneState = new_state;
 	m_iPreviousStateTime = m_iStateTime = 0;
 };
@@ -1968,4 +2044,132 @@ void CCustomZone::PublishActiveGravAnomalies()
 		publishBuf[i] = s_candidates[i].data;
 
 	g_pGamePersistent->PublishGravAnomalies(publishBuf, outCount);
+}
+
+bool CCustomZone::FillVolumetricFireEmitter(SVolFireEmitterData& outEmitter)
+{
+	if (getDestroy() || !IsEnabled() || m_eZoneState == eZoneStateDisabled)
+		return false;
+	if (GetZoneLightVfxTag() != IRender_Light::VFX_TAG_BURNER)
+		return false;
+
+	float radius = 0.0f;
+	float height = 0.0f;
+	float intensity = 0.0f;
+	u32 kind = 1u;
+
+	switch (m_eZoneState)
+	{
+	case eZoneStateBlowout:
+		kind = 2u;
+		radius = clampr(Radius() * 0.48f, 0.55f, 1.35f);
+		height = clampr(2.6f + Radius() * 0.45f, 2.4f, 4.2f);
+		intensity = 1.85f;
+		break;
+	case eZoneStateAwaking:
+		kind = 1u;
+		radius = clampr(Radius() * 0.36f, 0.42f, 0.95f);
+		height = 1.45f;
+		intensity = 0.85f;
+		break;
+	case eZoneStateAccumulate:
+		kind = 1u;
+		radius = clampr(Radius() * 0.30f, 0.36f, 0.80f);
+		height = 1.05f;
+		intensity = 0.45f;
+		break;
+	case eZoneStateIdle:
+		// Only emit subtle pilot embers on burners that already have an active idle light
+		// so stealth Zharka anomalies stay visually hidden until triggered.
+		if (!m_pIdleLight || !m_pIdleLight->get_active())
+			return false;
+		kind = 1u;
+		radius = 0.38f;
+		height = 0.78f;
+		intensity = 0.36f;
+		break;
+	default:
+		return false;
+	}
+
+	// Anchor strictly at physical flame base on ground (below m_fIdleLightHeight)
+	outEmitter.pos = Position();
+	outEmitter.pos.y += 0.05f;
+	outEmitter.radius = radius;
+	outEmitter.height = height;
+	outEmitter.intensity = intensity;
+	outEmitter.kind = kind;
+	outEmitter.seed = (u32(ID()) * 2654435761u) ^ 0x4255524Eu;
+	return true;
+}
+
+void CCustomZone::ClearFireZoneRegistry()
+{
+	s_fireZones.clear();
+	if (g_pGamePersistent)
+		g_pGamePersistent->PublishVolFireEmitters(nullptr, 0);
+}
+
+void CCustomZone::PublishActiveFireEmitters()
+{
+	if (!g_pGamePersistent || g_dedicated_server)
+		return;
+	if (s_fireZones.empty())
+	{
+		g_pGamePersistent->PublishVolFireEmitters(nullptr, 0);
+		return;
+	}
+
+	struct ScoredFire
+	{
+		float               distSq;
+		SVolFireEmitterData data;
+	};
+
+	static xr_vector<ScoredFire> s_candidates;
+	s_candidates.clear();
+
+	const Fvector camPos = Device.vCameraPosition;
+	// OpenEmber fire plumes fade to froxel-only beyond 60m (68m cull margin for smooth fade)
+	const float maxRangeSq = 68.0f * 68.0f;
+
+	for (CCustomZone* zone : s_fireZones)
+	{
+		if (!zone || zone->getDestroy())
+			continue;
+
+		SVolFireEmitterData item{};
+		if (!zone->FillVolumetricFireEmitter(item))
+			continue;
+		if (item.intensity <= 0.01f)
+			continue;
+
+		const float distSq = camPos.distance_to_sqr(item.pos);
+		if (distSq > maxRangeSq)
+			continue;
+
+		s_candidates.push_back({ distSq, item });
+	}
+
+	if (s_candidates.empty())
+	{
+		g_pGamePersistent->PublishVolFireEmitters(nullptr, 0);
+		return;
+	}
+
+	const u32 outCount = _min<u32>(u32(s_candidates.size()), IGame_Persistent::kMaxVolFireEmitters);
+	if (s_candidates.size() > outCount)
+	{
+		std::nth_element(s_candidates.begin(), s_candidates.begin() + outCount, s_candidates.end(),
+			[](const ScoredFire& a, const ScoredFire& b) { return a.distSq < b.distSq; });
+		s_candidates.resize(outCount);
+	}
+	std::sort(s_candidates.begin(), s_candidates.end(),
+		[](const ScoredFire& a, const ScoredFire& b) { return a.distSq < b.distSq; });
+
+	SVolFireEmitterData publishBuf[IGame_Persistent::kMaxVolFireEmitters];
+	for (u32 i = 0; i < outCount; ++i)
+		publishBuf[i] = s_candidates[i].data;
+
+	g_pGamePersistent->PublishVolFireEmitters(publishBuf, outCount);
 }

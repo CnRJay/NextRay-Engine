@@ -17,6 +17,7 @@
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_volumetric_vfx.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -105,6 +106,12 @@ int ps_r5_grav_lensing = 1;
 int ps_r5_anomaly_lens_steps = 24;
 float ps_r5_grav_lensing_strength = 1.0f;
 float ps_r5_grav_lensing_chroma = 1.0f;
+int ps_r5_vfx_volumetric_mode = 1;
+int ps_r5_volumetric_explosions = 1;
+int ps_r5_volumetric_fire = 1;
+int ps_r5_brush_fire = 1;
+float ps_r5_brush_fire_quench = 1.0f;
+int ps_r5_vfx_legacy_fire_heuristic = 0;
 
 namespace
 {
@@ -285,6 +292,14 @@ namespace
 				glEnabled ? "ON" : "OFF", ps_r5_anomaly_lens_steps, ps_r5_grav_lensing_strength,
 				ps_r5_grav_lensing_chroma, glShReady ? "READY" : "LAZY", glVis, glPasses,
 				ps_r_fg_laser_fill, glFgFill);
+			bool vfxEnabled = false, vfxShReady = false;
+			u32 vfxExp = 0, vfxFire = 0, vfxBrush = 0, vfxSimSlots = 0, vfxPasses = 0;
+			CR5VolumetricVfx::Instance().GetTelemetry(
+				vfxEnabled, vfxShReady, vfxExp, vfxFire, vfxBrush, vfxSimSlots, vfxPasses);
+			Msg("* [DX12 R5] VolumetricVfx: %s (mode=%d, exp=%d, fire=%d, brush=%d quench=%.2f, legacyTag=%d, shader=%s, vis=exp:%u/fire:%u/brush:%u[sim:%u], passes=%u)",
+				vfxEnabled ? "ON" : "OFF", ps_r5_vfx_volumetric_mode, ps_r5_volumetric_explosions,
+				ps_r5_volumetric_fire, ps_r5_brush_fire, ps_r5_brush_fire_quench, ps_r5_vfx_legacy_fire_heuristic,
+				vfxShReady ? "READY" : "LAZY", vfxExp, vfxFire, vfxBrush, vfxSimSlots, vfxPasses);
 		}
 	};
 
@@ -431,4 +446,10 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_anomaly_lens_steps", &ps_r5_anomaly_lens_steps, 16, 32);
 	CMD4(CCC_Float,   "r5_grav_lensing_strength", &ps_r5_grav_lensing_strength, 0.25f, 2.5f);
 	CMD4(CCC_Float,   "r5_grav_lensing_chroma", &ps_r5_grav_lensing_chroma, 0.0f, 2.0f);
+	CMD4(CCC_Integer, "r5_vfx_volumetric_mode", &ps_r5_vfx_volumetric_mode, 0, 2);
+	CMD4(CCC_Integer, "r5_volumetric_explosions", &ps_r5_volumetric_explosions, 0, 2);
+	CMD4(CCC_Integer, "r5_volumetric_fire", &ps_r5_volumetric_fire, 0, 1);
+	CMD4(CCC_Integer, "r5_brush_fire", &ps_r5_brush_fire, 0, 1);
+	CMD4(CCC_Float,   "r5_brush_fire_quench", &ps_r5_brush_fire_quench, 0.0f, 4.0f);
+	CMD4(CCC_Integer, "r5_vfx_legacy_fire_heuristic", &ps_r5_vfx_legacy_fire_heuristic, 0, 1);
 }
