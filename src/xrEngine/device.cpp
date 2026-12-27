@@ -646,6 +646,20 @@ void CRenderDevice::SnapshotRenderFrame()
 			m_rt_env.phys_cloud_coverage = desc.phys_cloud_coverage;
 			m_rt_env.phys_mie_turbidity = desc.phys_mie_turbidity;
 			m_rt_env.phys_ozone_tint = desc.phys_ozone_tint;
+			if (env.Current[0] && env.Current[1])
+			{
+				m_rt_env.env0_rain_density = env.Current[0]->rain_density;
+				m_rt_env.env1_rain_density = env.Current[1]->rain_density;
+				m_rt_env.env0_clouds_alpha = env.Current[0]->clouds_color.w;
+				m_rt_env.env1_clouds_alpha = env.Current[1]->clouds_color.w;
+				m_rt_env.env0_fog_density  = env.Current[0]->fog_density;
+				m_rt_env.env1_fog_density  = env.Current[1]->fog_density;
+				m_rt_env.env_pair_valid    = true;
+			}
+			else
+			{
+				m_rt_env.env_pair_valid = false;
+			}
 			m_rt_env.far_plane = desc.far_plane;
 			m_rt_env.rain_density = desc.rain_density;
 			m_rt_env.rain_color = desc.rain_color;

@@ -66,6 +66,8 @@ private:
 		Fvector4 vSunCascadeUVClip;
 		Fvector4 vFroxelV2; // x = multiScatter, y = heightFog, z = ssfxVolMult, w = ssfxFogMult
 		Fvector4 vWindFieldOrigin; // xy = worldOriginXZ, z = invWorldSize, w = active (0/1)
+		Fvector4 vCloudShadowU{ 0.f, 0.f, 0.f, 0.f }; // DX12 solstice cloud shadow proj U (unused on DX11)
+		Fvector4 vCloudShadowV{ 0.f, 0.f, 0.f, 0.f }; // DX12 solstice cloud shadow proj V (unused on DX11)
 	};
 
 	struct SFroxelLightGPU

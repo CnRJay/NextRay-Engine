@@ -27,7 +27,7 @@ cbuffer DxrRootIndices : register(b0)
     uint g_flags;           // bit0=stereoNormals, bit1=historyValid, bit2=dlssRR, bit3=step2
     uint g_quality;         // 0=Perf, 1=High, 2=Ultra
     uint g_contactSrvIdx;   // Optional Hi-Z Contact Shadow SRV (DXR_INVALID_SRV if unused; grounds grass & HUD)
-    uint g_pad1;
+    uint g_pad15;
 };
 
 cbuffer DxrShadowPassCB : register(b1)
@@ -305,18 +305,20 @@ void CSDenoise(uint3 id : SV_DispatchThreadID)
 
     float4 gpos = posTex.Load(int3(id.xy, 0));
     float centerZ = gpos.z;
-    float4 centerVal = rawTex.Load(int3(id.xy, 0));
-    if (centerZ <= 0.005f || centerZ > vParams.x || centerVal.g <= 0.005f)
+    if (centerZ <= 0.005f || isnan(centerZ) || isinf(centerZ))
     {
         outTex[id.xy] = 1.0f;
         return;
     }
 
+    float4 centerVal = rawTex.Load(int3(id.xy, 0));
+    const bool inDxrRange = (centerZ <= vParams.x && centerVal.g > 0.005f);
+
     const uint isStereo = g_flags & 1u;
     const bool dlssRR = ((g_flags & 4u) != 0u);
-    float outVis = saturate(centerVal.r);
+    float outVis = inDxrRange ? saturate(centerVal.r) : 1.0f;
 
-    if (!dlssRR)
+    if (inDxrRange && !dlssRR)
     {
         float3 centerN = DxrUnpackViewNormal(gpos.xy, isStereo);
         float zTol = max(0.05f, centerZ * 0.022f);
@@ -376,16 +378,18 @@ void CSDenoise(uint3 id : SV_DispatchThreadID)
 
     // Grass blades and HUD weapons stay out of the TLAS: merge Hi-Z contact shadows strictly on flora & HUD
     // so world geometry stays 100% pure hardware RT while grass & guns keep razor-sharp micro-shadows!
-    if (g_contactSrvIdx != DXR_INVALID_SRV)
+    float mvz = 0.0f;
+    if (g_hasMv != 0u)
     {
-        float mvz = 0.0f;
-        if (g_hasMv != 0u)
-        {
-            Texture2D<float4> mvTex = ResourceDescriptorHeap[g_mvSrvIdx];
-            mvz = mvTex.Load(int3(id.xy, 0)).b;
-        }
+        Texture2D<float4> mvTex = ResourceDescriptorHeap[g_mvSrvIdx];
+        mvz = mvTex.Load(int3(id.xy, 0)).b;
+    }
+    const bool isHud = DxrIsHudTag(mvz);
+
+    if (inDxrRange && g_contactSrvIdx != DXR_INVALID_SRV)
+    {
         float mtl = DxrUnpackMtl(gpos.w);
-        bool isFloraOrHud = DxrIsHudTag(mvz) || DxrIsFloraMtl(mtl) || DxrIsFloraTag(mvz);
+        bool isFloraOrHud = isHud || DxrIsFloraMtl(mtl) || DxrIsFloraTag(mvz);
         if (isFloraOrHud)
         {
             Texture2D<float4> contactTex = ResourceDescriptorHeap[g_contactSrvIdx];

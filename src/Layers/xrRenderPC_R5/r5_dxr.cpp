@@ -2206,7 +2206,23 @@ CDxrManagerDX12::SDxrSceneCB CDxrManagerDX12::BuildSceneCB(
 	sc.vEnvIndices[0] = m_liveEnv0Bind.srv.IsValid() ? m_liveEnv0Bind.srv.index : kInvalidSrv;
 	sc.vEnvIndices[1] = m_liveEnv1Bind.srv.IsValid() ? m_liveEnv1Bind.srv.index : kInvalidSrv;
 	sc.vEnvIndices[2] = xrDX12::NativePass::SmpLinearClamp().index;
-	sc.vEnvIndices[3] = 0u;
+	{
+		const auto& physSky = CR5PhysicalSky::Instance();
+		const auto csBind = physSky.GetCloudShadowSrv();
+		if (physSky.HasCloudShadowsThisFrame() && csBind.srv.IsValid() && !ps_ssfx_is_underground)
+		{
+			const auto& cs = physSky.GetCloudShadowParams();
+			sc.vEnvIndices[3] = csBind.srv.index;
+			sc.vCloudShadowU  = cs.projU;
+			sc.vCloudShadowV  = cs.projV;
+		}
+		else
+		{
+			sc.vEnvIndices[3] = kInvalidSrv;
+			sc.vCloudShadowU.set(0.0f, 0.0f, 0.0f, 0.0f);
+			sc.vCloudShadowV.set(0.0f, 0.0f, 0.0f, 0.0f);
+		}
+	}
 	sc.vEnvColorWeight.set(m_liveEnvColorLin.x, m_liveEnvColorLin.y, m_liveEnvColorLin.z, m_liveEnvWeight);
 	sc.vAmbColorRot.set(m_liveAmbColorLin.x, m_liveAmbColorLin.y, m_liveAmbColorLin.z, m_liveSkyRot);
 
@@ -2271,6 +2287,8 @@ bool CDxrManagerDX12::PrepareAsyncSharcUpdate(
 	// so Direct combine_1 (PS) and AsyncCompute SHARC (CS) can read concurrently with zero narrowing barriers.
 	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, directCmd, m_liveEnv0Bind);
 	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, directCmd, m_liveEnv1Bind);
+	if (CR5PhysicalSky::Instance().HasCloudShadowsThisFrame())
+		TransitionSrvBind(dev, directCmd, CR5PhysicalSky::Instance().GetCloudShadowSrv());
 	posRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
 	colRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
 	accumRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
@@ -3018,6 +3036,7 @@ bool CDxrManagerDX12::DispatchRayTracedShadows(
 	rc[12] = isStereo | histValidFlag | rrFlag;
 	rc[13] = quality;
 	rc[14] = contactBind.srv.IsValid() ? contactBind.srv.index : kInvalidSrv;
+	rc[15] = 0u;
 
 	const u32 gx = (width + 7u) / 8u;
 	const u32 gy = (height + 7u) / 8u;

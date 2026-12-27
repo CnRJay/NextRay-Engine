@@ -128,6 +128,7 @@ public:
 	xr_vector<SRtRemapEntry> RenderTargetRemaps;
 	ID3DBaseTexture* m_neutralBlackSurf = nullptr;
 	ID3DBaseTexture* m_neutralWhiteSurf = nullptr;
+	ref_texture      t_white_1x1;
 
 	// FrameGraph Direct-queue transient heap pool (declared BEFORE placed Group 6 RTs so C++ member teardown is safe)
 	CR5TransientPool m_transientPool;
@@ -445,6 +446,7 @@ public:
 	void SetActive(bool force = false);
 	void SnapshotPostprocess();
 	ID3DBaseTexture* GetNeutralSurface(bool neutralWhite);
+	const ref_texture& GetWhite1x1Texture();
 	CR5TransientPool* GetTransientPool() { return isMain ? &m_transientPool : nullptr; }
 	bool NeedsTransientPoolRebuild(bool aliasingOn, bool includeDlssRR) const { return isMain && m_transientPool.NeedsRebuild(aliasingOn, includeDlssRR); }
 	void CreatePostUpscaleRTs();

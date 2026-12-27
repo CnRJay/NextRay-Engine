@@ -543,6 +543,11 @@ CRenderTarget::~CRenderTarget()
 		if (ownsNeutral)
 			e.canonical->surface_set(nullptr);
 	}
+	if (t_white_1x1)
+	{
+		t_white_1x1->surface_set(nullptr);
+		t_white_1x1.destroy();
+	}
 	_RELEASE(m_neutralBlackSurf);
 	_RELEASE(m_neutralWhiteSurf);
 
@@ -932,6 +937,17 @@ ID3DBaseTexture* CRenderTarget::GetNeutralSurface(bool neutralWhite)
 			slot = xrDX12::SDx12ResourceHandle::FromTexture(tex);
 	}
 	return slot;
+}
+
+const ref_texture& CRenderTarget::GetWhite1x1Texture()
+{
+	if (!t_white_1x1 && DEV)
+	{
+		t_white_1x1.create(isMain ? "$user$r5_white_1x1" : "$user$r5_white_1x1_svp");
+		if (t_white_1x1)
+			t_white_1x1->surface_set(GetNeutralSurface(true));
+	}
+	return t_white_1x1;
 }
 
 bool CRenderTarget::EnsureLazyRT(ref_rt& rt, LPCSTR canonicalName, u32 w, u32 h, D3DFORMAT fmt, bool neutralWhite, bool useUAV, u32 mips)

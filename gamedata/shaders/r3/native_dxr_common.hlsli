@@ -59,12 +59,32 @@ struct DxrSceneCBData
     float4 vSunDirActive;     // xyz = dir TOWARD sun (world, normalized), w = sunActive (0/1)
     float4 vSunColorUnder;    // rgb = sun radiance, w = isUnderground (0/1)
     float4 vHemiColorPad;     // rgb = hemi/sky ambient radiance, w = pad
-    uint4  vEnvIndices;       // x = env0SrvIdx, y = env1SrvIdx, z = smpLinearClampIdx, w = pad
+    uint4  vEnvIndices;       // x = env0SrvIdx, y = env1SrvIdx, z = smpLinearClampIdx, w = cloudShadowSrvIdx (DXR_INVALID_SRV if unused)
     float4 vEnvColorWeight;   // rgb = calibrated linear sky hemi color, w = envWeight (0..1)
     float4 vAmbColorRot;      // rgb = calibrated linear ambient floor, w = skyRotation (radians)
     float4 vLightningDirIntensity; // xyz = world dir toward bolt (normalized), w = sky-flash envelope (0 when inactive)
     float4 vLightningColorEnv;     // rgb = flashColor, w = bolt/glint peak envelope (0 when inactive)
+    float4 vCloudShadowU;     // xyz = R * invExtent, w = 0.5 - snappedCx * invExtent (0 when inactive)
+    float4 vCloudShadowV;     // xyz = U * invExtent, w = 0.5 - snappedCy * invExtent (0 when inactive)
 };
+
+// Samples solstice world-texel-snapped moving cloud shadow transmittance [minShadow..1] (1.0 when inactive/underground)
+float DxrSampleCloudShadow(float3 worldPos, DxrSceneCBData scene)
+{
+    if (scene.vEnvIndices.w == DXR_INVALID_SRV || scene.vEnvIndices.z == DXR_INVALID_SRV || scene.vSunColorUnder.w > 0.5f)
+        return 1.0f;
+    float2 uv = float2(
+        dot(worldPos, scene.vCloudShadowU.xyz) + scene.vCloudShadowU.w,
+        dot(worldPos, scene.vCloudShadowV.xyz) + scene.vCloudShadowV.w);
+    if (any(uv <= 0.0f) || any(uv >= 1.0f))
+        return 1.0f;
+    float2 edgeDist = abs(uv - 0.5f) * 2.0f;
+    float edgeFade = 1.0f - smoothstep(0.82f, 0.98f, max(edgeDist.x, edgeDist.y));
+    Texture2D<float> cloudTex = ResourceDescriptorHeap[scene.vEnvIndices.w];
+    SamplerState smpLinear = SamplerDescriptorHeap[scene.vEnvIndices.z];
+    float trans = saturate(cloudTex.SampleLevel(smpLinear, uv, 0.0f));
+    return lerp(1.0f, trans, edgeFade);
+}
 
 // Samples live Atmospherics/weather sky cubemap irradiance in world space (returns 0 underground)
 float3 DxrSampleSkyDomeIrradiance(float3 worldDir, DxrSceneCBData scene)
@@ -620,6 +640,8 @@ float3 DxrEvaluateHitSurface(
                     tlas, hitWorldPos + hitN * 0.08f, toSun, 0.04f, 140.0f, DXR_LIGHT_RAY_FLAGS, dummyT);
                 sunVis = occluded ? 0.0f : 1.0f;
             }
+            if (sunVis > 0.001f)
+                sunVis *= DxrSampleCloudShadow(hitWorldPos, scene);
             directIrr += scene.vSunColorUnder.rgb * (ndl * sunVis * 1.15f);
         }
     }

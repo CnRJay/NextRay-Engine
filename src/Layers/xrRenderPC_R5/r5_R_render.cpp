@@ -1274,6 +1274,38 @@ void CRender::RenderSubmit()
 					TargetSVP->m_native_gfx->GetWidth(), TargetSVP->m_native_gfx->GetHeight());
 			}
 		}
+
+		// Wave 5.3b (Part D.2a): solstice World-Texel-Snapped Moving Cloud Shadows onto direct sun accumulator.
+		// Applied unconditionally after render_sun_cascades() (before DEFER_SELF_ILLUM and dynamic lights)
+		// across all paths (DXR sun replace, DXR+cascades, raster cascades, and True PIP SVP) so m_shadowOutTex /
+		// rt_ssfx_sss remains pure geometric/RT sun + canopy shadows (zero Atmos skin_ex backlit artifacts,
+		// consistent atmos_sun_bounce, and zero double-darkening).
+		if (CR5PhysicalSky::Instance().HasCloudShadowsThisFrame())
+		{
+			if (TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface &&
+				TargetMain->rt_Position && TargetMain->rt_Position->pSurface)
+			{
+				auto* mvRtMain = (TargetMain->rt_ssfx_motion_vectors && TargetMain->rt_ssfx_motion_vectors->pSurface)
+					? TargetMain->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
+				CR5PhysicalSky::Instance().ApplyCloudShadowsToAccumulator(
+					TargetMain->rt_Accumulator->pSurface->renderTarget,
+					TargetMain->rt_Position->pSurface->renderTarget,
+					mvRtMain,
+					TargetMain->Width, TargetMain->Height, false);
+			}
+			if (svp && TargetSVP &&
+				TargetSVP->rt_Accumulator && TargetSVP->rt_Accumulator->pSurface &&
+				TargetSVP->rt_Position && TargetSVP->rt_Position->pSurface)
+			{
+				auto* mvRtSvp = (TargetSVP->rt_ssfx_motion_vectors && TargetSVP->rt_ssfx_motion_vectors->pSurface)
+					? TargetSVP->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
+				CR5PhysicalSky::Instance().ApplyCloudShadowsToAccumulator(
+					TargetSVP->rt_Accumulator->pSurface->renderTarget,
+					TargetSVP->rt_Position->pSurface->renderTarget,
+					mvRtSvp,
+					TargetSVP->Width, TargetSVP->Height, true);
+			}
+		}
 		svp_stats::section_end(svp_stats::SEC_MAIN_LIGHTS);
 	}
 

@@ -90,6 +90,10 @@ int ps_r5_clouds_quality = 1;
 float ps_r5_clouds_coverage = -1.0f;
 float ps_r5_clouds_altitude = 1200.0f;
 float ps_r5_clouds_speed = 1.0f;
+int ps_r5_cloud_shadows = 1;
+float ps_r5_cloud_shadow_strength = 0.78f;
+float ps_r5_cloud_shadow_extent = 2048.0f;
+int ps_r5_weather_fronts = 1;
 
 namespace
 {
@@ -249,10 +253,12 @@ namespace
 			float skyCov = 0.0f, skyWfx = 0.0f;
 			CR5PhysicalSky::Instance().GetTelemetry(
 				skyActive, skyShReady, skyCubeReady, skyCW, skyCH, skyCov, skyWfx, skyFlips, skyPre);
-			Msg("* [DX12 R5] PhysicalSky: %s (mode=%d, wfxMode=%d, shader=%s, cubes=%s, clouds=%ux%u, cov=%.2f, wfx=%.2f, flips=%u, pre=%u)",
+			Msg("* [DX12 R5] PhysicalSky: %s (mode=%d, wfxMode=%d, shader=%s, cubes=%s, clouds=%ux%u, cov=%.2f, wfx=%.2f, flips=%u, pre=%u, cloudSh=%s, fronts=%s)",
 				skyActive ? "ACTIVE" : "OFF", ps_r5_sky_mode, ps_r5_sky_wfx_mode,
 				skyShReady ? "READY" : "LAZY", skyCubeReady ? "READY" : "INIT",
-				skyCW, skyCH, skyCov, skyWfx, skyFlips, skyPre);
+				skyCW, skyCH, skyCov, skyWfx, skyFlips, skyPre,
+				CR5PhysicalSky::Instance().HasCloudShadowsThisFrame() ? "ON" : "OFF",
+				(skyActive && ps_r5_weather_fronts != 0) ? "ON" : "OFF");
 		}
 	};
 
@@ -386,4 +392,8 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Float,   "r5_clouds_coverage", &ps_r5_clouds_coverage, -1.0f, 1.0f);
 	CMD4(CCC_Float,   "r5_clouds_altitude", &ps_r5_clouds_altitude, 300.0f, 4000.0f);
 	CMD4(CCC_Float,   "r5_clouds_speed", &ps_r5_clouds_speed, 0.0f, 4.0f);
+	CMD4(CCC_Integer, "r5_cloud_shadows", &ps_r5_cloud_shadows, 0, 1);
+	CMD4(CCC_Float,   "r5_cloud_shadow_strength", &ps_r5_cloud_shadow_strength, 0.0f, 1.0f);
+	CMD4(CCC_Float,   "r5_cloud_shadow_extent", &ps_r5_cloud_shadow_extent, 512.0f, 4096.0f);
+	CMD4(CCC_Integer, "r5_weather_fronts", &ps_r5_weather_fronts, 0, 1);
 }

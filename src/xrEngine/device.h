@@ -649,6 +649,14 @@ public:
 		float phys_cloud_coverage = -1.f;
 		float phys_mie_turbidity = -1.f;
 		Fvector3 phys_ozone_tint{ -1.f, -1.f, -1.f };
+		// Outgoing (Current[0]) & incoming (Current[1]) weather keyframes for approaching storm fronts (Wave 5.3b)
+		float env0_rain_density = 0.f;
+		float env1_rain_density = 0.f;
+		float env0_clouds_alpha = 0.45f;
+		float env1_clouds_alpha = 0.45f;
+		float env0_fog_density = 0.2f;
+		float env1_fog_density = 0.2f;
+		bool  env_pair_valid = false;
 		float far_plane = 350.f;
 		float rain_density = 0.f;
 		Fvector3 rain_color{ 1.f, 1.f, 1.f };

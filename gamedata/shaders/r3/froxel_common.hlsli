@@ -57,6 +57,8 @@ cbuffer FroxelFrameCB : NATIVE_CB_FRAME
     float4 vSunCascadeUVClip; // x = 1/smapSize, y = depthBias, z = cascadeIndex, w = skyFactor
     float4 vFroxelV2;         // x = multiScatter, y = heightFog, z = ssfxVolMult, w = ssfxFogMult
     float4 vWindFieldOrigin;  // xy = worldOriginXZ, z = invWorldSize (1/128), w = active (0/1)
+    float4 vCloudShadowU;     // xyz = R * invExtent, w = 0.5 - snappedCx * invExtent (0 when inactive)
+    float4 vCloudShadowV;     // xyz = U * invExtent, w = 0.5 - snappedCy * invExtent (0 when inactive)
 };
 
 struct SFroxelLight

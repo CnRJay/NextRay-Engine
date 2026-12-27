@@ -187,17 +187,68 @@ void CSCloudWeatherMap(uint3 dtid : SV_DispatchThreadID)
     float nType = CloudFbm2D(p1);
     float nCir = CloudFbm2D(frac(uv - windUv * 1.45f + float2(0.19f, 0.53f)));
 
-    // Shape macro coverage around globalCoverage [0..1]
+    // Shape macro coverage around globalCoverage [0..1], optionally modulated spatially by ochre Approaching Storm Fronts
     float globalCov = saturate(vCloudLayer.z);
+    float localCloudTypeBase = vCloudShape.w;
+    float localRain = vCloudExtraF.z;
+    float localWallAnvil = 0.0f;
+
+    if (vFlags.y == 0u && (vFrontDirWeight.w > 1e-4f || vFrontSquall.z > 1e-4f))
+    {
+        // Seamless camera-relative offset on the 48 km toroidal domain ([-24, +24] km, zero wrap seam!)
+        float2 camUv = frac(vCamPosKm.xz * (0.001f / 48.0f) + 0.5f);
+        float2 dUv = uv - camUv;
+        dUv -= round(dUv);
+        float2 relKm = dUv * 48.0f;
+
+        // 16 km toroidal mesoscale squall field (3x frequency on 48 km domain -> exact periodic tile!)
+        float2 squallUv = frac(uv * 3.0f - vFrontSquall.xy * (1.0f / 16.0f));
+        float squallField = CloudFbm2D(squallUv);
+
+        // Advancing weather-transition front plane (ahead = outgoing Current[0], behind = incoming Current[1])
+        if (vFrontDirWeight.w > 1e-4f)
+        {
+            float2 frontDir = vFrontDirWeight.xy;
+            float warpNoise = CloudFbm2D(frac(uv * 2.0f - vFrontSquall.xy * (0.5f / 16.0f) + float2(0.11f, 0.63f)));
+            float frontWarpKm = (warpNoise - 0.5f) * 7.0f;
+            // signedDistKm > 0: ahead of front (outgoing Current[0]); < 0: behind front (incoming Current[1])
+            float signedDistKm = dot(relKm, frontDir) - vFrontDirWeight.z + frontWarpKm;
+            float behindFront = smoothstep(3.4f, -3.4f, signedDistKm);
+
+            float frontCov  = lerp(vFrontState0.x, vFrontState1.x, behindFront);
+            float frontType = lerp(vFrontState0.y, vFrontState1.y, behindFront);
+            float frontRain = lerp(vFrontState0.z, vFrontState1.z, behindFront);
+
+            // Cumulonimbus leading-edge squall wall (steeper anvil coverage + denser darker base)
+            float wallBand = exp(-(signedDistKm * signedDistKm) / 10.5f) * vFrontSquall.w;
+            localWallAnvil = wallBand;
+            frontCov  = saturate(frontCov + wallBand * 0.28f);
+            frontType = saturate(frontType + wallBand * 0.45f);
+
+            float fw = saturate(vFrontDirWeight.w);
+            globalCov          = lerp(globalCov, frontCov, fw);
+            localCloudTypeBase = lerp(localCloudTypeBase, frontType, fw);
+            localRain          = lerp(localRain, frontRain, fw);
+        }
+
+        // Passing mesoscale squall cells modulate cloud density & coverage subtly without overriding clear/WFX weather
+        if (vFrontSquall.z > 1e-4f && globalCov > 0.05f)
+        {
+            float squallDelta = (squallField - 0.5f) * 0.28f * vFrontSquall.z;
+            globalCov = saturate(globalCov + squallDelta);
+            localWallAnvil = saturate(localWallAnvil + saturate(squallField - 0.58f) * 1.4f * vFrontSquall.z);
+        }
+    }
+
     float cov = saturate((nCov - (1.0f - globalCov * 1.15f)) / max(0.42f, 1e-4f));
     // Smooth power curve preserves clear sky patches on partly cloudy days while filling overcast storms
     cov = saturate(lerp(cov * cov, sqrt(cov), saturate(globalCov * 1.25f - 0.25f)));
     if (globalCov <= 0.01f)
         cov = 0.0f;
 
-    float cloudType = saturate(lerp(vCloudShape.w * 0.6f, 1.0f, nType * 0.55f + vCloudExtraF.y * 0.45f));
+    float cloudType = saturate(lerp(localCloudTypeBase * 0.6f, 1.0f, nType * 0.55f + vCloudExtraF.y * 0.45f) + localWallAnvil * 0.35f);
     float cirrus = saturate((nCir - (0.65f - 0.50f * vCloudCirrus.y)) * 2.2f) * vCloudCirrus.y;
-    float densityMul = lerp(0.75f, 1.65f, saturate(vCloudExtraF.z * 0.7f + vCloudExtraF.y * 0.6f)) * (0.75f + 0.5f * nType);
+    float densityMul = lerp(0.75f, 1.65f, saturate(localRain * 0.7f + vCloudExtraF.y * 0.6f + localWallAnvil * 0.55f)) * (0.75f + 0.5f * nType);
 
     uWeather[dtid.xy] = float4(cov, cloudType, cirrus, densityMul);
 }
@@ -657,4 +708,159 @@ void CSCloudResolve(uint3 dtid : SV_DispatchThreadID)
         uCurrCol[dtid.xy] = lerp(clampedHist, biCol, 0.08f);
         uCurrDep[dtid.xy] = lerp(clampedDep, freshDep, 0.08f);
     }
+}
+
+// ============================================================================
+// 6. Wave 5.3b (Part D.2a): solstice World-Texel-Snapped Cloud Shadow Map
+// Produces a 512x512 R16_FLOAT orthographic transmittance map along base_sun_dir.
+// Because texel origin is snapped to exact integer multiples of (extent / 512)
+// in light-ortho space (R, U) and ray intersection with y = baseAltKm is
+// invariant to motion along L, shadows NEVER shimmer as the player walks or turns!
+// Bindless slots:
+//   [0] = tShape3D      (Texture3D<float4>)
+//   [1] = tDetail3D     (Texture3D<float4>)
+//   [2] = tWeather2D    (Texture2D<float4>)
+//   [3] = uCloudShadow  (RWTexture2D<float>)
+//   [4] = sLinearWrap   (SamplerState)
+// ============================================================================
+[numthreads(8, 8, 1)]
+void CSCloudShadowMap(uint3 dtid : SV_DispatchThreadID)
+{
+    uint shadowRes = uint(round(1.0f / max(vCloudShadowParams.z, 1e-6f)));
+    if (any(dtid.xy >= shadowRes))
+        return;
+
+    RWTexture2D<float> uCloudShadow = ResourceDescriptorHeap[SKY_BINDLESS_IDX(3)];
+
+    float3 sunDir = normalize(vSunDirElev.xyz);
+    if (vFlags.y != 0u || vCloudShadowParams.w < 0.5f || sunDir.y <= 0.015f || vCloudLayer.z <= 0.005f)
+    {
+        uCloudShadow[dtid.xy] = 1.0f;
+        return;
+    }
+
+    Texture3D<float4> tShape   = ResourceDescriptorHeap[SKY_BINDLESS_IDX(0)];
+    Texture3D<float4> tDetail  = ResourceDescriptorHeap[SKY_BINDLESS_IDX(1)];
+    Texture2D<float4> tWeather = ResourceDescriptorHeap[SKY_BINDLESS_IDX(2)];
+    SamplerState      smpWrap  = SamplerDescriptorHeap[SKY_BINDLESS_IDX(4)];
+
+    float2 uv = (float2(dtid.xy) + 0.5f) * vCloudShadowParams.z;
+
+    // Exact inverse of consumer projection:
+    //   u = (dot(P, R) - snappedCx) / extent + 0.5  ==>  ox = (u - 0.5) * extent + snappedCx
+    float extentM = vCloudShadowParams.x;
+    float ox = (uv.x - 0.5f) * extentM + vCloudShadowAxisX.w;
+    float oy = (uv.y - 0.5f) * extentM + vCloudShadowAxisY.w;
+    float3 pTexelKm = (vCloudShadowAxisX.xyz * ox + vCloudShadowAxisY.xyz * oy) * 0.001f;
+
+    float baseAltKm = max(vCloudLayer.x, 0.30f);
+    float topAltKm  = max(vCloudLayer.y, baseAltKm + 0.50f);
+    float invLy = 1.0f / max(sunDir.y, 0.02f);
+
+    float tStart = (baseAltKm - pTexelKm.y) * invLy;
+    float tEnd   = (topAltKm  - pTexelKm.y) * invLy;
+    float marchLen = min(max(tEnd - tStart, 0.05f), 7.5f);
+
+    const uint kSteps = 8u;
+    float dt = marchLen / float(kSteps);
+    float tau = 0.0f;
+
+    [unroll]
+    for (uint s = 0u; s < kSteps; ++s)
+    {
+        float t = tStart + (float(s) + 0.5f) * dt;
+        float3 sampleKm = pTexelKm + sunDir * t;
+        float hFrac = saturate((sampleKm.y - baseAltKm) / max(topAltKm - baseAltKm, 0.05f));
+        float rainW = 1.0f;
+        float dens = CloudSampleDensity(sampleKm, hFrac, tShape, tDetail, tWeather, smpWrap, false, rainW);
+        tau += dens * dt;
+    }
+
+    // Subtle high-altitude cirrus veil contribution
+    if (vCloudCirrus.y > 0.02f)
+    {
+        float tCir = (max(vCloudCirrus.x, 7.0f) - pTexelKm.y) * invLy;
+        float3 cirKm = pTexelKm + sunDir * tCir;
+        float2 cirUv = frac(cirKm.xz * (1.0f / 48.0f) + 0.5f);
+        float cirMask = tWeather.SampleLevel(smpWrap, cirUv, 0.0f).b;
+        tau += cirMask * 0.16f;
+    }
+
+    // Soft Beer-Lambert + silver-lining multi-scatter transmittance
+    float beer = exp(-tau * 1.15f);
+    float ms   = exp(-tau * 0.28f) * 0.24f;
+    float rawTrans = saturate(beer * 0.80f + ms);
+
+    // Smoothly lift cloud shadows near sunrise/sunset so twilight sun never snaps
+    float horizonAtten = smoothstep(0.015f, 0.14f, sunDir.y);
+    float effStrength = saturate(vCloudShadowParams.y) * horizonAtten;
+    float trans = lerp(1.0f, rawTrans, effStrength);
+
+    // Smooth outer border fade to 1.0 inside the map so distant terrain never sees a hard box edge
+    float2 edgeDist = abs(uv - 0.5f) * 2.0f;
+    float edgeFade = 1.0f - smoothstep(0.82f, 0.98f, max(edgeDist.x, edgeDist.y));
+    uCloudShadow[dtid.xy] = lerp(1.0f, trans, edgeFade);
+}
+
+// ============================================================================
+// 7. Wave 5.3b (Part D.2a): Direct Sun Accumulator Cloud Shadow Multiply
+// Runs unconditionally after render_sun_cascades() (DXR, raster, and True PIP
+// SVP) before DEFER_SELF_ILLUM and dynamic lights so rt_Accumulator contains
+// ONLY direct sun lighting while rt_ssfx_sss stays pure geometric shadow!
+// Bindless slots:
+//   [0] = tPos          (Texture2D<float4>)
+//   [1] = tCloudShadow  (Texture2D<float>)
+//   [2] = tMv           (Texture2D<float4> or SKY_INVALID_SRV)
+//   [3] = uAccum        (RWTexture2D<float4>)
+//   [4] = sLinearClamp  (SamplerState)
+// ============================================================================
+[numthreads(8, 8, 1)]
+void CSApplyCloudShadows(uint3 dtid : SV_DispatchThreadID)
+{
+    uint2 dims = uint2(vScreenParams.xy);
+    if (any(dtid.xy >= dims) || vCloudShadowParams.w < 0.5f || vFlags.y != 0u)
+        return;
+
+    Texture2D<float4>   tPos         = ResourceDescriptorHeap[SKY_BINDLESS_IDX(0)];
+    Texture2D<float>    tCloudShadow = ResourceDescriptorHeap[SKY_BINDLESS_IDX(1)];
+    RWTexture2D<float4> uAccum       = ResourceDescriptorHeap[SKY_BINDLESS_IDX(3)];
+    SamplerState        smpClamp     = SamplerDescriptorHeap[SKY_BINDLESS_IDX(4)];
+
+    float viewZ = tPos.Load(int3(dtid.xy, 0)).z;
+    if (viewZ <= 0.005f || isnan(viewZ) || isinf(viewZ))
+        return;
+
+    bool isHud = false;
+    uint mvIdx = SKY_BINDLESS_IDX(2);
+    if (mvIdx != SKY_INVALID_SRV)
+    {
+        Texture2D<float4> tMv = ResourceDescriptorHeap[mvIdx];
+        float mvz = tMv.Load(int3(dtid.xy, 0)).b;
+        isHud = abs(abs(mvz) - 1.0f) <= 0.05f;
+    }
+
+    float3 worldPos = vCamPosKm.xyz;
+    if (!isHud)
+    {
+        float2 uv = (float2(dtid.xy) + 0.5f) * vScreenParams.zw;
+        float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+        float4 worldFar = mul(float4(ndc, 1.0f, 1.0f), mInvViewProj);
+        float3 farPos = worldFar.xyz / max(abs(worldFar.w), 1e-5f);
+        float3 rd = normalize(farPos - vCamPosKm.xyz);
+        float3 camFwd = normalize(mInvView[2].xyz);
+        float cosTheta = max(dot(rd, camFwd), 0.1f);
+        worldPos = vCamPosKm.xyz + rd * (viewZ / cosTheta);
+    }
+
+    float2 shadowUv = float2(
+        dot(worldPos, vCloudShadowU.xyz) + vCloudShadowU.w,
+        dot(worldPos, vCloudShadowV.xyz) + vCloudShadowV.w);
+    if (any(shadowUv <= 0.0f) || any(shadowUv >= 1.0f))
+        return;
+
+    float2 edgeDist = abs(shadowUv - 0.5f) * 2.0f;
+    float edgeFade = 1.0f - smoothstep(0.82f, 0.98f, max(edgeDist.x, edgeDist.y));
+    float cloudTrans = lerp(1.0f, saturate(tCloudShadow.SampleLevel(smpClamp, shadowUv, 0.0f)), edgeFade);
+    if (cloudTrans < 0.999f)
+        uAccum[dtid.xy] = uAccum[dtid.xy] * cloudTrans;
 }

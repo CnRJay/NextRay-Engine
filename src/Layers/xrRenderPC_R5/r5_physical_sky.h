@@ -33,10 +33,11 @@ public:
 	static constexpr u32 kSkyViewW    = 192u;
 	static constexpr u32 kSkyViewH    = 108u;
 	static constexpr u32 kAerialSz    = 32u;
-	static constexpr u32 kShapeNoise  = 64u;
-	static constexpr u32 kDetailNoise = 32u;
-	static constexpr u32 kWeatherSz   = 256u;
-	static constexpr u32 kSkyCubeSz   = 128u;
+	static constexpr u32 kShapeNoise    = 64u;
+	static constexpr u32 kDetailNoise   = 32u;
+	static constexpr u32 kWeatherSz     = 256u;
+	static constexpr u32 kCloudShadowSz = 512u;
+	static constexpr u32 kSkyCubeSz     = 128u;
 	static constexpr u32 kSkyCubeMips = 8u;   // 128 -> 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1
 	static constexpr u32 kIrrCubeSz   = 32u;
 	static constexpr u32 kIrrCubeMips = 6u;   // 32 -> 16 -> 8 -> 4 -> 2 -> 1
@@ -77,6 +78,20 @@ public:
 		Fvector  sunIlluminance{ 1.0f, 1.0f, 1.0f };
 		float    rainDensity = 0.0f;
 		float    wfxBlend = 0.0f;
+	};
+
+	// World-texel-snapped orthographic cloud shadow projection shared across all 4 lighting consumers + Wave 5.3c
+	struct SCloudShadowParams
+	{
+		bool     active = false;
+		Fvector4 projU{ 0.f, 0.f, 0.f, 0.f }; // xyz = R * invExtent, w = 0.5 - snappedCx * invExtent
+		Fvector4 projV{ 0.f, 0.f, 0.f, 0.f }; // xyz = U * invExtent, w = 0.5 - snappedCy * invExtent
+		Fvector  axisR{ 1.f, 0.f, 0.f };
+		Fvector  axisU{ 0.f, 0.f, 1.f };
+		float    snappedCx = 0.0f;
+		float    snappedCy = 0.0f;
+		float    extentM = 2048.0f;
+		float    strength = 0.78f;
 	};
 
 	static CR5PhysicalSky& Instance();
@@ -122,7 +137,21 @@ public:
 		u32 height,
 		bool isSVP);
 
-	// Read-only getters for Wave 5.3b (Part D.2: Cloud Shadows, Epipolar God Rays, Storm Fronts)
+	// Read-only getters for Wave 5.3b/c (Part D.2: Cloud Shadows, Epipolar God Rays, Storm Fronts)
+	bool                         HasCloudShadowsThisFrame() const { return m_cloudShadowActiveThisFrame && m_cloudShadowTex.IsValid(); }
+	xrDX12::NativePass::SSrvBind GetCloudShadowSrv() const;
+	const SCloudShadowParams&    GetCloudShadowParams() const { return m_cloudShadowParams; }
+
+	// Lightweight fullscreen CS multiply onto rt_Accumulator for raster direct sun (Main non-DXR & SVP).
+	// Skipped on Main when DXR Sun Shadows already multiplied cloud shadows into rt_ssfx_sss / m_shadowOutTex!
+	bool ApplyCloudShadowsToAccumulator(
+		xrDX12::CDx12RenderTarget* accumRt,
+		xrDX12::CDx12RenderTarget* posRt,
+		xrDX12::CDx12RenderTarget* mvRt,
+		u32 width,
+		u32 height,
+		bool isSVP);
+
 	xrDX12::NativePass::SSrvBind GetTransmittanceSrv() const;
 	xrDX12::NativePass::SSrvBind GetMultiScatterSrv() const;
 	xrDX12::NativePass::SSrvBind GetSkyViewSrv() const;
@@ -196,7 +225,20 @@ private:
 		u32      vCloudParams[4];
 		u32      vCloudExtra[4];
 		Fvector4 vCloudExtraF;
+
+		// Wave 5.3b (Part D.2a): ochre Approaching Storm Fronts & solstice Cloud Shadows
+		Fvector4 vFrontDirWeight;
+		Fvector4 vFrontState0;
+		Fvector4 vFrontState1;
+		Fvector4 vFrontSquall;
+		Fvector4 vCloudShadowU;
+		Fvector4 vCloudShadowV;
+		Fvector4 vCloudShadowAxisX;
+		Fvector4 vCloudShadowAxisY;
+		Fvector4 vCloudShadowParams;
 	};
+	static_assert(sizeof(SSkyCloudCB) == 288 && (sizeof(SSkyCloudCB) % 16) == 0,
+		"SSkyCloudCB must match SkyCloudCB HLSL layout");
 
 	bool EnsureShaders();
 	bool EnsureStaticResources();
@@ -238,6 +280,8 @@ private:
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csGenShapeNoise;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csGenDetailNoise;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csWeatherMap;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csCloudShadowMap;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csApplyCloudShadows;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csCloudTrace;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csCloudResolve;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csBakeSkyFace;
@@ -260,6 +304,7 @@ private:
 	xrDX12::CDx12NativeTexture3D m_shapeNoise3D;     // 64^3  RGBA8_UNORM
 	xrDX12::CDx12NativeTexture3D m_detailNoise3D;    // 32^3  RGBA8_UNORM
 	xrDX12::CDx12NativeTexture2D m_weatherMap2D;     // 256^2 RGBA16F
+	xrDX12::CDx12NativeTexture2D m_cloudShadowTex;   // 512^2 R16F (solstice world-texel-snapped cloud transmittance)
 
 	// Double-buffered real-time SkyLight cubemaps
 	xrDX12::CDx12NativeTextureCube m_bakedSkyCube[2];    // 128^2x6 (8 mips) RGBA16F
@@ -284,6 +329,7 @@ private:
 	bool m_prevLightningActive = false;
 	bool m_cloudHistValid = false;
 	bool m_prePassRanThisFrame = false;
+	bool m_cloudShadowActiveThisFrame = false;
 	bool m_needsEnvResync = false;
 	bool m_mainHasPrevViewProj = false;
 
@@ -301,9 +347,11 @@ private:
 	u32  m_cubeFlipCount = 0u;
 	u32  m_prePassCount = 0u;
 
-	// CPU double-precision wind accumulator (zero 6.4M m float jitter)
+	// CPU double-precision wind & storm-front accumulators (zero 6.4M m float jitter)
 	double m_windOffsetKmX = 0.0;
 	double m_windOffsetKmZ = 0.0;
+	double m_frontOriginKmX = 0.0;
+	double m_frontOriginKmZ = 0.0;
 	float  m_lastDeltaWindMX = 0.0f;
 	float  m_lastDeltaWindMZ = 0.0f;
 	float  m_wfxBlend = 0.0f;
@@ -315,9 +363,10 @@ private:
 	Fvector4 m_cachedOzone{ -1.f, -1.f, -1.f, -1.f };
 	Fvector4 m_cachedGround{ -1.f, -1.f, -1.f, -1.f };
 
-	SSkyAtmosphereCB  m_atmoCB{};
-	SSkyCloudCB       m_cloudCB{};
-	SCloudLayerParams m_cloudParams{};
+	SSkyAtmosphereCB   m_atmoCB{};
+	SSkyCloudCB        m_cloudCB{};
+	SCloudLayerParams  m_cloudParams{};
+	SCloudShadowParams m_cloudShadowParams{};
 };
 
 #endif // defined(USE_DX12)
