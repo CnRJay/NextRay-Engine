@@ -110,8 +110,10 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 	createMappedRT(rt_Bloom_2, r2_RT_bloom2, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
 	if (isMain && RImplementation.o.dx11_hdr10)
 	{
-		const u32 halfW = std::max(dwWidth / 2u, 1u);
-		const u32 halfH = std::max(dwHeight / 2u, 1u);
+		const u32 dispW = DisplayWidth > 0 ? DisplayWidth : dwWidth;
+		const u32 dispH = DisplayHeight > 0 ? DisplayHeight : dwHeight;
+		const u32 halfW = std::max((dispW + 1u) / 2u, 1u);
+		const u32 halfH = std::max((dispH + 1u) / 2u, 1u);
 		createMappedRT(rt_HDR10_HalfRes[0], r4_RT_HDR10_halfres0, halfW, halfH, D3DFMT_A16B16G16R16F);
 		createMappedRT(rt_HDR10_HalfRes[1], r4_RT_HDR10_halfres1, halfW, halfH, D3DFMT_A16B16G16R16F);
 	}
@@ -132,8 +134,8 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		rt_smap_rain.create("$user$smap_rain", smapSize, smapSize, D3DFMT_D24S8);
 		if (smapSize <= 4096)
 			rt_smap_cache.create("$user$smap_cache", smapSize * 2, smapSize, D3DFMT_D24S8);
-		// 3D PDA UI is copied directly from the swapchain backbuffer, so keep rt_ui_pda at native display resolution and format
-		rt_ui_pda.create(r2_RT_ui, dispW, dispH, RImplementation.o.dx11_hdr10 ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8);
+		// 3D PDA UI is copied directly from the swapchain backbuffer, so keep rt_ui_pda at native display resolution and live swapchain format
+		rt_ui_pda.create(r2_RT_ui, dispW, dispH, xrDX12::CDx12Device::Instance().IsHdr10Active() ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8);
 		createMappedRT(rt_tempzb, "$user$temp_zb", dwWidth, dwHeight, D3DFMT_D24S8);
 		createMappedRT(rt_secondVP, r2_RT_secondVP, dwWidth, dwHeight, ldrFmt);
 

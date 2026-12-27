@@ -2505,7 +2505,7 @@ void CRenderTarget::phase_combine()
 	}
 
 	// 4b4. Native Compute 6-Mip Karis Dual-Kawase Bloom (additive onto rt_Generic_0) OR SSS Bloom OR legacy PP Bloom fallback
-	const bool hdr10_bloom_active = (isMain && !_menu_pp && RImplementation.o.dx11_hdr10 && !isScaledMain && ps_r4_hdr10_bloom_on != 0);
+	const bool hdr10_bloom_active = (isMain && !_menu_pp && RImplementation.o.dx11_hdr10 && ps_r4_hdr10_bloom_on != 0);
 	if (native_bloom_active)
 	{
 		if (rt_ssfx_bloom1)
@@ -2891,18 +2891,23 @@ void CRenderTarget::phase_combine()
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
-	// HDR10 post-combine bloom and lens flare passes (sample rt_Generic_0, write rt_Color before HDR10_ToDisplay_World)
-	if (isMain && !_menu_pp && hdr10_output && !isScaledMain && rt_Color && rt_Generic_0 && rt_HDR10_HalfRes[0] && rt_HDR10_HalfRes[1])
+	// HDR10 post-combine bloom and lens flare passes (display-res rt_scene_final/rt_scene_aa under DLSS/FSR,
+	// or rt_Color/rt_Generic_0 at native res; runs before HDR10_ToDisplay_World in phase_pp)
 	{
-		if (ps_r4_hdr10_bloom_on && s_hdr10_bloom_downsample && s_hdr10_bloom_blur && s_hdr10_bloom_upsample)
+		const ref_rt& hdr10SceneDst = isScaledMain ? rt_scene_final : rt_Color;
+		const ref_rt& hdr10SceneSrc = isScaledMain ? rt_scene_aa : rt_Generic_0;
+		if (isMain && !_menu_pp && hdr10_output && hdr10SceneDst && hdr10SceneSrc && rt_HDR10_HalfRes[0] && rt_HDR10_HalfRes[1])
 		{
-			copy_rt(rt_Generic_0, rt_Color);
-			phase_hdr10_bloom();
-		}
-		if (ps_r4_hdr10_flare_on && s_hdr10_lens_flare_downsample && s_hdr10_lens_flare_fgen && s_hdr10_lens_flare_blur && s_hdr10_lens_flare_upsample)
-		{
-			copy_rt(rt_Generic_0, rt_Color);
-			phase_hdr10_lens_flare();
+			if (ps_r4_hdr10_bloom_on && s_hdr10_bloom_downsample && s_hdr10_bloom_blur && s_hdr10_bloom_upsample)
+			{
+				copy_rt(hdr10SceneSrc, hdr10SceneDst);
+				phase_hdr10_bloom();
+			}
+			if (ps_r4_hdr10_flare_on && s_hdr10_lens_flare_downsample && s_hdr10_lens_flare_fgen && s_hdr10_lens_flare_blur && s_hdr10_lens_flare_upsample)
+			{
+				copy_rt(hdr10SceneSrc, hdr10SceneDst);
+				phase_hdr10_lens_flare();
+			}
 		}
 	}
 

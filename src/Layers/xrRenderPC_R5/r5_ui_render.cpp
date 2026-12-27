@@ -106,7 +106,7 @@ namespace
 
 	void FillUiHdr10Constants(SUiConstants& cb)
 	{
-		if (!RImplementation.o.dx11_hdr10)
+		if (!xrDX12::CDx12Device::Instance().IsHdr10Active())
 			return;
 		auto& be = xrDX12::CDx12Backend::Instance();
 		const DXGI_FORMAT boundFmt = (be.GetNumBoundRtvs() > 0) ? be.GetBoundRtvFormat(0) : xrDX12::CDx12Device::Instance().GetBackBufferFormat();
