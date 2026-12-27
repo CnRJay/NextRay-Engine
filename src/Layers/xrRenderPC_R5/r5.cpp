@@ -1199,10 +1199,10 @@ void CRender::add_SkeletonWallmark(const Fmatrix* xf, IKinematics* obj, IWallMar
 	if (pShader && pKin)
 		add_SkeletonWallmark(xf, pKin, *pShader, start, dir, size, ttl, ignore_opt);
 }
-void CRender::remove_SkeletonWallmarksFromObject(IKinematics* obj)
+void CRender::remove_SkeletonWallmarksFromObject(const Fmatrix* xf)
 {
-	if (Wallmarks && obj)
-		Wallmarks->RemoveSkeletonWallmarksFromObject(static_cast<CKinematics*>(obj));
+	if (Wallmarks && xf)
+		Wallmarks->RemoveSkeletonWallmarksFromObject(xf);
 }
 void CRender::update_Wallmarks() { if (Wallmarks) Wallmarks->UpdateWallmarks(); }
 
