@@ -186,6 +186,7 @@
     <ClCompile Include="r5_native_world_gi.cpp" />
     <ClCompile Include="r5_volumetric_froxels.cpp" />
     <ClCompile Include="r5_native_wind.cpp" />
+    <ClCompile Include="r5_fluid_fire.cpp" />
     <ClCompile Include="r5_gpu_grass_cull.cpp" />
     <ClCompile Include="r5_grass_trails.cpp" />
     <ClCompile Include="r5_gpu_tree_cull.cpp" />

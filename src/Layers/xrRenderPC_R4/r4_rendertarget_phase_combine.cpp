@@ -4,6 +4,7 @@
 
 #include "../xrRender/dxEnvironmentRender.h"
 #include "r4_volumetric_froxels.h"
+#include "r4_fluid_fire.h"
 #include "r4_native_graphics.h"
 #include "r4_native_lighting.h"
 #include "r4_native_world_gi.h"
@@ -829,6 +830,29 @@ void CRenderTarget::phase_combine()
 		if (_menu_pp && g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
 	}
 	tm_end(svp_stats::SEC_C_FWD);
+
+	// Real-Time 3D Eulerian Fluid Fire Volumetric Ray Marching (Main + True PIP SVP)
+	// Rendered before reactive mask delta (ghost-free DLSS/FSR), froxel fog, and bloom.
+	{
+		CNativeFluidFire* fluidFire = !svp_pass
+			? m_fluid_fire
+			: (RImplementation.TargetMain ? RImplementation.TargetMain->m_fluid_fire : nullptr);
+		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes())
+		{
+			ID3D11RenderTargetView* targetRtv = RImplementation.o.dx10_msaa ? rt_Generic_0_r->pRT : rt_Generic_0->pRT;
+			ID3D11ShaderResourceView* tmSrv = (svp_pass && RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
+				? RImplementation.TargetMain->rt_LUM_pool[0]->pTexture->get_SRView()
+				: rt_LUM_pool[0]->pTexture->get_SRView();
+			const Fmatrix& vp = Device.m_rt_view.mFullTransform;
+			Fmatrix invVP = Fidentity;
+			if (!D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&invVP), nullptr, reinterpret_cast<const D3DXMATRIX*>(&vp)))
+				invVP = Device.m_rt_view.mInvFullTransform;
+			fluidFire->RenderToScene(
+				targetRtv, rt_Position->pTexture->get_SRView(), tmSrv,
+				Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0,
+				invVP, vp, Device.m_rt_view.vCameraPosition, Device.m_rt_view.vCameraDirection);
+		}
+	}
 
 	// Capture forward-rendered particles (fire, smoke, gunsmoke, sparks, muzzle flashes, anomalies, glass)
 	// before volumetric fog and LUT grading so DLSS / FSR 3.1 reactive masks stay clean and ghost-free.

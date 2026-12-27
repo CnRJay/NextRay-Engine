@@ -17,6 +17,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_grav_lensing.h"
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
+#include "r5_fluid_fire.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -2585,6 +2586,36 @@ void CRenderTarget::phase_combine()
 			gen0_dirty = true;
 	}
 
+	// 3b3. Real-Time 3D Eulerian Fluid Fire Volumetric Ray Marching (Main + True PIP SVP)
+	// Rendered before reactive mask delta (ghost-free DLSS/FSR), froxel fog, and bloom.
+	{
+		CNativeFluidFire* fluidFire = !svp_pass
+			? m_fluid_fire
+			: (RImplementation.TargetMain ? RImplementation.TargetMain->m_fluid_fire : nullptr);
+		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes() &&
+			gen0Rt && posRt && lum0Rt)
+		{
+			xrDX12::CDx12Device::Instance().SyncDirectAfterAsyncCompute();
+			RCache.MarkRTDirty();
+			if (!svp_pass && m_native_gfx)
+			{
+				const auto& vc = m_native_gfx->GetViewContext();
+				fluidFire->RenderToScene(gen0Rt, posRt, lum0Rt, Width, Height,
+					vc.mInvViewProj, vc.mViewProj, vc.vCameraPos, vc.vCameraDir);
+				gen0_dirty = true;
+			}
+			else if (svp_pass)
+			{
+				Fmatrix svpInvVP;
+				D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&svpInvVP), nullptr, reinterpret_cast<const D3DXMATRIX*>(&mFull));
+				auto* mainLum0 = (RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
+					? rtPtr(RImplementation.TargetMain->rt_LUM_pool[0]) : nullptr;
+				fluidFire->RenderToScene(gen0Rt, posRt, mainLum0 ? mainLum0 : lum0Rt, Width, Height,
+					svpInvVP, mFull, GetActiveCamPos(), GetActiveCamDir());
+				gen0_dirty = true;
+			}
+		}
+	}
 	if (need_upscaler_reactive_delta)
 	{
 		// Capture forward-rendered particles (fire, smoke, gunsmoke, sparks, muzzle flashes, anomalies, glass)

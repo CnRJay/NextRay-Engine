@@ -6,6 +6,7 @@
 #include "r5_volumetric_froxels.h"
 #include "r5_native_wind.h"
 #include "r5_grass_trails.h"
+#include "r5_fluid_fire.h"
 #include "r5_upscaler.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
@@ -285,7 +286,13 @@ namespace
 			wDir.set(0.0f, -1.0f, 0.0f);
 		const float outerCos = isSpot ? _cos(lCone * 0.5f) : -2.0f;
 		const float innerCos = isSpot ? _cos(lCone * 0.35f) : -1.0f;
-		const float srcRadius = isSpot ? 0.05f : 0.14f;
+		float srcRadius = isSpot ? 0.05f : 0.14f;
+		if (!isSpot && RImplementation.TargetMain && RImplementation.TargetMain->m_fluid_fire)
+		{
+			float fireAreaRad = srcRadius;
+			if (RImplementation.TargetMain->m_fluid_fire->TryMatchCampfireAreaRadius(lPos, fireAreaRad))
+				srcRadius = std::max(srcRadius, fireAreaRad);
+		}
 		g.dirCone.set(wDir.x, wDir.y, wDir.z, outerCos);
 		g.extra.set(1.0f / _max(innerCos - outerCos, 0.01f), srcRadius, isShadowed ? 1.0f : 0.0f, 1.0f);
 		return g;
@@ -469,6 +476,11 @@ namespace
 		};
 		pushShadowList(lpNormal.v_shadowed);
 		pushShadowList(lpPending.v_shadowed);
+
+		// Inject live 3D Eulerian fluid fire plume emitters & widen campfire area-light radii
+		// so DXR 1.1 SHARC multi-bounce GI and reflections bounce warm firelight around rooms.
+		if (targetMain->m_fluid_fire)
+			targetMain->m_fluid_fire->AppendDxrFireLights(outDxrWorldLights);
 	}
 }
 
@@ -1648,6 +1660,15 @@ void CRender::RenderSubmit()
 			TargetMain->SetActive(true);
 		}
 		TargetMain->phase_ssfx_volumetric_blur();
+	}
+
+	// Step 3D Eulerian GPU Fluid Fire simulation once on TargetMain BEFORE SVP and Main combine.
+	// Chains cleanly on the AsyncCompute queue when enabled, synchronized before ray marching.
+	if (ps_r4_native_graphics && ps_r4_fluid_fire && TargetMain && TargetMain->m_fluid_fire && TargetMain->m_native_gfx)
+	{
+		const auto& vc = TargetMain->m_native_gfx->GetViewContext();
+		TargetMain->m_fluid_fire->UpdateSimulation(vc, vc.fDeltaTime, ps_r5_async_compute != 0);
+		RCache.MarkRTDirty();
 	}
 
 	// 5. True PIP SVP Combine + Capture + Hybrid Reflex -> TargetSVP->rt_secondVP

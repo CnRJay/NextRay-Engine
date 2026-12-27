@@ -523,6 +523,12 @@ public:
 	// Query live SM 6.6 DXR actor luminance exposure in [0, 1] when r5_stealth_dynamic_lights is active
 	virtual bool GetActorLightExposure(float& outExposure) const { return false; }
 
+	// Real-time 3D Eulerian GPU fluid fire emitters (campfires & burning barrels).
+	// SubmitFluidFireEmitter returns true when the GPU fluid solver is actively replacing
+	// legacy flame particles for this emitter (within range & replacement mode enabled).
+	virtual bool SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags = 0) { return false; }
+	virtual void RemoveFluidFireEmitter(u64 emitterId) {}
+
 	// Constructor/destructor
 	virtual ~IRender_interface();
 protected:

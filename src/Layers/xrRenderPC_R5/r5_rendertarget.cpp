@@ -10,6 +10,7 @@
 #include "r5_console.h"
 #include "r5_dxr.h"
 #include "r5_streamline.h"
+#include "r5_fluid_fire.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -531,6 +532,7 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 		m_native_world_gi = xr_new<CNativeWorldGI>();
 		m_froxels = xr_new<CVolumetricFroxels>();
 		m_native_wind = xr_new<CNativeWindField>();
+		m_fluid_fire = xr_new<CNativeFluidFire>();
 	}
 }
 
@@ -560,6 +562,7 @@ CRenderTarget::~CRenderTarget()
 	_RELEASE(m_neutralWhiteSurf);
 
 	ReleaseFgResources();
+	xr_delete(m_fluid_fire);
 	xr_delete(m_native_wind);
 	xr_delete(m_froxels);
 	xr_delete(m_native_world_gi);

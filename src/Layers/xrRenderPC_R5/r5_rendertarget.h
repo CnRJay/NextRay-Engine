@@ -20,6 +20,7 @@ class CVolumetricFroxels;
 class CNativeWindField;
 struct SR5ViewContext;
 struct SThermalEmitterGPU;
+class CNativeFluidFire;
 namespace xrDX12 { class CDx12ShaderModule; class CDx12NativeTexture2D; }
 
 u32 svp_render_extent();
@@ -419,6 +420,7 @@ public:
 	CNativeWorldGI*    m_native_world_gi = nullptr;
 	CVolumetricFroxels* m_froxels = nullptr;
 	CNativeWindField*  m_native_wind = nullptr;
+	CNativeFluidFire*  m_fluid_fire = nullptr;
 	xrDX12::CDx12NativeTexture2D* m_fgMaskTex = nullptr;
 	xrDX12::CDx12NativeTexture2D* m_fgHudLessTex[2]{ nullptr, nullptr };
 	bool               m_fgMaskClearedThisFrame = false;

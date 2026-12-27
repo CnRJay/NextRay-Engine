@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="ProfiledDX11|x64">
@@ -578,6 +578,7 @@
     <ClInclude Include="r4_render_graph.h" />
     <ClInclude Include="r4_native_lighting.h" />
     <ClInclude Include="r4_native_wind.h" />
+    <ClInclude Include="r4_fluid_fire.h" />
     <ClInclude Include="r4_native_world_gi.h" />
     <ClInclude Include="r4_native_graphics.h" />
     <ClInclude Include="r4_shader_cache.h" />
@@ -841,6 +842,7 @@
     <ClCompile Include="r4_render_graph.cpp" />
     <ClCompile Include="r4_native_lighting.cpp" />
     <ClCompile Include="r4_native_wind.cpp" />
+    <ClCompile Include="r4_fluid_fire.cpp" />
     <ClCompile Include="r4_native_world_gi.cpp" />
     <ClCompile Include="r4_native_graphics.cpp" />
     <ClCompile Include="r4_shader_cache.cpp" />

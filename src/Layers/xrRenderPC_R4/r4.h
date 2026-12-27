@@ -584,6 +584,8 @@ public:
 	u32 ScopeBegin(LPCWSTR name) override;
 	void ScopeEnd(u32 scope) override;
 	void PushWindShockwave(const Fvector& worldPos, float maxRadius, float strength) override;
+	bool SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags = 0) override;
+	void RemoveFluidFireEmitter(u64 emitterId) override;
 	float GetLiveWindGustFactor() const;
 	// Constructor/destructor/loader
 	CRender();

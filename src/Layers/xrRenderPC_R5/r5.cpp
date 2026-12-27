@@ -2,6 +2,7 @@
 #include "r5.h"
 #include "r5_ui_render.h"
 #include "r5_native_wind.h"
+#include "r5_fluid_fire.h"
 #include "r5_gpu_grass_cull.h"
 #include "r5_grass_trails.h"
 #include "r5_gpu_tree_cull.h"
@@ -1228,6 +1229,21 @@ void CRender::PushWindShockwave(const Fvector& worldPos, float maxRadius, float 
 {
 	if (TargetMain && TargetMain->m_native_wind)
 		TargetMain->m_native_wind->PushShockwave(worldPos, maxRadius, strength);
+	if (TargetMain && TargetMain->m_fluid_fire)
+		TargetMain->m_fluid_fire->PushShockwave(worldPos, maxRadius, strength);
+}
+
+bool CRender::SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags)
+{
+	if (TargetMain && TargetMain->m_fluid_fire)
+		return TargetMain->m_fluid_fire->SubmitEmitter(emitterId, worldPos, radius, intensity, flags);
+	return false;
+}
+
+void CRender::RemoveFluidFireEmitter(u64 emitterId)
+{
+	if (TargetMain && TargetMain->m_fluid_fire)
+		TargetMain->m_fluid_fire->RemoveEmitter(emitterId);
 }
 
 bool CRender::GetActorLightExposure(float& outExposure) const

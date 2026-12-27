@@ -1,0 +1,190 @@
+#pragma once
+
+#include "r5_native_common.h"
+#include "r5_dxr.h"
+
+#include <atomic>
+#include <mutex>
+#include <vector>
+
+// ============================================================================
+// Real-Time 3D Eulerian GPU Fluid Fire Simulation (CNativeFluidFire — DX12 R5)
+// ============================================================================
+// Simulates physical fire in GPU-resident 3D textures:
+//   - MacCormack advection for velocity, temperature, fuel, oxygen & soot
+//   - Oxygen-limited stoichiometry combustion & fuel-rich soot production
+//   - Thermal expansion (divergence source) & Boussinesq buoyancy
+//   - Vorticity confinement (Fedkiw et al.)
+//   - In-place Red-Black Gauss-Seidel SOR pressure projection
+//   - Radiative (Stefan-Boltzmann T^4) & convective cooling
+//   - Volumetric ray marching with Planck blackbody radiation & soot absorption
+//   - Fixed-timestep simulation (up to 90 Hz on High: 80x144x80 = 921,600 cells)
+//   - DXR 1.1 multi-bounce SHARC GI & soft area-light volumetric firelight coupling
+// ============================================================================
+
+class CNativeFluidFire
+{
+public:
+	static constexpr u32 MAX_SLOTS = 4;
+
+	CNativeFluidFire() = default;
+	~CNativeFluidFire() { Destroy(); }
+
+	void Destroy();
+	void ResetSimulation();
+
+	bool IsReady() const { return m_shadersReady && m_gridW > 0; }
+	bool HasVisibleVolumes() const { return m_activeSlotCount > 0; }
+
+	// Thread-safe submission from Game Thread (CZoneCampfire::shedule_Update).
+	// Returns true when this emitter is actively owned by a GPU slot and replacement mode is on.
+	bool SubmitEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags);
+	void RemoveEmitter(u64 emitterId);
+	void PushShockwave(const Fvector& worldPos, float maxRadius, float strength);
+
+	// DXR 1.1 multi-bounce GI & soft area-light shadow coupling:
+	// Widens area-light sourceRadius for campfires and injects upper-plume bounce radiance into SHARC GI.
+	bool TryMatchCampfireAreaRadius(const Fvector& lightPos, float& outRadius) const;
+	void AppendDxrFireLights(std::vector<CDxrManagerDX12::SDxrWorldLightGPU>& outLights) const;
+
+	// Step all active 3D fluid fire grids on the GPU (decoupled fixed-timestep substeps).
+	void UpdateSimulation(const SR5ViewContext& vc, float frameDt, bool allowAsyncCompute = false);
+
+	// Composite all visible 3D fluid fire volumes via volumetric ray marching (Main & True PIP SVP).
+	void RenderToScene(
+		xrDX12::CDx12RenderTarget* targetRt,
+		xrDX12::CDx12RenderTarget* posRt,
+		xrDX12::CDx12RenderTarget* tonemapRt,
+		u32 width, u32 height,
+		const Fmatrix& invViewProj,
+		const Fmatrix& viewProj,
+		const Fvector& camPos,
+		const Fvector& camDir);
+
+private:
+	// Layout MUST match gamedata/shaders/r3/fluid_fire_common.hlsli (cbuffer FluidFireCB : register(b0)) 1:1
+	struct alignas(16) SFluidFireCB
+	{
+		Fmatrix  mInvViewProj;
+		Fmatrix  mViewProj;
+
+		Fvector4 vGridDim;
+		Fvector4 vInvGridDim;
+		Fvector4 vBoxMin;
+		Fvector4 vBoxMax;
+
+		Fvector4 vSimParams;
+		Fvector4 vCombustParams;
+		Fvector4 vWindRain;
+		Fvector4 vPassParams;
+
+		Fvector4 vCameraPos;
+		Fvector4 vCameraDir;
+		Fvector4 vScreenParams;
+		Fvector4 vRenderParams;
+
+		Fvector4 vAmbientSun;
+		Fvector4 vDisturbPos;
+	};
+
+	struct SSubmittedEmitter
+	{
+		u64     id = 0;
+		Fvector worldPos{ 0.f, 0.f, 0.f };
+		float   radius = 0.28f;
+		float   intensity = 1.0f;
+		u32     flags = 0;
+		float   lastSubmitTime = 0.0f;
+	};
+
+	struct SShockwaveEvent
+	{
+		Fvector worldPos{ 0.f, 0.f, 0.f };
+		float   maxRadius = 10.0f;
+		float   strength = 0.0f;
+		float   age = 0.0f;
+		bool    active = false;
+	};
+
+	struct SFluidSlot
+	{
+		u64     emitterId = 0;
+		Fvector worldPos{ 0.f, 0.f, 0.f };
+		Fvector boxMin{ 0.f, 0.f, 0.f };
+		Fvector boxMax{ 0.f, 0.f, 0.f };
+		float   radius = 0.28f;
+		float   intensity = 0.0f;
+		float   distanceFade = 1.0f;
+		float   distSq = 0.0f;
+		float   simAccum = 0.0f;
+		float   seed = 0.0f;
+		u32     flags = 0;
+		u32     velCur = 0;
+		u32     scalarCur = 0;
+		bool    active = false;
+		bool    needsClear = true;
+		bool    resourcesAllocated = false;
+
+		xrDX12::CDx12NativeTexture3D velTex[2];
+		xrDX12::CDx12NativeTexture3D scalarTex[2];
+		xrDX12::CDx12NativeTexture3D pressureTex;
+
+		void DestroyTextures()
+		{
+			velTex[0].Destroy();
+			velTex[1].Destroy();
+			scalarTex[0].Destroy();
+			scalarTex[1].Destroy();
+			pressureTex.Destroy();
+			resourcesAllocated = false;
+			needsClear = true;
+		}
+	};
+
+	bool EnsureShaders();
+	bool EnsureQualityResources(int quality);
+	bool EnsureSlotTextures(u32 slotIdx);
+	void ReleaseVolumeResources();
+	void ClearSlotTextures(SFluidSlot& slot, ID3D12GraphicsCommandList* cmd);
+	void StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, ID3D12GraphicsCommandList* execCmd);
+
+	bool m_initAttempted = false;
+	bool m_shadersReady = false;
+	int  m_currentQuality = -1;
+
+	u32   m_gridW = 0, m_gridH = 0, m_gridD = 0;
+	float m_voxelSize = 0.015f;
+	float m_simHz = 90.0f;
+	u32   m_pressureIters = 16;
+	u32   m_raymarchSteps = 96;
+	u32   m_activeSlotCount = 0;
+	u32   m_frameCounter = 0;
+
+	// Thread-safe emitter & shockwave ingestion from Game Thread
+	std::mutex m_emitterMtx;
+	std::vector<SSubmittedEmitter> m_submittedEmitters;
+	u64 m_ownedIds[MAX_SLOTS]{};
+	std::atomic<u32> m_ownedCount{ 0 };
+	std::atomic<bool> m_readyAtomic{ false };
+	SShockwaveEvent m_shockwave{};
+
+	SFluidSlot m_slots[MAX_SLOTS];
+
+	// Shared scratch 3D textures (allocated once, reused across all slots)
+	xrDX12::CDx12NativeTexture3D m_phiHatTex;
+	xrDX12::CDx12NativeTexture3D m_phiHat2Tex;
+	xrDX12::CDx12NativeTexture3D m_curlTex;
+	xrDX12::CDx12NativeTexture3D m_divergenceTex;
+
+	// Compute & Raymarch shader modules
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csSources;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csVorticity;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csConfinement;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csAdvectSL;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csMacCormack;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csDivergence;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csPressureRB;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csProject;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_vsRaymarch;
+	std::unique_ptr<xrDX12::CDx12ShaderModule> m_psRaymarch;
+};

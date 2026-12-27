@@ -383,6 +383,13 @@ int ps_r4_clustered_lights = 1;
 int ps_r4_static_shadow_cache = 1;
 int ps_r4_native_wind = 1;
 float ps_r4_native_wind_strength = 1.0f;
+int ps_r4_fluid_fire = 1;
+int ps_r4_fluid_fire_quality = 2;       // 0=Low (48x80x48 @60Hz), 1=Med (64x112x64 @75Hz), 2=High (80x144x80 @90Hz)
+int ps_r4_fluid_fire_replace = 1;       // 1=replace legacy campfire sprites in range, 0=augment alongside particles
+float ps_r4_fluid_fire_range = 38.0f;   // max simulation & render distance (m)
+int ps_r4_fluid_fire_max_volumes = 4;   // max simultaneous active 3D fluid fire grids
+float ps_r4_fluid_fire_intensity = 1.0f;
+float ps_r4_fluid_fire_vorticity = 7.2f;
 int ps_r__simd_avx2 = 1;
 int ps_r4_upscaler = 1;
 int ps_r4_upscaler_quality = 0;
@@ -1945,6 +1952,13 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r4_static_shadow_cache", &ps_r4_static_shadow_cache, 0, 1);
 	CMD4(CCC_Integer, "r4_native_wind", &ps_r4_native_wind, 0, 1);
 	CMD4(CCC_Float, "r4_native_wind_strength", &ps_r4_native_wind_strength, 0.0f, 2.0f);
+	CMD4(CCC_Integer, "r4_fluid_fire", &ps_r4_fluid_fire, 0, 1);
+	CMD4(CCC_Integer, "r4_fluid_fire_quality", &ps_r4_fluid_fire_quality, 0, 2);
+	CMD4(CCC_Integer, "r4_fluid_fire_replace", &ps_r4_fluid_fire_replace, 0, 1);
+	CMD4(CCC_Float, "r4_fluid_fire_range", &ps_r4_fluid_fire_range, 10.0f, 80.0f);
+	CMD4(CCC_Integer, "r4_fluid_fire_max_volumes", &ps_r4_fluid_fire_max_volumes, 1, 4);
+	CMD4(CCC_Float, "r4_fluid_fire_intensity", &ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
+	CMD4(CCC_Float, "r4_fluid_fire_vorticity", &ps_r4_fluid_fire_vorticity, 0.0f, 12.0f);
 	{
 		class CCC_SimdAVX2 : public CCC_Integer
 		{
@@ -2296,6 +2310,8 @@ void xrRender_initconsole()
 			{ &ps_r4_volumetric_quality,             { -1, 0, 1, 1, 2 } },
 			{ &ps_r4_native_ssr,                     { 0, 1, 1, 1, 1 } },
 			{ &ps_r4_native_ssr_quality,             { -1, 0, 1, 1, 2 } },
+			{ &ps_r4_fluid_fire,                     { 0, 1, 1, 1, 1 } },
+			{ &ps_r4_fluid_fire_quality,             { -1, 0, 1, 2, 2 } },
 		};
 
 		class CCC_NativePreset : public CCC_Integer
