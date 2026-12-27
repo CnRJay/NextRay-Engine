@@ -585,6 +585,8 @@ public:
 	void ScopeEnd(u32 scope) override;
 	void PushWindShockwave(const Fvector& worldPos, float maxRadius, float strength) override;
 	bool SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags = 0) override;
+	bool SubmitFluidFireJet(u64 emitterId, const Fvector& worldPos, const Fvector& jetDir,
+		float nozzleRadius = 0.055f, float nozzleSpeed = 8.5f, float intensity = 1.0f) override;
 	void RemoveFluidFireEmitter(u64 emitterId) override;
 	float GetLiveWindGustFactor() const;
 	// Constructor/destructor/loader

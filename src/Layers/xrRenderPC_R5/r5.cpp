@@ -1240,6 +1240,14 @@ bool CRender::SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, flo
 	return false;
 }
 
+bool CRender::SubmitFluidFireJet(u64 emitterId, const Fvector& worldPos, const Fvector& jetDir,
+	float nozzleRadius, float nozzleSpeed, float intensity)
+{
+	if (TargetMain && TargetMain->m_fluid_fire)
+		return TargetMain->m_fluid_fire->SubmitJetEmitter(emitterId, worldPos, jetDir, nozzleRadius, nozzleSpeed, intensity);
+	return false;
+}
+
 void CRender::RemoveFluidFireEmitter(u64 emitterId)
 {
 	if (TargetMain && TargetMain->m_fluid_fire)

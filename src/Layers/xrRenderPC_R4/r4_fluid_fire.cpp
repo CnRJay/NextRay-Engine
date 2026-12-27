@@ -1,10 +1,12 @@
 #include "stdafx.h"
 #include "r4_fluid_fire.h"
+#include "r4.h"
 #include "r4_render_graph.h"
 #include "r4_shader_cache.h"
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 #include "../xrRender/xrRender_console.h"
+#include "../xrRender/fluid_fire_cdb_util.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -23,10 +25,12 @@ namespace
 	};
 
 	static constexpr SFluidQualityPreset kFluidPresets[3] = {
-		{ 48u,  80u, 48u, 0.02500f, 60.0f,  8u, 56u, 2u },
-		{ 64u, 112u, 64u, 0.01875f, 75.0f, 12u, 72u, 3u },
-		{ 80u, 144u, 80u, 0.01500f, 90.0f, 16u, 96u, 4u },
+		{ 48u,  80u, 48u, 0.02500f, 60.0f,  8u,  72u, 2u },
+		{ 64u, 112u, 64u, 0.01875f, 75.0f, 12u, 104u, 3u },
+		{ 80u, 144u, 80u, 0.01500f, 90.0f, 16u, 152u, 4u },
 	};
+
+	static constexpr u64 kTestJetEmitterId = 0xFFFFFFFFFFFF0001ULL;
 
 	bool CompileFireShader(LPCSTR fileName, LPCSTR target, const D3D_SHADER_MACRO* defines, ID3DBlob** outBlob)
 	{
@@ -79,18 +83,49 @@ namespace
 		return true;
 	}
 
+	bool CreateSrvTex3D(u32 w, u32 h, u32 d, DXGI_FORMAT fmt,
+		ID3D11Texture3D** tex, ID3D11ShaderResourceView** srv)
+	{
+		*tex = nullptr;
+		*srv = nullptr;
+
+		D3D11_TEXTURE3D_DESC td{};
+		td.Width = w;
+		td.Height = h;
+		td.Depth = d;
+		td.MipLevels = 1;
+		td.Format = fmt;
+		td.Usage = D3D11_USAGE_DEFAULT;
+		td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+		if (FAILED(HW.pDevice->CreateTexture3D(&td, nullptr, tex)))
+			return false;
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+		sd.Format = fmt;
+		sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+		sd.Texture3D.MipLevels = 1;
+		if (FAILED(HW.pDevice->CreateShaderResourceView(*tex, &sd, srv)))
+		{
+			_RELEASE(*tex);
+			return false;
+		}
+
+		return true;
+	}
+
 	void UnbindComputeSlots()
 	{
 		ID3D11UnorderedAccessView* nullUavs[2] = { nullptr, nullptr };
-		ID3D11ShaderResourceView* nullSrvs[4] = { nullptr, nullptr, nullptr, nullptr };
+		ID3D11ShaderResourceView* nullSrvs[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
 		ID3D11SamplerState* nullSmp = nullptr;
 		ID3D11Buffer* nullCb = nullptr;
 		HW.pContext->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-		HW.pContext->CSSetShaderResources(0, 4, nullSrvs);
+		HW.pContext->CSSetShaderResources(0, 6, nullSrvs);
 		HW.pContext->CSSetSamplers(0, 1, &nullSmp);
 		HW.pContext->CSSetConstantBuffers(0, 1, &nullCb);
 		HW.pContext->CSSetShader(nullptr, nullptr, 0);
-		RCache.InvalidateCSResources(4);
+		RCache.InvalidateCSResources(6);
 	}
 
 	inline float HashIdToSeed(u64 id)
@@ -148,6 +183,7 @@ void CNativeFluidFire::ReleaseVolumeResources()
 	m_phiHat2Tex.Destroy();
 	m_curlTex.Destroy();
 	m_divergenceTex.Destroy();
+	m_voxelScratch.clear();
 
 	m_gridW = m_gridH = m_gridD = 0;
 	m_currentQuality = -1;
@@ -200,7 +236,13 @@ void CNativeFluidFire::ResetSimulation()
 		m_slots[i].active = false;
 		m_slots[i].emitterId = 0;
 		m_slots[i].needsClear = true;
+		m_slots[i].needsVoxelize = true;
 		m_slots[i].simAccum = 0.0f;
+		m_slots[i].simTime = 0.0f;
+		m_slots[i].fuelMoisture = 0.0f;
+		m_slots[i].skyExposure = 1.0f;
+		m_slots[i].windShelter = 1.0f;
+		m_slots[i].envProbeTimer = 0.0f;
 	}
 	m_activeSlotCount = 0;
 	std::lock_guard<std::mutex> lock(m_emitterMtx);
@@ -236,7 +278,9 @@ bool CNativeFluidFire::SubmitEmitter(u64 emitterId, const Fvector& worldPos, flo
 		SSubmittedEmitter e{};
 		e.id = emitterId;
 		e.worldPos = worldPos;
+		e.jetDir.set(1.f, 0.f, 0.f);
 		e.radius = radius;
+		e.jetSpeed = 0.0f;
 		e.intensity = intensity;
 		e.flags = flags;
 		e.lastSubmitTime = now;
@@ -247,6 +291,58 @@ bool CNativeFluidFire::SubmitEmitter(u64 emitterId, const Fvector& worldPos, flo
 		!m_readyAtomic.load(std::memory_order_relaxed))
 	{
 		return false;
+	}
+
+	for (u32 i = 0; i < m_ownedCount && i < MAX_SLOTS; ++i)
+	{
+		if (m_ownedIds[i] == emitterId)
+			return true;
+	}
+	return false;
+}
+
+bool CNativeFluidFire::SubmitJetEmitter(u64 emitterId, const Fvector& worldPos, const Fvector& jetDir,
+	float nozzleRadius, float nozzleSpeed, float intensity)
+{
+	if (emitterId == 0 || intensity <= 0.005f)
+		return false;
+
+	Fvector dir = jetDir;
+	const float len = dir.magnitude();
+	if (len > 1e-4f) dir.div(len);
+	else dir.set(1.f, 0.f, 0.f);
+
+	const float now = Device.fTimeGlobal;
+	std::lock_guard<std::mutex> lock(m_emitterMtx);
+
+	bool found = false;
+	for (auto& e : m_submittedEmitters)
+	{
+		if (e.id == emitterId)
+		{
+			e.worldPos = worldPos;
+			e.jetDir = dir;
+			e.radius = clampr(nozzleRadius, 0.035f, 0.12f);
+			e.jetSpeed = clampr(nozzleSpeed, 4.0f, 14.0f);
+			e.intensity = intensity;
+			e.flags = 2u;
+			e.lastSubmitTime = now;
+			found = true;
+			break;
+		}
+	}
+	if (!found && m_submittedEmitters.size() < 64)
+	{
+		SSubmittedEmitter e{};
+		e.id = emitterId;
+		e.worldPos = worldPos;
+		e.jetDir = dir;
+		e.radius = clampr(nozzleRadius, 0.035f, 0.12f);
+		e.jetSpeed = clampr(nozzleSpeed, 4.0f, 14.0f);
+		e.intensity = intensity;
+		e.flags = 2u;
+		e.lastSubmitTime = now;
+		m_submittedEmitters.push_back(e);
 	}
 
 	for (u32 i = 0; i < m_ownedCount && i < MAX_SLOTS; ++i)
@@ -417,7 +513,7 @@ bool CNativeFluidFire::EnsureShaders()
 	}
 
 	m_shadersReady = true;
-	Msg("* [FLUID FIRE] Native DX11 3D Eulerian GPU Fluid Fire shaders initialized.");
+	Msg("* [FLUID FIRE] Native DX11 3D Eulerian MAC Fluid Fire shaders initialized.");
 	return true;
 }
 
@@ -449,8 +545,8 @@ bool CNativeFluidFire::EnsureQualityResources(int quality)
 	m_currentQuality = quality;
 	m_readyAtomic.store(true, std::memory_order_relaxed);
 
-	Msg("* [FLUID FIRE] Allocated Eulerian grid %ux%ux%u (%.1f cm voxels, %.0f Hz, %u RB-GS iters).",
-		m_gridW, m_gridH, m_gridD, m_voxelSize * 100.0f, m_simHz, m_pressureIters);
+	Msg("* [FLUID FIRE] Allocated MAC Eulerian grid %ux%ux%u (%.2f cm voxels, %.0f Hz, %u RB-GS iters, %u max steps).",
+		m_gridW, m_gridH, m_gridD, m_voxelSize * 100.0f, m_simHz, m_pressureIters, m_raymarchSteps);
 	return true;
 }
 
@@ -464,7 +560,8 @@ bool CNativeFluidFire::EnsureSlotTextures(u32 slotIdx)
 		!CreateTex3D(m_gridW, m_gridH, m_gridD, DXGI_FORMAT_R16G16B16A16_FLOAT, &s.velTex[1].tex,    &s.velTex[1].srv,    &s.velTex[1].uav) ||
 		!CreateTex3D(m_gridW, m_gridH, m_gridD, DXGI_FORMAT_R16G16B16A16_FLOAT, &s.scalarTex[0].tex, &s.scalarTex[0].srv, &s.scalarTex[0].uav) ||
 		!CreateTex3D(m_gridW, m_gridH, m_gridD, DXGI_FORMAT_R16G16B16A16_FLOAT, &s.scalarTex[1].tex, &s.scalarTex[1].srv, &s.scalarTex[1].uav) ||
-		!CreateTex3D(m_gridW, m_gridH, m_gridD, DXGI_FORMAT_R32_FLOAT,          &s.pressureTex.tex,  &s.pressureTex.srv,  &s.pressureTex.uav))
+		!CreateTex3D(m_gridW, m_gridH, m_gridD, DXGI_FORMAT_R32_FLOAT,          &s.pressureTex.tex,  &s.pressureTex.srv,  &s.pressureTex.uav) ||
+		!CreateSrvTex3D(m_gridW, m_gridH, m_gridD, DXGI_FORMAT_R8_UNORM,        &s.solidTex.tex,     &s.solidTex.srv))
 	{
 		s.DestroyTextures();
 		return false;
@@ -472,6 +569,7 @@ bool CNativeFluidFire::EnsureSlotTextures(u32 slotIdx)
 
 	s.resourcesAllocated = true;
 	s.needsClear = true;
+	s.needsVoxelize = true;
 	return true;
 }
 
@@ -481,7 +579,7 @@ void CNativeFluidFire::ClearSlotTextures(SFluidSlot& slot)
 		return;
 
 	const FLOAT zero4[4] = { 0.f, 0.f, 0.f, 0.f };
-	const FLOAT ambient4[4] = { 0.f, 0.f, 1.f, 0.f }; // T=0, fuel=0, O2=1, soot=0
+	const FLOAT ambient4[4] = { 0.f, 0.f, 1.f, 0.f };
 	HW.pContext->ClearUnorderedAccessViewFloat(slot.velTex[0].uav, zero4);
 	HW.pContext->ClearUnorderedAccessViewFloat(slot.velTex[1].uav, zero4);
 	HW.pContext->ClearUnorderedAccessViewFloat(slot.scalarTex[0].uav, ambient4);
@@ -490,6 +588,19 @@ void CNativeFluidFire::ClearSlotTextures(SFluidSlot& slot)
 	slot.velCur = 0;
 	slot.scalarCur = 0;
 	slot.needsClear = false;
+}
+
+void CNativeFluidFire::UploadSlotSolidVoxels(SFluidSlot& slot)
+{
+	if (!slot.resourcesAllocated || !slot.solidTex.tex)
+		return;
+
+	FluidFireCdb::VoxelizeSolidObstacles(
+		slot.boxMin, slot.boxMax, slot.worldPos, slot.radius, slot.flags,
+		m_gridW, m_gridH, m_gridD, m_voxelSize, RImplementation.b_loaded != FALSE, m_voxelScratch);
+
+	HW.pContext->UpdateSubresource(slot.solidTex.tex, 0, nullptr, m_voxelScratch.data(), m_gridW, m_gridW * m_gridH);
+	slot.needsVoxelize = false;
 }
 
 void CNativeFluidFire::UploadCB(const SFluidFireCB& cb)
@@ -509,55 +620,58 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 	const u32 gz = (m_gridD + 3u) / 4u;
 	const u32 halfW = (m_gridW + 1u) / 2u;
 	const u32 gxHalf = (halfW + 7u) / 8u;
+	ID3D11ShaderResourceView* solidSrv = slot.solidTex.srv;
 
-	const u32 vCur = slot.velCur;
-	const u32 vNxt = 1u - vCur;
-	const u32 sCur = slot.scalarCur;
-	const u32 sNxt = 1u - sCur;
-
-	// Pass 1: Source injection, oxygen-limited combustion, cooling, buoyancy & wind forces
+	// Pass 1 (Phase 0): Pre-Advection Fuel/Jet Injection, Buoyancy, Sheltered Wind & Shockwave
 	{
+		const u32 vCur = slot.velCur;
+		const u32 vNxt = 1u - vCur;
+		const u32 sCur = slot.scalarCur;
+		const u32 sNxt = 1u - sCur;
+
+		cb.vPassParams.x = 0.0f;
+		cb.vPassParams.y = 0.0f;
 		UploadCB(cb);
-		ID3D11ShaderResourceView* srvs[2] = { slot.velTex[vCur].srv, slot.scalarTex[sCur].srv };
+		ID3D11ShaderResourceView* srvs[3] = { slot.velTex[vCur].srv, slot.scalarTex[sCur].srv, solidSrv };
 		ID3D11UnorderedAccessView* uavs[2] = { slot.velTex[vNxt].uav, slot.scalarTex[sNxt].uav };
 		HW.pContext->CSSetShader(m_csSources, nullptr, 0);
 		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 2, srvs);
+		HW.pContext->CSSetShaderResources(0, 3, srvs);
 		HW.pContext->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		HW.pContext->Dispatch(gx, gy, gz);
 		UnbindComputeSlots();
-	}
-	slot.velCur = vNxt;
-	slot.scalarCur = sNxt;
-
-	// Pass 2: Vorticity curl(u)
-	{
-		UploadCB(cb);
-		ID3D11ShaderResourceView* srvs[1] = { slot.velTex[slot.velCur].srv };
-		ID3D11UnorderedAccessView* uavs[1] = { m_curlTex.uav };
-		HW.pContext->CSSetShader(m_csVorticity, nullptr, 0);
-		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 1, srvs);
-		HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		HW.pContext->Dispatch(gx, gy, gz);
-		UnbindComputeSlots();
+		slot.velCur = vNxt;
+		slot.scalarCur = sNxt;
 	}
 
-	// Pass 3: Vorticity Confinement
+	// Pass 2 & 3: Vorticity curl(u) + Confinement (skipped entirely when vorticity <= 0.01)
 	if (ps_r4_fluid_fire_vorticity > 0.01f)
 	{
-		const u32 vc = slot.velCur;
-		const u32 vn = 1u - vc;
-		UploadCB(cb);
-		ID3D11ShaderResourceView* srvs[2] = { slot.velTex[vc].srv, m_curlTex.srv };
-		ID3D11UnorderedAccessView* uavs[1] = { slot.velTex[vn].uav };
-		HW.pContext->CSSetShader(m_csConfinement, nullptr, 0);
-		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 2, srvs);
-		HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		HW.pContext->Dispatch(gx, gy, gz);
-		UnbindComputeSlots();
-		slot.velCur = vn;
+		{
+			UploadCB(cb);
+			ID3D11ShaderResourceView* srvs[2] = { slot.velTex[slot.velCur].srv, solidSrv };
+			ID3D11UnorderedAccessView* uavs[1] = { m_curlTex.uav };
+			HW.pContext->CSSetShader(m_csVorticity, nullptr, 0);
+			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
+			HW.pContext->CSSetShaderResources(0, 2, srvs);
+			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+			HW.pContext->Dispatch(gx, gy, gz);
+			UnbindComputeSlots();
+		}
+		{
+			const u32 vc = slot.velCur;
+			const u32 vn = 1u - vc;
+			UploadCB(cb);
+			ID3D11ShaderResourceView* srvs[3] = { slot.velTex[vc].srv, m_curlTex.srv, solidSrv };
+			ID3D11UnorderedAccessView* uavs[1] = { slot.velTex[vn].uav };
+			HW.pContext->CSSetShader(m_csConfinement, nullptr, 0);
+			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
+			HW.pContext->CSSetShaderResources(0, 3, srvs);
+			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+			HW.pContext->Dispatch(gx, gy, gz);
+			UnbindComputeSlots();
+			slot.velCur = vn;
+		}
 	}
 
 	// Pass 4A: MacCormack Advection of Scalars
@@ -569,11 +683,11 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		cb.vPassParams.y = 0.0f;
 		UploadCB(cb);
 		{
-			ID3D11ShaderResourceView* srvs[2] = { slot.velTex[slot.velCur].srv, slot.scalarTex[sc].srv };
+			ID3D11ShaderResourceView* srvs[3] = { slot.velTex[slot.velCur].srv, slot.scalarTex[sc].srv, solidSrv };
 			ID3D11UnorderedAccessView* uavs[1] = { m_phiHatTex.uav };
 			HW.pContext->CSSetShader(m_csAdvectSL, nullptr, 0);
 			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-			HW.pContext->CSSetShaderResources(0, 2, srvs);
+			HW.pContext->CSSetShaderResources(0, 3, srvs);
 			HW.pContext->CSSetSamplers(0, 1, &m_smpLinearClamp);
 			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			HW.pContext->Dispatch(gx, gy, gz);
@@ -584,11 +698,11 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		cb.vPassParams.y = 0.0f;
 		UploadCB(cb);
 		{
-			ID3D11ShaderResourceView* srvs[2] = { slot.velTex[slot.velCur].srv, m_phiHatTex.srv };
+			ID3D11ShaderResourceView* srvs[3] = { slot.velTex[slot.velCur].srv, m_phiHatTex.srv, solidSrv };
 			ID3D11UnorderedAccessView* uavs[1] = { m_phiHat2Tex.uav };
 			HW.pContext->CSSetShader(m_csAdvectSL, nullptr, 0);
 			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-			HW.pContext->CSSetShaderResources(0, 2, srvs);
+			HW.pContext->CSSetShaderResources(0, 3, srvs);
 			HW.pContext->CSSetSamplers(0, 1, &m_smpLinearClamp);
 			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			HW.pContext->Dispatch(gx, gy, gz);
@@ -599,13 +713,13 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		cb.vPassParams.y = 0.0f;
 		UploadCB(cb);
 		{
-			ID3D11ShaderResourceView* srvs[4] = {
-				slot.velTex[slot.velCur].srv, slot.scalarTex[sc].srv, m_phiHatTex.srv, m_phiHat2Tex.srv
+			ID3D11ShaderResourceView* srvs[5] = {
+				slot.velTex[slot.velCur].srv, slot.scalarTex[sc].srv, m_phiHatTex.srv, m_phiHat2Tex.srv, solidSrv
 			};
 			ID3D11UnorderedAccessView* uavs[1] = { slot.scalarTex[sn].uav };
 			HW.pContext->CSSetShader(m_csMacCormack, nullptr, 0);
 			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-			HW.pContext->CSSetShaderResources(0, 4, srvs);
+			HW.pContext->CSSetShaderResources(0, 5, srvs);
 			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			HW.pContext->Dispatch(gx, gy, gz);
 			UnbindComputeSlots();
@@ -613,7 +727,7 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		slot.scalarCur = sn;
 	}
 
-	// Pass 4B: MacCormack Self-Advection of Velocity
+	// Pass 4B: MacCormack Self-Advection of Staggered MAC Velocity
 	{
 		const u32 vc = slot.velCur;
 		const u32 vn = 1u - vc;
@@ -622,11 +736,11 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		cb.vPassParams.y = 1.0f;
 		UploadCB(cb);
 		{
-			ID3D11ShaderResourceView* srvs[2] = { slot.velTex[vc].srv, slot.velTex[vc].srv };
+			ID3D11ShaderResourceView* srvs[3] = { slot.velTex[vc].srv, slot.velTex[vc].srv, solidSrv };
 			ID3D11UnorderedAccessView* uavs[1] = { m_phiHatTex.uav };
 			HW.pContext->CSSetShader(m_csAdvectSL, nullptr, 0);
 			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-			HW.pContext->CSSetShaderResources(0, 2, srvs);
+			HW.pContext->CSSetShaderResources(0, 3, srvs);
 			HW.pContext->CSSetSamplers(0, 1, &m_smpLinearClamp);
 			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			HW.pContext->Dispatch(gx, gy, gz);
@@ -637,11 +751,11 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		cb.vPassParams.y = 1.0f;
 		UploadCB(cb);
 		{
-			ID3D11ShaderResourceView* srvs[2] = { slot.velTex[vc].srv, m_phiHatTex.srv };
+			ID3D11ShaderResourceView* srvs[3] = { slot.velTex[vc].srv, m_phiHatTex.srv, solidSrv };
 			ID3D11UnorderedAccessView* uavs[1] = { m_phiHat2Tex.uav };
 			HW.pContext->CSSetShader(m_csAdvectSL, nullptr, 0);
 			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-			HW.pContext->CSSetShaderResources(0, 2, srvs);
+			HW.pContext->CSSetShaderResources(0, 3, srvs);
 			HW.pContext->CSSetSamplers(0, 1, &m_smpLinearClamp);
 			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			HW.pContext->Dispatch(gx, gy, gz);
@@ -652,13 +766,13 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		cb.vPassParams.y = 1.0f;
 		UploadCB(cb);
 		{
-			ID3D11ShaderResourceView* srvs[4] = {
-				slot.velTex[vc].srv, slot.velTex[vc].srv, m_phiHatTex.srv, m_phiHat2Tex.srv
+			ID3D11ShaderResourceView* srvs[5] = {
+				slot.velTex[vc].srv, slot.velTex[vc].srv, m_phiHatTex.srv, m_phiHat2Tex.srv, solidSrv
 			};
 			ID3D11UnorderedAccessView* uavs[1] = { slot.velTex[vn].uav };
 			HW.pContext->CSSetShader(m_csMacCormack, nullptr, 0);
 			HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-			HW.pContext->CSSetShaderResources(0, 4, srvs);
+			HW.pContext->CSSetShaderResources(0, 5, srvs);
 			HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			HW.pContext->Dispatch(gx, gy, gz);
 			UnbindComputeSlots();
@@ -666,28 +780,50 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		slot.velCur = vn;
 	}
 
-	// Pass 5: Divergence minus combustion thermal expansion
+	// Pass 5 (Phase 1): Post-Advection Oxygen-Limited Combustion, Cooling & Zero-Lag Thermal Expansion
+	{
+		const u32 vCur = slot.velCur;
+		const u32 vNxt = 1u - vCur;
+		const u32 sCur = slot.scalarCur;
+		const u32 sNxt = 1u - sCur;
+
+		cb.vPassParams.x = 1.0f;
+		cb.vPassParams.y = 0.0f;
+		UploadCB(cb);
+		ID3D11ShaderResourceView* srvs[3] = { slot.velTex[vCur].srv, slot.scalarTex[sCur].srv, solidSrv };
+		ID3D11UnorderedAccessView* uavs[2] = { slot.velTex[vNxt].uav, slot.scalarTex[sNxt].uav };
+		HW.pContext->CSSetShader(m_csSources, nullptr, 0);
+		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
+		HW.pContext->CSSetShaderResources(0, 3, srvs);
+		HW.pContext->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+		HW.pContext->Dispatch(gx, gy, gz);
+		UnbindComputeSlots();
+		slot.velCur = vNxt;
+		slot.scalarCur = sNxt;
+	}
+
+	// Pass 6: Compact MAC Divergence minus Zero-Lag Thermal Expansion
 	{
 		UploadCB(cb);
-		ID3D11ShaderResourceView* srvs[1] = { slot.velTex[slot.velCur].srv };
+		ID3D11ShaderResourceView* srvs[2] = { slot.velTex[slot.velCur].srv, solidSrv };
 		ID3D11UnorderedAccessView* uavs[1] = { m_divergenceTex.uav };
 		HW.pContext->CSSetShader(m_csDivergence, nullptr, 0);
 		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 1, srvs);
+		HW.pContext->CSSetShaderResources(0, 2, srvs);
 		HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		HW.pContext->Dispatch(gx, gy, gz);
 		UnbindComputeSlots();
 	}
 
-	// Pass 6: In-Place Red-Black Gauss-Seidel SOR Pressure Solver (R32_FLOAT UAV)
+	// Pass 7: In-Place Red-Black Gauss-Seidel SOR Pressure Solver (MAC + exact Neumann solid divisor)
 	{
-		ID3D11ShaderResourceView* srvs[1] = { m_divergenceTex.srv };
+		ID3D11ShaderResourceView* srvs[2] = { m_divergenceTex.srv, solidSrv };
 		ID3D11UnorderedAccessView* uavs[1] = { slot.pressureTex.uav };
 		HW.pContext->CSSetShader(m_csPressureRB, nullptr, 0);
 		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 1, srvs);
+		HW.pContext->CSSetShaderResources(0, 2, srvs);
 		HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		cb.vPassParams.y = 1.32f;
+		cb.vPassParams.y = 1.35f;
 
 		for (u32 iter = 0; iter < pressureIters; ++iter)
 		{
@@ -702,16 +838,16 @@ void CNativeFluidFire::StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 p
 		UnbindComputeSlots();
 	}
 
-	// Pass 7: Subtract Pressure Gradient -> vel[next]
+	// Pass 8: Compact MAC Face Pressure Gradient Subtraction -> vel[next]
 	{
 		const u32 vc = slot.velCur;
 		const u32 vn = 1u - vc;
 		UploadCB(cb);
-		ID3D11ShaderResourceView* srvs[2] = { slot.velTex[vc].srv, slot.pressureTex.srv };
+		ID3D11ShaderResourceView* srvs[3] = { slot.velTex[vc].srv, slot.pressureTex.srv, solidSrv };
 		ID3D11UnorderedAccessView* uavs[1] = { slot.velTex[vn].uav };
 		HW.pContext->CSSetShader(m_csProject, nullptr, 0);
 		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 2, srvs);
+		HW.pContext->CSSetShaderResources(0, 3, srvs);
 		HW.pContext->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		HW.pContext->Dispatch(gx, gy, gz);
 		UnbindComputeSlots();
@@ -733,11 +869,41 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 	if (!EnsureShaders() || !EnsureQualityResources(ps_r4_fluid_fire_quality))
 		return;
 
-	const float now = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.fTimeGlobal : Device.fTimeGlobal;
+	const bool onRT = CRenderThread::IsOnRenderThread();
 	const float gameNow = Device.fTimeGlobal;
 	const float dtClamped = clampr(frameDt, 0.0f, 0.05f);
 	const float maxRange = clampr(ps_r4_fluid_fire_range, 10.0f, 80.0f);
 	const float maxRangeSq = maxRange * maxRange;
+
+	// Capture RT-safe wind, rain & smoke ambient from frozen Device.m_rt_env (avoids CurrentEnv TOCTOU)
+	Fvector worldWind{ 0.f, 0.f, 0.f };
+	float rainDensity = 0.0f;
+	if (Device.m_rt_env.valid)
+	{
+		const auto& rtEnv = Device.m_rt_env;
+		const float windStr = clampr(rtEnv.wind_velocity * 0.0022f, 0.0f, 2.2f);
+		worldWind.set(std::sin(rtEnv.wind_direction) * windStr, 0.0f, std::cos(rtEnv.wind_direction) * windStr);
+		rainDensity = clampr(rtEnv.rain_density, 0.0f, 1.0f);
+		m_cachedSmokeAmbient.set(
+			clampr((rtEnv.ambient.x + rtEnv.hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
+			clampr((rtEnv.ambient.y + rtEnv.hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
+			clampr((rtEnv.ambient.z + rtEnv.hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
+	}
+	else if (g_pGamePersistent)
+	{
+		const auto& env = g_pGamePersistent->Environment();
+		if (const auto* desc = env.CurrentEnv)
+		{
+			const float windStr = clampr(desc->wind_velocity * 0.0022f, 0.0f, 2.2f);
+			worldWind.set(std::sin(desc->wind_direction) * windStr, 0.0f, std::cos(desc->wind_direction) * windStr);
+			rainDensity = clampr(desc->rain_density, 0.0f, 1.0f);
+			m_cachedSmokeAmbient.set(
+				clampr((desc->ambient.x + desc->hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
+				clampr((desc->ambient.y + desc->hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
+				clampr((desc->ambient.z + desc->hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
+		}
+	}
+	m_cachedRainDensity = rainDensity;
 
 	const u32 presetMax = kFluidPresets[m_currentQuality].maxSlots;
 	const u32 maxAllowed = std::min<u32>(MAX_SLOTS, std::min<u32>(presetMax, u32(clampr(ps_r4_fluid_fire_max_volumes, 1, int(MAX_SLOTS)))));
@@ -758,7 +924,7 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 				[gameNow](const SSubmittedEmitter& e) { return (gameNow - e.lastSubmitTime) > 1.25f || e.lastSubmitTime > gameNow + 1.0f; }),
 			m_submittedEmitters.end());
 
-		candidates.reserve(m_submittedEmitters.size());
+		candidates.reserve(m_submittedEmitters.size() + 1u);
 		for (const auto& e : m_submittedEmitters)
 		{
 			const float dSq = camPos.distance_to_sqr(e.worldPos);
@@ -785,6 +951,29 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			else
 				shock = m_shockwave;
 		}
+	}
+
+	// Optional debug pressurized gas jet spawned 3.2 m in front of camera
+	if (ps_r4_fluid_fire_test_jet != 0)
+	{
+		Fvector fwd = onRT ? Device.m_rt_view.vCameraDirection : Device.vCameraDirection;
+		fwd.y = 0.0f;
+		if (fwd.magnitude() > 1e-4f) fwd.normalize();
+		else fwd.set(0.f, 0.f, 1.f);
+		Fvector right{ fwd.z, 0.0f, -fwd.x };
+		if (right.magnitude() > 1e-4f) right.normalize();
+		else right.set(1.f, 0.f, 0.f);
+
+		SSubmittedEmitter jet{};
+		jet.id = kTestJetEmitterId;
+		jet.worldPos.mad(camPos, fwd, 3.2f);
+		jet.worldPos.y -= 0.45f;
+		jet.jetDir = right;
+		jet.radius = 0.055f;
+		jet.jetSpeed = 8.5f;
+		jet.intensity = 1.0f;
+		jet.flags = 2u;
+		candidates.push_back({ jet, 0.01f, true });
 	}
 
 	if (candidates.empty())
@@ -829,6 +1018,7 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			m_slots[s].active = false;
 			m_slots[s].emitterId = 0;
 			m_slots[s].needsClear = true;
+			m_slots[s].needsVoxelize = true;
 			m_slots[s].simAccum = 0.0f;
 		}
 	}
@@ -869,29 +1059,60 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 
 		SFluidSlot& sl = m_slots[slotIdx];
 		const auto& em = candidates[ci].em;
-		const bool movedFar = sl.active && sl.worldPos.distance_to_sqr(em.worldPos) > 0.25f;
-		if (!sl.active || sl.emitterId != em.id || movedFar)
+		const bool isJet = ((em.flags & 2u) != 0u);
+		const bool movedFar = sl.active && sl.worldPos.distance_to_sqr(em.worldPos) > (isJet ? 1.5f : 0.25f);
+		const bool newlyAssigned = (!sl.active || sl.emitterId != em.id || movedFar);
+		if (newlyAssigned)
 		{
 			sl.needsClear = true;
+			sl.needsVoxelize = true;
 			sl.simAccum = 0.0f;
+			sl.simTime = 0.0f;
+			sl.envProbeTimer = 0.0f;
+			if (!sl.active || sl.emitterId != em.id)
+				sl.fuelMoisture = 0.0f;
 		}
 
 		sl.active = true;
 		sl.emitterId = em.id;
 		sl.worldPos = em.worldPos;
+		sl.jetDir = em.jetDir;
 		sl.radius = em.radius;
+		sl.jetSpeed = em.jetSpeed;
 		sl.intensity = em.intensity;
 		sl.flags = em.flags;
 		sl.distSq = candidates[ci].distSq;
 		sl.seed = HashIdToSeed(em.id);
 
-		const float ySink = (em.flags & 1u) ? 0.16f : 0.10f;
+		const float ySink = isJet ? (0.24f * boxH) : ((em.flags & 1u) ? 0.16f : 0.10f);
 		sl.boxMin.set(em.worldPos.x - boxW * 0.5f, em.worldPos.y - ySink, em.worldPos.z - boxD * 0.5f);
 		sl.boxMax.set(em.worldPos.x + boxW * 0.5f, sl.boxMin.y + boxH, em.worldPos.z + boxD * 0.5f);
 
 		const float dist = std::sqrt(sl.distSq);
 		const float fadeStart = maxRange * 0.78f;
 		sl.distanceFade = 1.0f - clampr((dist - fadeStart) / std::max(maxRange - fadeStart, 1.0f), 0.0f, 1.0f);
+
+		sl.envProbeTimer -= dtClamped;
+		if (newlyAssigned || sl.envProbeTimer <= 0.0f)
+		{
+			FluidFireCdb::ProbeEnvironmentShelter(
+				sl.worldPos, worldWind, RImplementation.b_loaded != FALSE,
+				sl.skyExposure, sl.windShelter);
+			sl.envProbeTimer = 0.50f;
+		}
+
+		if (!isJet)
+		{
+			const float barrelLip = (sl.flags & 1u) ? 0.85f : 1.0f;
+			const float effRain = rainDensity * sl.skyExposure * barrelLip;
+			const float wetRate = effRain * 0.042f;
+			const float dryRate = (0.014f + 0.032f * sl.intensity) * (1.0f - effRain * 0.85f);
+			sl.fuelMoisture = clampr(sl.fuelMoisture + (wetRate - dryRate) * dtClamped, 0.0f, 1.0f);
+		}
+		else
+		{
+			sl.fuelMoisture = 0.0f;
+		}
 	}
 
 	u32 ownedN = 0;
@@ -909,40 +1130,10 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 	if (m_activeSlotCount == 0)
 		return;
 
-	// Capture RT-safe wind, rain & smoke ambient from frozen Device.m_rt_env (avoids CurrentEnv TOCTOU)
-	Fvector worldWind{ 0.f, 0.f, 0.f };
-	float rainDensity = 0.0f;
-	if (Device.m_rt_env.valid)
-	{
-		const auto& rtEnv = Device.m_rt_env;
-		const float windStr = clampr(rtEnv.wind_velocity * 0.0022f, 0.0f, 2.2f);
-		worldWind.set(std::sin(rtEnv.wind_direction) * windStr, 0.0f, std::cos(rtEnv.wind_direction) * windStr);
-		rainDensity = clampr(rtEnv.rain_density, 0.0f, 1.0f);
-		m_cachedSmokeAmbient.set(
-			clampr((rtEnv.ambient.x + rtEnv.hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
-			clampr((rtEnv.ambient.y + rtEnv.hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
-			clampr((rtEnv.ambient.z + rtEnv.hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
-	}
-	else if (g_pGamePersistent)
-	{
-		const auto& env = g_pGamePersistent->Environment();
-		if (const auto* desc = env.CurrentEnv)
-		{
-			const float windStr = clampr(desc->wind_velocity * 0.0022f, 0.0f, 2.2f);
-			worldWind.set(std::sin(desc->wind_direction) * windStr, 0.0f, std::cos(desc->wind_direction) * windStr);
-			rainDensity = clampr(desc->rain_density, 0.0f, 1.0f);
-			m_cachedSmokeAmbient.set(
-				clampr((desc->ambient.x + desc->hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
-				clampr((desc->ambient.y + desc->hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
-				clampr((desc->ambient.z + desc->hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
-		}
-	}
-
-	const float dtSim = 1.0f / std::max(m_simHz, 30.0f);
-	const u32 maxSubstepsPerFrame = 3u;
+	const float baseDtSim = 1.0f / std::max(m_simHz, 30.0f);
 	u32 slotSubsteps[MAX_SLOTS]{};
 	u32 totalSubsteps = 0;
-	bool anyNeedsClear = false;
+	bool anyNeedsPrep = false;
 
 	for (u32 s = 0; s < maxAllowed; ++s)
 	{
@@ -950,31 +1141,33 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		if (!slot.active || !slot.resourcesAllocated)
 			continue;
 
+		const bool isDistant = (slot.distSq > 484.0f);
+		const float slotDt = isDistant ? (baseDtSim * 2.0f) : baseDtSim;
+		const u32 slotCap  = isDistant ? 2u : 3u;
+		slot.stepDt = slotDt;
+
+		if (slot.needsClear || slot.needsVoxelize)
+			anyNeedsPrep = true;
+
 		if (slot.needsClear)
-		{
-			anyNeedsClear = true;
-			slot.simAccum = std::max(slot.simAccum, dtSim * 2.0f);
-		}
+			slot.simAccum = std::max(slot.simAccum, slotDt * 2.0f);
 		else
-		{
 			slot.simAccum += dtClamped;
-		}
 
 		u32 substeps = 0;
-		const u32 slotCap = (slot.distSq > 484.0f) ? 1u : maxSubstepsPerFrame;
-		while (slot.simAccum >= dtSim && substeps < slotCap)
+		while (slot.simAccum >= slotDt && substeps < slotCap)
 		{
-			slot.simAccum -= dtSim;
+			slot.simAccum -= slotDt;
 			++substeps;
 		}
-		if (slot.simAccum > dtSim * 2.0f)
-			slot.simAccum = dtSim;
+		if (slot.simAccum > slotDt * 2.0f)
+			slot.simAccum = slotDt;
 
 		slotSubsteps[s] = substeps;
 		totalSubsteps += substeps;
 	}
 
-	if (totalSubsteps == 0 && !anyNeedsClear)
+	if (totalSubsteps == 0 && !anyNeedsPrep)
 	{
 		m_frameCounter++;
 		return;
@@ -982,9 +1175,11 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 
 	PIX_EVENT(FLUID_FIRE_SIM);
 
-	// Unbind RTVs before CS passes and mark RCache dirty afterward so subsequent RCache.set_RT never skips rebinds
 	ID3D11RenderTargetView* nullRtv = nullptr;
 	HW.pContext->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+	const float buoyancyScale  = clampr(ps_r4_fluid_fire_buoyancy, 0.0f, 15.0f);
+	const float expansionScale = clampr(ps_r4_fluid_fire_expansion, 0.0f, 4.0f);
 
 	for (u32 s = 0; s < maxAllowed; ++s)
 	{
@@ -994,10 +1189,19 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 
 		if (slot.needsClear)
 			ClearSlotTextures(slot);
+		if (slot.needsVoxelize)
+			UploadSlotSolidVoxels(slot);
 
 		const u32 substeps = slotSubsteps[s];
 		if (substeps == 0)
 			continue;
+
+		const bool isJet = ((slot.flags & 2u) != 0u);
+		const Fvector shelteredWind{
+			worldWind.x * slot.windShelter,
+			0.0f,
+			worldWind.z * slot.windShelter
+		};
 
 		SFluidFireCB cb{};
 		cb.mInvViewProj = Fidentity;
@@ -1006,10 +1210,16 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		cb.vInvGridDim.set(1.0f / float(m_gridW), 1.0f / float(m_gridH), 1.0f / float(m_gridD), 1.0f / m_voxelSize);
 		cb.vBoxMin.set(slot.boxMin.x, slot.boxMin.y, slot.boxMin.z, slot.intensity);
 		cb.vBoxMax.set(slot.boxMax.x, slot.boxMax.y, slot.boxMax.z, slot.radius);
-		cb.vSimParams.set(dtSim, now, clampr(ps_r4_fluid_fire_vorticity, 0.0f, 12.0f), 6.2f);
+		cb.vSimParams.set(slot.stepDt, slot.simTime, clampr(ps_r4_fluid_fire_vorticity, 0.0f, 12.0f), buoyancyScale);
 		cb.vCombustParams.set(8.2f, 2.65f, 0.54f, 0.82f);
-		cb.vWindRain.set(worldWind.x, worldWind.y, worldWind.z, rainDensity);
+		cb.vWindRain.set(shelteredWind.x, shelteredWind.y, shelteredWind.z, slot.fuelMoisture);
 		cb.vPassParams.set(0.0f, 0.0f, float(slot.flags), slot.seed);
+		cb.vJetParams.set(slot.jetDir.x, slot.jetDir.y, slot.jetDir.z, slot.jetSpeed);
+		cb.vExtraParams.set(
+			expansionScale,
+			rainDensity * slot.skyExposure,
+			float(ps_r4_fluid_fire_debug),
+			isJet ? 18.0f : 12.0f);
 
 		if (shock.active)
 		{
@@ -1030,7 +1240,8 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 
 		for (u32 step = 0; step < substeps; ++step)
 		{
-			cb.vSimParams.y = now - float(substeps - 1u - step) * dtSim;
+			slot.simTime += slot.stepDt;
+			cb.vSimParams.y = slot.simTime;
 			StepSlotSubstep(slot, cb, slotPressureIters);
 		}
 	}
@@ -1094,7 +1305,7 @@ void CNativeFluidFire::RenderToScene(
 
 	PIX_EVENT(FLUID_FIRE_RAYMARCH);
 
-	SNativePassStateGuard stateGuard(HW.pContext, 3u, true);
+	SNativePassStateGuard stateGuard(HW.pContext, 4u, true);
 
 	D3D11_VIEWPORT vp{};
 	vp.TopLeftX = 0.0f;
@@ -1122,7 +1333,7 @@ void CNativeFluidFire::RenderToScene(
 	HW.pContext->PSSetConstantBuffers(0, 1, &m_cbFrame);
 	HW.pContext->PSSetSamplers(0, 1, &m_smpLinearClamp);
 
-	const float emisScale = 6.2f * clampr(ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
+	const float emisScale = 5.8f * clampr(ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
 
 	for (u32 di = 0; di < drawCount; ++di)
 	{
@@ -1142,11 +1353,19 @@ void CNativeFluidFire::RenderToScene(
 			width ? (1.0f / float(width)) : 0.0f, height ? (1.0f / float(height)) : 0.0f);
 		cb.vRenderParams.set(emisScale, 1.85f, 1.15f, float(m_frameCounter & 63u));
 		cb.vAmbientSun.set(m_cachedSmokeAmbient.x, m_cachedSmokeAmbient.y, m_cachedSmokeAmbient.z, 2.0f);
+		cb.vJetParams.set(slot.jetDir.x, slot.jetDir.y, slot.jetDir.z, slot.jetSpeed);
+		cb.vExtraParams.set(
+			clampr(ps_r4_fluid_fire_expansion, 0.0f, 4.0f),
+			m_cachedRainDensity * slot.skyExposure,
+			float(ps_r4_fluid_fire_debug),
+			(slot.flags & 2u) ? 18.0f : 12.0f);
 
 		UploadCB(cb);
 
-		ID3D11ShaderResourceView* srvs[3] = { slot.scalarTex[slot.scalarCur].srv, posSrv, tonemapSrv };
-		HW.pContext->PSSetShaderResources(0, 3, srvs);
+		ID3D11ShaderResourceView* srvs[4] = {
+			slot.scalarTex[slot.scalarCur].srv, posSrv, tonemapSrv, slot.solidTex.srv
+		};
+		HW.pContext->PSSetShaderResources(0, 4, srvs);
 		HW.pContext->Draw(3, 0);
 	}
 }

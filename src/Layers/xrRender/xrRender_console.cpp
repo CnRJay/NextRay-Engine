@@ -390,6 +390,10 @@ float ps_r4_fluid_fire_range = 38.0f;   // max simulation & render distance (m)
 int ps_r4_fluid_fire_max_volumes = 4;   // max simultaneous active 3D fluid fire grids
 float ps_r4_fluid_fire_intensity = 1.0f;
 float ps_r4_fluid_fire_vorticity = 7.2f;
+float ps_r4_fluid_fire_buoyancy = 6.2f;
+float ps_r4_fluid_fire_expansion = 1.15f;
+int ps_r4_fluid_fire_debug = 0;         // 0=normal, 1=T/soot/fuel fields, 2=voxelized solid obstacles
+int ps_r4_fluid_fire_test_jet = 0;      // 1=spawn pressurized gas jet 3.2m in front of camera
 int ps_r__simd_avx2 = 1;
 int ps_r4_upscaler = 1;
 int ps_r4_upscaler_quality = 0;
@@ -1959,6 +1963,10 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r4_fluid_fire_max_volumes", &ps_r4_fluid_fire_max_volumes, 1, 4);
 	CMD4(CCC_Float, "r4_fluid_fire_intensity", &ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
 	CMD4(CCC_Float, "r4_fluid_fire_vorticity", &ps_r4_fluid_fire_vorticity, 0.0f, 12.0f);
+	CMD4(CCC_Float, "r4_fluid_fire_buoyancy", &ps_r4_fluid_fire_buoyancy, 0.0f, 15.0f);
+	CMD4(CCC_Float, "r4_fluid_fire_expansion", &ps_r4_fluid_fire_expansion, 0.0f, 4.0f);
+	CMD4(CCC_Integer, "r4_fluid_fire_debug", &ps_r4_fluid_fire_debug, 0, 2);
+	CMD4(CCC_Integer, "r4_fluid_fire_test_jet", &ps_r4_fluid_fire_test_jet, 0, 1);
 	{
 		class CCC_SimdAVX2 : public CCC_Integer
 		{
