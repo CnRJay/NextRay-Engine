@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed a crash that could happen when opening menus or text input boxes before their UI texture finished loading
 - Fixed random multicore crashes from shared string reference counts racing across threads
 - Fixed crashes when lights or 3D models were removed while the render thread was still drawing the previous frame
 - Fixed crashes and visual glitches when Shader Bus mods updated shader data while the render thread was reading it
