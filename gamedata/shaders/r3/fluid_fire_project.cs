@@ -1,13 +1,15 @@
 #include "fluid_fire_common.hlsli"
 
 // ============================================================================
-// Pass 7: Pressure Gradient Subtraction (Velocity Projection)
-// Makes the velocity field divergence-free (modulo combustion thermal expansion).
+// Pass 8: Compact MAC Staggered Pressure Gradient Subtraction
+// Updates u(i-1/2), v(j-1/2), w(k-1/2) using exact adjacent cell pressure
+// difference (pC - pNeighbor) / dx and enforces zero velocity on solid faces.
 // ============================================================================
 
 #ifndef USE_DX12_BINDLESS
 Texture3D<float4>   g_VelIn    : register(t0);
 Texture3D<float>    g_Pressure : register(t1);
+Texture3D<float>    g_Solid    : register(t2);
 RWTexture3D<float4> g_VelOut   : register(u0);
 #endif
 
@@ -22,36 +24,58 @@ void main(uint3 dtid : SV_DispatchThreadID)
 #ifdef USE_DX12_BINDLESS
     Texture3D<float4>   g_VelIn    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(0)];
     Texture3D<float>    g_Pressure = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
-    RWTexture3D<float4> g_VelOut   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    Texture3D<float>    g_Solid    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(2)];
+    RWTexture3D<float4> g_VelOut   = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(3)];
 #endif
 
-    if (id.y == 0)
+    if (IsSolidCell(g_Solid, id, dim))
     {
         g_VelOut[id] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
 
-    float inv2dx = 0.5f * vInvGridDim.w;
+    float invDx = vInvGridDim.w;
+    float3 vel  = g_VelIn.Load(int4(id, 0)).xyz;
+    float  pC   = g_Pressure.Load(int4(id, 0));
 
-    float pC = g_Pressure.Load(int4(id, 0));
-    float pL = (id.x > 0)         ? g_Pressure.Load(int4(id - int3(1, 0, 0), 0)) : 0.0f;
-    float pR = (id.x < dim.x - 1) ? g_Pressure.Load(int4(id + int3(1, 0, 0), 0)) : 0.0f;
-    float pD = (id.y > 1)         ? g_Pressure.Load(int4(id - int3(0, 1, 0), 0)) : pC;
-    float pU = (id.y < dim.y - 1) ? g_Pressure.Load(int4(id + int3(0, 1, 0), 0)) : 0.0f;
-    float pB = (id.z > 0)         ? g_Pressure.Load(int4(id - int3(0, 0, 1), 0)) : 0.0f;
-    float pF = (id.z < dim.z - 1) ? g_Pressure.Load(int4(id + int3(0, 0, 1), 0)) : 0.0f;
+    // Left X-face u(i-1/2, j, k)
+    if (IsSolidCell(g_Solid, id - int3(1, 0, 0), dim))
+    {
+        vel.x = 0.0f;
+    }
+    else
+    {
+        float pL = (id.x > 0) ? g_Pressure.Load(int4(id - int3(1, 0, 0), 0)) : 0.0f;
+        vel.x -= (pC - pL) * invDx;
+    }
 
-    float3 gradP = float3(pR - pL, pU - pD, pF - pB) * inv2dx;
-    float3 vel   = g_VelIn.Load(int4(id, 0)).xyz - gradP;
-
-    // Prevent downward flow into solid floor just above y == 0
-    if (id.y == 1 && vel.y < 0.0f)
+    // Bottom Y-face v(i, j-1/2, k)
+    if (IsSolidCell(g_Solid, id - int3(0, 1, 0), dim))
+    {
         vel.y = 0.0f;
+    }
+    else
+    {
+        float pD = g_Pressure.Load(int4(id - int3(0, 1, 0), 0));
+        vel.y -= (pC - pD) * invDx;
+    }
+
+    // Back Z-face w(i, j, k-1/2)
+    if (IsSolidCell(g_Solid, id - int3(0, 0, 1), dim))
+    {
+        vel.z = 0.0f;
+    }
+    else
+    {
+        float pB = (id.z > 0) ? g_Pressure.Load(int4(id - int3(0, 0, 1), 0)) : 0.0f;
+        vel.z -= (pC - pB) * invDx;
+    }
 
     float4 outV = SanitizeFinite4(float4(vel, 0.0f), float4(0.0f, 0.0f, 0.0f, 0.0f));
+    float maxSpeed = max(vExtraParams.w, 8.0f);
     float speed = length(outV.xyz);
-    if (speed > 12.0f)
-        outV.xyz *= (12.0f / speed);
+    if (speed > maxSpeed)
+        outV.xyz *= (maxSpeed / speed);
 
     g_VelOut[id] = outV;
 }

@@ -9,14 +9,16 @@
 // ============================================================================
 // Shares the exact same HLSL SM 5.0 compute & volumetric raymarch shaders as
 // DX12 R5 (gamedata/shaders/r3/fluid_fire_*.cs/.vs/.ps):
+//   - Staggered MAC velocity grid (compact dx divergence/gradient, zero checkerboard)
 //   - MacCormack advection for velocity, temperature, fuel, oxygen & soot
-//   - Oxygen-limited stoichiometry combustion & fuel-rich soot production
-//   - Thermal expansion (divergence source) & Boussinesq buoyancy
-//   - Vorticity confinement (Fedkiw et al.)
-//   - In-place Red-Black Gauss-Seidel SOR pressure projection (R32_FLOAT UAV)
+//   - Voxelized solid obstacles from CDB level geometry (R8_UNORM solidTex)
+//   - Wall-sheltered wind & stateful per-fire fuel moisture (overhead shelter + drying)
+//   - Post-advection oxygen-limited combustion & zero-lag thermal expansion
+//   - Boussinesq buoyancy, Fedkiw vorticity confinement, Red-Black SOR projection
 //   - Radiative (Stefan-Boltzmann T^4) & convective cooling
-//   - Volumetric ray marching with Planck blackbody radiation & soot absorption
-//   - Fixed-timestep simulation (up to 90 Hz on High: 80x144x80 = 921,600 cells)
+//   - Pressurized directional gas jet mode with premixed blue chemiluminescence core
+//   - CIE 1931 Rec.709 Planck blackbody soot ray marching & [0,1) SDR rolloff
+//   - Deterministic fixed-timestep simulation (up to 90 Hz on High: 80x144x80)
 // ============================================================================
 
 class CNativeFluidFire
@@ -36,6 +38,9 @@ public:
 	// Thread-safe submission from Game Thread (CZoneCampfire::shedule_Update).
 	// Returns true when this emitter is actively owned by a GPU slot and replacement mode is on.
 	bool SubmitEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags);
+	// Submit a directional pressurized gas jet (FLUID_FLAG_JET = 2u).
+	bool SubmitJetEmitter(u64 emitterId, const Fvector& worldPos, const Fvector& jetDir,
+		float nozzleRadius, float nozzleSpeed, float intensity);
 	void RemoveEmitter(u64 emitterId);
 	void PushShockwave(const Fvector& worldPos, float maxRadius, float strength);
 
@@ -79,6 +84,9 @@ private:
 
 		Fvector4 vAmbientSun;
 		Fvector4 vDisturbPos;
+
+		Fvector4 vJetParams;
+		Fvector4 vExtraParams;
 	};
 
 	struct STex3D
@@ -96,11 +104,26 @@ private:
 		bool IsValid() const { return tex != nullptr && srv != nullptr && uav != nullptr; }
 	};
 
+	struct SSrvTex3D
+	{
+		ID3D11Texture3D*          tex = nullptr;
+		ID3D11ShaderResourceView* srv = nullptr;
+
+		void Destroy()
+		{
+			_RELEASE(srv);
+			_RELEASE(tex);
+		}
+		bool IsValid() const { return tex != nullptr && srv != nullptr; }
+	};
+
 	struct SSubmittedEmitter
 	{
 		u64     id = 0;
 		Fvector worldPos{ 0.f, 0.f, 0.f };
+		Fvector jetDir{ 1.f, 0.f, 0.f };
 		float   radius = 0.28f;
+		float   jetSpeed = 0.0f;
 		float   intensity = 1.0f;
 		u32     flags = 0;
 		float   lastSubmitTime = 0.0f;
@@ -119,24 +142,34 @@ private:
 	{
 		u64     emitterId = 0;
 		Fvector worldPos{ 0.f, 0.f, 0.f };
+		Fvector jetDir{ 1.f, 0.f, 0.f };
 		Fvector boxMin{ 0.f, 0.f, 0.f };
 		Fvector boxMax{ 0.f, 0.f, 0.f };
 		float   radius = 0.28f;
+		float   jetSpeed = 0.0f;
 		float   intensity = 0.0f;
 		float   distanceFade = 1.0f;
 		float   distSq = 0.0f;
 		float   simAccum = 0.0f;
+		float   simTime = 0.0f;
+		float   stepDt = 1.0f / 90.0f;
 		float   seed = 0.0f;
+		float   fuelMoisture = 0.0f;
+		float   skyExposure = 1.0f;
+		float   windShelter = 1.0f;
+		float   envProbeTimer = 0.0f;
 		u32     flags = 0;
 		u32     velCur = 0;
 		u32     scalarCur = 0;
 		bool    active = false;
 		bool    needsClear = true;
+		bool    needsVoxelize = true;
 		bool    resourcesAllocated = false;
 
-		STex3D velTex[2];
-		STex3D scalarTex[2];
-		STex3D pressureTex;
+		STex3D    velTex[2];
+		STex3D    scalarTex[2];
+		STex3D    pressureTex;
+		SSrvTex3D solidTex;
 
 		void DestroyTextures()
 		{
@@ -145,8 +178,10 @@ private:
 			scalarTex[0].Destroy();
 			scalarTex[1].Destroy();
 			pressureTex.Destroy();
+			solidTex.Destroy();
 			resourcesAllocated = false;
 			needsClear = true;
+			needsVoxelize = true;
 		}
 	};
 
@@ -155,6 +190,7 @@ private:
 	bool EnsureSlotTextures(u32 slotIdx);
 	void ReleaseVolumeResources();
 	void ClearSlotTextures(SFluidSlot& slot);
+	void UploadSlotSolidVoxels(SFluidSlot& slot);
 	void UploadCB(const SFluidFireCB& cb);
 	void StepSlotSubstep(SFluidSlot& slot, SFluidFireCB& cb, u32 pressureIters);
 
@@ -166,10 +202,12 @@ private:
 	float m_voxelSize = 0.015f;
 	float m_simHz = 90.0f;
 	u32   m_pressureIters = 16;
-	u32   m_raymarchSteps = 96;
+	u32   m_raymarchSteps = 152;
 	u32   m_activeSlotCount = 0;
 	u32   m_frameCounter = 0;
+	float m_cachedRainDensity = 0.0f;
 	Fvector m_cachedSmokeAmbient{ 0.14f, 0.15f, 0.18f };
+	std::vector<u8> m_voxelScratch;
 
 	std::mutex m_emitterMtx;
 	std::vector<SSubmittedEmitter> m_submittedEmitters;

@@ -514,6 +514,8 @@ public:
 	// SubmitFluidFireEmitter returns true when the GPU fluid solver is actively replacing
 	// legacy flame particles for this emitter (within range & replacement mode enabled).
 	virtual bool SubmitFluidFireEmitter(u64 emitterId, const Fvector& worldPos, float radius, float intensity, u32 flags = 0) { return false; }
+	virtual bool SubmitFluidFireJet(u64 emitterId, const Fvector& worldPos, const Fvector& jetDir,
+		float nozzleRadius = 0.055f, float nozzleSpeed = 8.5f, float intensity = 1.0f) { return false; }
 	virtual void RemoveFluidFireEmitter(u64 emitterId) {}
 
 	// Constructor/destructor
