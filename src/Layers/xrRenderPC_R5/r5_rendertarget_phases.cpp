@@ -15,6 +15,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
+#include "r5_volumetric_vfx.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -2569,6 +2570,18 @@ void CRenderTarget::phase_combine()
 		{
 			gen0_dirty = true;
 		}
+	}
+
+	// 3b+. Wave 5.3e (Part D.4): HollywoodFX-Safe Volumetric Explosions, OpenEmber Fire Plumes & FireyJS Brush Fire
+	// Executes BEFORE AccumulateUpscalerReactiveDelta so volumetric VFX pixels are cleanly marked reactive!
+	if (!_menu_pp && CR5VolumetricVfx::Instance().IsEnabled() && gen0Rt && posRt)
+	{
+		auto* heatRt = rtPtr(rt_Heat);
+		const bool vfxRendered = svp_pass
+			? CR5VolumetricVfx::Instance().RenderSVP(gen0Rt, heatRt, posRt, Width, Height, GetActiveView(), GetActiveProject())
+			: CR5VolumetricVfx::Instance().RenderMain(gen0Rt, heatRt, posRt, Width, Height);
+		if (vfxRendered)
+			gen0_dirty = true;
 	}
 
 	if (need_upscaler_reactive_delta)

@@ -168,6 +168,7 @@ void IGame_Persistent::Disconnect()
 	ClearGrassTrailStamps();
 	ClearPhysicalShells();
 	ClearGravAnomalies();
+	ClearVolumetricVfx();
 #ifndef _EDITOR
 	if (pEnvironment && pEnvironment->eff_Thunderbolt)
 		pEnvironment->eff_Thunderbolt->ResetFlash();
@@ -290,6 +291,7 @@ void IGame_Persistent::Prefetch()
 void IGame_Persistent::OnGameEnd()
 {
 	ClearGrassTrailStamps();
+	ClearVolumetricVfx();
 #ifndef _EDITOR
 	ObjectPool.clear();
 	Render->models_Clear(TRUE);
@@ -845,4 +847,206 @@ void IGame_Persistent::ClearGravAnomalies()
 {
 	xrCriticalSectionGuard guard(&m_grav_anomalies_cs);
 	m_grav_anomaly_count = 0;
+}
+
+void IGame_Persistent::PushVolExplosion(const Fvector& pos, const Fvector& normal, float blastRadius,
+	float durationSec, float intensity, u32 flags, u32 seed)
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	SVolExplosionData item{};
+	item.pos = pos;
+	item.blastRadius = clampr(blastRadius, 1.5f, 24.0f);
+	item.normal = normal;
+	if (item.normal.square_magnitude() < 1e-4f)
+		item.normal.set(0.0f, 1.0f, 0.0f);
+	else
+		item.normal.normalize();
+	item.ageSec = 0.0f;
+	item.durationSec = clampr(durationSec, 2.0f, 5.0f);
+	item.intensity = clampr(intensity, 0.35f, 3.0f);
+	item.flags = flags;
+	item.seed = seed;
+
+	if (m_vol_explosion_count < kMaxVolExplosions)
+	{
+		m_vol_explosions[m_vol_explosion_count++] = item;
+	}
+	else
+	{
+		// Evict the oldest explosion (highest normalized age)
+		u32 oldestIdx = 0;
+		float maxNormAge = -1.0f;
+		for (u32 i = 0; i < kMaxVolExplosions; ++i)
+		{
+			const float na = m_vol_explosions[i].ageSec / _max(m_vol_explosions[i].durationSec, 0.1f);
+			if (na > maxNormAge)
+			{
+				maxNormAge = na;
+				oldestIdx = i;
+			}
+		}
+		m_vol_explosions[oldestIdx] = item;
+	}
+}
+
+u32 IGame_Persistent::CopyVolExplosions(SVolExplosionData* out_dst, u32 max_count)
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	const u32 count = _min(m_vol_explosion_count, max_count);
+	if (count > 0 && out_dst)
+		CopyMemory(out_dst, m_vol_explosions, count * sizeof(SVolExplosionData));
+	return count;
+}
+
+void IGame_Persistent::PublishVolFireEmitters(const SVolFireEmitterData* src, u32 count)
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	const u32 clamped = (src && count > 0) ? _min(count, kMaxVolFireEmitters) : 0u;
+	if (clamped > 0)
+		CopyMemory(m_vol_fire_emitters, src, clamped * sizeof(SVolFireEmitterData));
+	m_vol_fire_emitter_count = clamped;
+}
+
+u32 IGame_Persistent::CopyVolFireEmitters(SVolFireEmitterData* out_dst, u32 max_count)
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	const u32 count = _min(m_vol_fire_emitter_count, max_count);
+	if (count > 0 && out_dst)
+		CopyMemory(out_dst, m_vol_fire_emitters, count * sizeof(SVolFireEmitterData));
+	return count;
+}
+
+void IGame_Persistent::PushVolBrushFire(const Fvector& pos, const Fvector& normal, float radius,
+	float lifetimeSec, bool skyOpen, u32 seed)
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	const float clampedRadius = clampr(radius, 1.0f, 4.2f);
+	const float clampedLife = clampr(lifetimeSec, 6.0f, 14.0f);
+
+	// Coalesce into an existing nearby patch (< 1.4 m) to prevent overlap stacking
+	for (u32 i = 0; i < m_vol_brush_fire_count; ++i)
+	{
+		auto& p = m_vol_brush_fires[i];
+		if (p.pos.distance_to_sqr(pos) < 1.96f)
+		{
+			p.radius = _max(p.radius, clampedRadius);
+			p.fuel = clampr(p.fuel + 0.65f, 0.0f, 1.0f);
+			p.ageSec = _min(p.ageSec, 0.5f);
+			const bool mergedSkyOpen = ((p.flags & 1u) != 0u) && skyOpen;
+			p.flags = mergedSkyOpen ? 1u : 0u;
+			if (!mergedSkyOpen)
+				p.rainQuench = 0.0f;
+			m_vol_brush_lifetimes[i] = _max(m_vol_brush_lifetimes[i], clampedLife);
+			return;
+		}
+	}
+
+	SVolBrushFirePatchData item{};
+	item.pos = pos;
+	item.radius = clampedRadius;
+	item.normal = normal;
+	if (item.normal.square_magnitude() < 1e-4f)
+		item.normal.set(0.0f, 1.0f, 0.0f);
+	else
+		item.normal.normalize();
+	item.ageSec = 0.0f;
+	item.fuel = 1.0f;
+	item.rainQuench = 0.0f;
+	item.flags = skyOpen ? 1u : 0u;
+	item.seed = (seed != 0u) ? seed : 0x51A7F00Du;
+
+	if (m_vol_brush_fire_count < kMaxVolBrushFires)
+	{
+		m_vol_brush_lifetimes[m_vol_brush_fire_count] = clampedLife;
+		m_vol_brush_fires[m_vol_brush_fire_count++] = item;
+	}
+	else
+	{
+		// Evict lowest-fuel patch
+		u32 lowestIdx = 0;
+		float minFuel = 2.0f;
+		for (u32 i = 0; i < kMaxVolBrushFires; ++i)
+		{
+			if (m_vol_brush_fires[i].fuel < minFuel)
+			{
+				minFuel = m_vol_brush_fires[i].fuel;
+				lowestIdx = i;
+			}
+		}
+		m_vol_brush_fires[lowestIdx] = item;
+		m_vol_brush_lifetimes[lowestIdx] = clampedLife;
+	}
+}
+
+u32 IGame_Persistent::CopyVolBrushFires(SVolBrushFirePatchData* out_dst, u32 max_count)
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	const u32 count = _min(m_vol_brush_fire_count, max_count);
+	if (count > 0 && out_dst)
+		CopyMemory(out_dst, m_vol_brush_fires, count * sizeof(SVolBrushFirePatchData));
+	return count;
+}
+
+void IGame_Persistent::TickVolumetricVfx(float dt, float rainDensity, float quenchRateScale)
+{
+	if (dt <= 0.0f)
+		return;
+	const float clampedDt = clampr(dt, 0.0f, 0.1f);
+	const float rainExcess = clampr((rainDensity - 0.15f) / 0.85f, 0.0f, 1.0f);
+	const float quenchScale = clampr(
+		(quenchRateScale >= 0.0f) ? quenchRateScale : m_vol_brush_quench_scale.load(std::memory_order_relaxed),
+		0.0f, 4.0f);
+
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+
+	// Advance & expire explosions
+	u32 writeExp = 0;
+	for (u32 i = 0; i < m_vol_explosion_count; ++i)
+	{
+		SVolExplosionData& e = m_vol_explosions[i];
+		e.ageSec += clampedDt;
+		if (e.ageSec < e.durationSec)
+		{
+			if (writeExp != i)
+				m_vol_explosions[writeExp] = e;
+			++writeExp;
+		}
+	}
+	m_vol_explosion_count = writeExp;
+
+	// Advance, rain-quench (ONLY when skyOpen == 1!), & expire brush fire patches
+	u32 writeBrush = 0;
+	for (u32 i = 0; i < m_vol_brush_fire_count; ++i)
+	{
+		SVolBrushFirePatchData& b = m_vol_brush_fires[i];
+		const float life = _max(m_vol_brush_lifetimes[i], 2.0f);
+		b.ageSec += clampedDt;
+
+		const bool skyOpen = (b.flags & 1u) != 0u;
+		const float activeQuench = (skyOpen && rainExcess > 0.0f) ? rainExcess : 0.0f;
+		b.rainQuench = activeQuench;
+
+		// Natural fuel burn + accelerated rain quenching strictly when skyOpen
+		const float burnRate = (1.0f / life) * (1.0f + activeQuench * 3.8f * quenchScale);
+		b.fuel -= burnRate * clampedDt;
+
+		if (b.fuel > 0.005f && b.ageSec < life * 1.35f)
+		{
+			if (writeBrush != i)
+			{
+				m_vol_brush_fires[writeBrush] = b;
+				m_vol_brush_lifetimes[writeBrush] = life;
+			}
+			++writeBrush;
+		}
+	}
+	m_vol_brush_fire_count = writeBrush;
+}
+
+void IGame_Persistent::ClearVolumetricVfx()
+{
+	xrCriticalSectionGuard guard(&m_vol_vfx_cs);
+	m_vol_explosion_count = 0;
+	m_vol_fire_emitter_count = 0;
+	m_vol_brush_fire_count = 0;
 }

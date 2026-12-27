@@ -93,6 +93,11 @@ public:
 	static void PublishActiveGravAnomalies();
 	static void ClearGravZoneRegistry();
 
+	// Wave 5.3e (Part D.4): Active campfire / burner fire emitter publishing (physical base below m_fIdleLightHeight)
+	virtual bool FillVolumetricFireEmitter(SVolFireEmitterData& outEmitter);
+	static void PublishActiveFireEmitters();
+	static void ClearFireZoneRegistry();
+
 	//различные состояния в которых может находиться зона
 	typedef enum
 	{
@@ -189,6 +194,7 @@ protected:
 	u8 grassbender_id = 0;
 	u32 grassbender_frame = 0;
 	bool m_registeredGravLens = false;
+	bool m_registeredFireZone = false;
 
 	void GrassZoneUpdate();
 

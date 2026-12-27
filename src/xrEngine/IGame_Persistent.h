@@ -3,6 +3,7 @@
 #pragma once
 
 #include "..\xrServerEntities\gametype_chooser.h"
+#include <atomic>
 #ifndef _EDITOR
 #include "Environment.h"
 #include "IGame_ObjectPool.h"
@@ -58,6 +59,52 @@ struct SGravAnomalyData
 	u32     zoneState; // CCustomZone::EZoneState
 };
 static_assert(sizeof(SGravAnomalyData) == 32, "SGravAnomalyData must be 32 bytes");
+#endif
+
+#ifndef SVOLEXPLOSIONDATA_DEFINED
+#define SVOLEXPLOSIONDATA_DEFINED
+struct SVolExplosionData
+{
+	Fvector pos;
+	float   blastRadius;
+	Fvector normal;
+	float   ageSec;
+	float   durationSec;
+	float   intensity;
+	u32     flags;     // bit 0: allowAirburst, bit 1: isIncendiary
+	u32     seed;
+};
+static_assert(sizeof(SVolExplosionData) == 48, "SVolExplosionData must be 48 bytes");
+#endif
+
+#ifndef SVOLFIREEMITTERDATA_DEFINED
+#define SVOLFIREEMITTERDATA_DEFINED
+struct SVolFireEmitterData
+{
+	Fvector pos;       // physical flame base in logs / ground (below m_fIdleLightHeight)
+	float   radius;
+	float   height;
+	float   intensity;
+	u32     kind;      // 0 = Campfire, 1 = Burner idle/awaking, 2 = Burner blowout
+	u32     seed;
+};
+static_assert(sizeof(SVolFireEmitterData) == 32, "SVolFireEmitterData must be 32 bytes");
+#endif
+
+#ifndef SVOLBRUSHFIREPATCHDATA_DEFINED
+#define SVOLBRUSHFIREPATCHDATA_DEFINED
+struct SVolBrushFirePatchData
+{
+	Fvector pos;
+	float   radius;
+	Fvector normal;
+	float   ageSec;
+	float   fuel;        // [0..1] remaining burn energy
+	float   rainQuench;  // [0..1] active rain quench intensity (strictly 0 when !skyOpen)
+	u32     flags;       // bit 0: skyOpen (1 = exposed to sky, 0 = sheltered/indoor)
+	u32     seed;        // unique deterministic patch ID
+};
+static_assert(sizeof(SVolBrushFirePatchData) == 48, "SVolBrushFirePatchData must be 48 bytes");
 #endif
 
 //-----------------------------------------------------------------------------------------------------------
@@ -165,6 +212,26 @@ public:
 	u32  CopyGravAnomalies(SGravAnomalyData* out_dst, u32 max_count);
 	void ClearGravAnomalies();
 
+	// Wave 5.3e (Part D.4): Volumetric Explosions, OpenEmber Fire Plumes & Rain-Quenched Brush Fire
+	static constexpr u32 kMaxVolExplosions    = 16;
+	static constexpr u32 kMaxVolFireEmitters  = 32;
+	static constexpr u32 kMaxVolBrushFires    = 32;
+
+	void PushVolExplosion(const Fvector& pos, const Fvector& normal, float blastRadius,
+		float durationSec, float intensity, u32 flags, u32 seed);
+	u32  CopyVolExplosions(SVolExplosionData* out_dst, u32 max_count);
+
+	void PublishVolFireEmitters(const SVolFireEmitterData* src, u32 count);
+	u32  CopyVolFireEmitters(SVolFireEmitterData* out_dst, u32 max_count);
+
+	void PushVolBrushFire(const Fvector& pos, const Fvector& normal, float radius,
+		float lifetimeSec, bool skyOpen, u32 seed);
+	u32  CopyVolBrushFires(SVolBrushFirePatchData* out_dst, u32 max_count);
+
+	void TickVolumetricVfx(float dt, float rainDensity, float quenchRateScale = -1.0f);
+	void SetVolBrushQuenchScale(float scale) { m_vol_brush_quench_scale.store(clampr(scale, 0.0f, 4.0f), std::memory_order_relaxed); }
+	void ClearVolumetricVfx();
+
 private:
 	xrCriticalSection m_grass_trails_cs;
 	SGrassTrailStamp  m_grass_trail_stamps[kMaxGrassTrailStamps];
@@ -177,6 +244,16 @@ private:
 	xrCriticalSection m_grav_anomalies_cs;
 	SGravAnomalyData  m_grav_anomalies[kMaxGravAnomalies];
 	u32               m_grav_anomaly_count = 0;
+
+	xrCriticalSection      m_vol_vfx_cs;
+	SVolExplosionData      m_vol_explosions[kMaxVolExplosions];
+	u32                    m_vol_explosion_count = 0;
+	SVolFireEmitterData    m_vol_fire_emitters[kMaxVolFireEmitters];
+	u32                    m_vol_fire_emitter_count = 0;
+	SVolBrushFirePatchData m_vol_brush_fires[kMaxVolBrushFires];
+	float                  m_vol_brush_lifetimes[kMaxVolBrushFires];
+	u32                    m_vol_brush_fire_count = 0;
+	std::atomic<float>     m_vol_brush_quench_scale{ 1.0f };
 
 public:
 	void destroy_particles(bool all_particles);

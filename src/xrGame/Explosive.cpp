@@ -373,6 +373,54 @@ void CExplosive::Explode()
 	g_pGamePersistent->GrassBendersAddExplosion(cast_game_object()->ID(), pos, Fvector().set(0, -99, 0), 1.33f, ps_ssfx_int_grass_params_2.y, ps_ssfx_int_grass_params_2.x, m_fBlastRadius * 2.0f);
 	// Toroidal persistent blast crater in grass trail map
 	g_pGamePersistent->PushGrassTrailStamp(pos, pos, clampr(m_fBlastRadius * 1.15f, 2.0f, 16.0f), 1.0f);
+
+	// Wave 5.3e (Part D.4): Push RT-safe volumetric explosion event & localized ground-snapped brush fire patch
+	if (!g_dedicated_server && g_pGamePersistent)
+	{
+		const float blastR = clampr(m_fBlastRadius, 1.5f, 20.0f);
+		const float durSec = clampr(2.5f + blastR * 0.14f, 2.5f, 4.0f);
+		const float energy = clampr(0.80f + blastR * 0.085f, 0.80f, 2.25f);
+		const u32 expSeed = (u32(cast_game_object()->ID()) * 2654435761u) ^ (Device.dwTimeGlobal * 2246822519u) ^ 0x4558504Cu;
+		const u32 expFlags = 1u | ((m_eHitTypeBlast == ALife::eHitTypeBurn || m_eHitTypeBlast == ALife::eHitTypeLightBurn) ? 2u : 0u);
+		g_pGamePersistent->PushVolExplosion(pos, dir, blastR, durSec, energy, expFlags, expSeed);
+
+		// Spawn localized FireyJS brush-fire patch if blast is close to terrain/floor
+		collide::rq_result rqDown;
+		const float maxDrop = clampr(blastR * 0.55f, 2.0f, 4.5f);
+		Fvector downOrigin = pos;
+		downOrigin.y += 0.25f;
+		if (Level().ObjectSpace.RayPick(downOrigin, Fvector().set(0.0f, -1.0f, 0.0f), maxDrop, collide::rqtStatic, rqDown, NULL))
+		{
+			Fvector groundPos = downOrigin;
+			groundPos.y -= rqDown.range;
+			Fvector groundNorm = { 0.0f, 1.0f, 0.0f };
+			if (!rqDown.O && rqDown.element >= 0)
+			{
+				const Fvector* pVerts = Level().ObjectSpace.GetStaticVerts();
+				const CDB::TRI* pTris = Level().ObjectSpace.GetStaticTris();
+				if (pVerts && pTris)
+				{
+					const CDB::TRI* pTri = pTris + rqDown.element;
+					groundNorm.mknormal(pVerts[pTri->verts[0]], pVerts[pTri->verts[1]], pVerts[pTri->verts[2]]);
+					if (groundNorm.y < 0.0f)
+						groundNorm.invert();
+				}
+			}
+			// Only ignite reasonably walkable ground slopes (skip steep walls/ceilings)
+			if (groundNorm.y >= 0.45f)
+			{
+				Fvector skyOrigin = groundPos;
+				skyOrigin.y += 0.35f;
+				collide::rq_result rqSky;
+				const BOOL roofHit = Level().ObjectSpace.RayPick(
+					skyOrigin, Fvector().set(0.0f, 1.0f, 0.0f), 60.0f, collide::rqtStatic, rqSky, NULL);
+				const bool skyOpen = !roofHit;
+				const float patchR = clampr(blastR * 0.35f, 1.35f, 3.6f);
+				const float patchLife = clampr(7.5f + blastR * 0.45f, 7.5f, 13.5f);
+				g_pGamePersistent->PushVolBrushFire(groundPos, groundNorm, patchR, patchLife, skyOpen, expSeed ^ 0x42525553u);
+			}
+		}
+	}
 	
 	//	Msg("---------CExplosive Explode [%d] frame[%d]",cast_game_object()->ID(), Device.dwFrame);
 	OnBeforeExplosion();
