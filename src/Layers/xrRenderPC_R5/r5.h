@@ -471,7 +471,7 @@ public:
 	void add_SkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm);
 	void add_SkeletonWallmark(const Fmatrix* xf, CKinematics* obj, ref_shader& sh, const Fvector& start, const Fvector& dir, float size, float ttl = 0.f, bool ignore_opt = false);
 	virtual void add_SkeletonWallmark(const Fmatrix* xf, IKinematics* obj, IWallMarkArray* pArray, const Fvector& start, const Fvector& dir, float size, float ttl, bool ignore_opt) override;
-	virtual void remove_SkeletonWallmarksFromObject(IKinematics* obj) override;
+	virtual void remove_SkeletonWallmarksFromObject(const Fmatrix* xf) override;
 	virtual void update_Wallmarks() override;
 
 	virtual IRender_ObjectSpecific* ros_create(IRenderable* parent) override;

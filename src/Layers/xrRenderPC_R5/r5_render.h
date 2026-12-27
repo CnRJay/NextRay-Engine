@@ -88,7 +88,7 @@ public:
 	void add_StaticWallmark(IWallMarkArray* /*pArray*/, const Fvector& /*P*/, float /*s*/, CDB::TRI* /*T*/, Fvector* /*V*/, float /*ttl*/, bool /*ignore_opt*/, float /*rotation*/) override {}
 	void clear_static_wallmarks() override {}
 	void add_SkeletonWallmark(const Fmatrix* /*xf*/, IKinematics* /*obj*/, IWallMarkArray* /*pArray*/, const Fvector& /*start*/, const Fvector& /*dir*/, float /*size*/, float /*ttl*/, bool /*ignore_opt*/) override {}
-	void remove_SkeletonWallmarksFromObject(IKinematics* /*obj*/) override {}
+	void remove_SkeletonWallmarksFromObject(const Fmatrix* /*xf*/) override {}
 	void update_Wallmarks() override {}
 
 	IRender_ObjectSpecific* ros_create(IRenderable* parent) override;
