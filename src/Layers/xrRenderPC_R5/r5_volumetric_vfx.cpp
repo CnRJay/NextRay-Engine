@@ -5,6 +5,8 @@
 #include "r5_volumetric_vfx.h"
 #include "r5_console.h"
 #include "r5.h"
+#include "r5_rendertarget.h"
+#include "r5_fluid_fire.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_backend.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -734,11 +736,20 @@ bool CR5VolumetricVfx::RenderInternal(
 
 	if (wantFire)
 	{
+		const CNativeFluidFire* fluidFire =
+			(ps_r4_native_graphics != 0 && ps_r4_fluid_fire != 0 &&
+			 RImplementation.TargetMain && RImplementation.TargetMain->m_fluid_fire)
+			? RImplementation.TargetMain->m_fluid_fire
+			: nullptr;
+
 		const u32 n = std::min(env.vol_fire_emitter_count, u32(CRenderDevice::SRenderEnvSnapshot::kMaxVolFireEmitters));
 		for (u32 i = 0; i < n && fireCount < kMaxProxies; ++i)
 		{
 			const SVolFireEmitterData& f = env.vol_fire_emitters[i];
 			if (f.intensity <= 0.01f)
+				continue;
+			// Prevent campfire double-rendering when 3D Eulerian fluid fire owns this campfire slot
+			if (fluidFire && fluidFire->OwnsEmitterAt(f.pos))
 				continue;
 			const float camDist = camPos.distance_to(f.pos);
 			if (camDist > 62.0f)

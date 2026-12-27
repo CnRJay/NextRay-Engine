@@ -53,6 +53,7 @@ public:
 
 	// DXR 1.1 multi-bounce GI & soft area-light shadow coupling:
 	// Widens area-light sourceRadius for campfires and prioritizes upper-plume bounce radiance in SHARC GI.
+	bool OwnsEmitterAt(const Fvector& worldPos) const;
 	bool TryMatchCampfireAreaRadius(const Fvector& lightPos, float& outRadius) const;
 	void AppendDxrFireLights(std::vector<CDxrManagerDX12::SDxrWorldLightGPU>& outLights) const;
 

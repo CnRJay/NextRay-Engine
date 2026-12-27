@@ -345,6 +345,12 @@ bool CNativeFluidFire::SubmitJetEmitter(u64 emitterId, const Fvector& worldPos, 
 		m_submittedEmitters.push_back(e);
 	}
 
+	if (!ps_r4_native_graphics || !ps_r4_fluid_fire ||
+		!m_readyAtomic.load(std::memory_order_relaxed))
+	{
+		return false;
+	}
+
 	for (u32 i = 0; i < m_ownedCount && i < MAX_SLOTS; ++i)
 	{
 		if (m_ownedIds[i] == emitterId)
@@ -861,8 +867,15 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 
 	if (!ps_r4_native_graphics || !ps_r4_fluid_fire)
 	{
-		std::lock_guard<std::mutex> lock(m_emitterMtx);
-		m_ownedCount = 0;
+		if (m_gridW > 0 || m_currentQuality >= 0)
+		{
+			ReleaseVolumeResources();
+		}
+		else
+		{
+			std::lock_guard<std::mutex> lock(m_emitterMtx);
+			m_ownedCount = 0;
+		}
 		return;
 	}
 

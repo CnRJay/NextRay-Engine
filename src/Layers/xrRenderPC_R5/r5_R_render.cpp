@@ -385,7 +385,15 @@ namespace
 		outDeferredCount = 0;
 		outDxrWorldLights.clear();
 		if (!ps_r4_native_graphics)
+		{
+			if (RImplementation.TargetMain && RImplementation.TargetMain->m_fluid_fire &&
+				RImplementation.TargetMain->m_native_gfx)
+			{
+				RImplementation.TargetMain->m_fluid_fire->PrepareFrame(
+					RImplementation.TargetMain->m_native_gfx->GetViewContext());
+			}
 			return;
+		}
 		auto* targetMain = RImplementation.TargetMain;
 		if (!targetMain || !targetMain->m_native_gfx || !targetMain->m_native_gfx->HasHiZThisFrame())
 			return;
