@@ -166,7 +166,7 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 		RDEVICE.Statistic->Animation.Begin();
 #endif
 
-		Bone_Calculate(bones->at(iRoot), &Fidentity);
+		Bone_Calculate_Impl(bones->at(iRoot), &Fidentity);
 #ifdef DEBUG
 		check_kinematics				(this, dbg_name.c_str() );
 		RDEVICE.Statistic->Animation.End	();
@@ -273,14 +273,20 @@ void CKinematics::Bone_GetAnimPos(Fmatrix& pos, u16 id, u8 mask_channel, bool ig
 	pos.set(bi.mTransform);
 }
 
-void CKinematics::Bone_Calculate(CBoneData* bd, Fmatrix* parent)
+void CKinematics::Bone_Calculate_Impl(CBoneData* bd, Fmatrix* parent)
 {
 	u16 SelfID = bd->GetSelfID();
 	CBoneInstance& BONE_INST = LL_GetBoneInstance(SelfID);
 	CLBone(bd, BONE_INST, parent, u8(-1));
 	// Calculate children
-	for (CBoneData* bd : bd->children)
-		Bone_Calculate(bd, &BONE_INST.mTransform);
+	for (CBoneData* child : bd->children)
+		Bone_Calculate_Impl(child, &BONE_INST.mTransform);
+}
+
+void CKinematics::Bone_Calculate(CBoneData* bd, Fmatrix* parent)
+{
+	xrCriticalSectionGuard guard(&UCalc_Mutex);
+	Bone_Calculate_Impl(bd, parent);
 }
 
 void CKinematics::BoneChain_Calculate(const CBoneData* bd, CBoneInstance& bi, u8 mask_channel, bool ignore_callbacks)
