@@ -45,51 +45,54 @@
 <br />
 
 Built for heavily modded Anomaly setups like **G.A.M.M.A.**<br />
-DirectX 11 and DirectX 12 with ray tracing, higher FPS, a reworked A-Life system, spatial audio, DLSS and FSR with Frame Generation, physical sky and rain, and True PIP scopes.<br />
+High-FPS multithreaded engine with DirectX 11 today and DirectX 12, ray tracing, Frame Generation, physical sky and rain, reworked A-Life, and spatial audio coming in **2.0**.<br />
 Check out the **[NextRay Engine Wiki](https://github.com/CnRJay/NextRay-Engine/wiki)** for full guides, recommended settings, console commands, and modder docs.
 
 <br />
 
 </div>
 
+> [!NOTE]
+> **Current release vs. upcoming 2.0:** The current public release (`1.0.x`) ships DirectX 11 (`AnomalyDX11.exe`) with the core multithreaded performance, True PIP scopes, upscaling, volumetric fog, and built-in graphics improvements. Features marked **(Upcoming in 2.0)** below (including DirectX 12 / `AnomalyDX12.exe`, hardware ray tracing, Frame Generation, physical sky/clouds/rain/puddles, the reworked A-Life system, Steam Audio with HDR mixing, and the new animation/physics upgrades) are actively in development on the `dev` branch and are **not in the current release yet**, but will be added in **version 2.0**.
+
 ---
 
 ## Features
 
-### DirectX 12 & Ray Tracing
+### DirectX 12 & Ray Tracing *(Upcoming in 2.0)*
 - **Native DirectX 12 renderer (`AnomalyDX12.exe`).** Runs alongside the standard DX11 build and keeps existing DX11 shader mods like SSS 24, Atmospherics 2.69, and 3DSS working out of the box.
 - **Hardware ray tracing.** Ray-traced global illumination with multi-bounce light, soft sun and dynamic light shadows, ray-traced spotlight fog beams, hybrid reflections, foliage Opacity Micromaps, and moving stalkers/mutants in the ray-traced scene.
 - **Frame Generation.** NVIDIA DLSS Frame Generation (including 3x/4x Multi Frame Gen on RTX 50) and AMD FSR Frame Generation (works on any DX12 GPU), with clean scope and HUD handling.
 - **Faster streaming and lower VRAM.** DirectStorage NVMe texture streaming with GPU decompression, a DX12 render graph that reuses temporary GPU memory, auto-compacting PSO cache, async compute, and hardware mesh shaders.
 
 ### Sky, Weather, Graphics & Display
-- **Physical sky, 3D clouds, and storm fronts (DX12).** Optional full physical atmosphere with 3D volumetric clouds, procedural moon and starfield, physical Blowouts/Emissions, moving cloud shadows, epipolar god rays, and rolling storm fronts driven by your existing weather configs.
-- **Physical rain, puddles, and visor droplets (DX12).** 3D raindrops that react to wind and blasts, puddles baked from real low ground spots, roof-edge drips, individual raindrop ripples, multi-flash lightning, and simulated gas-mask droplets.
-- **Anomalies, fire, and terrain effects.** Gravitational anomaly lensing (ghost-free with DLSS/FSR/FG), volumetric explosions and rain-quenched brush fire (safe alongside HollywoodFX), trampled grass trails, and interactive swamp ground fog.
-- **Upscaling and anti-aliasing.** NVIDIA DLSS 4.5 and DLAA, DLSS Ray Reconstruction (DX12), AMD FSR 3.1 / FSR 4.1.2 ML, or built-in TAA. Menus, HUD, 3D PDAs, and scopes stay at full resolution.
-- **Built-in lighting, HDR10, and Photo Mode.** Ambient occlusion, contact shadows, 3D volumetric fog, reflections, bloom, auto-exposure, interior darkness, true HDR10 peak-nit calibration plus AgX/PBR Neutral/ACES 2.0 tonemapping in HDR10 and SDR, crisp 4K MSDF UI fonts, CRT monitor/PDA psy-glitch effects, and a full paused Photo Mode with converged PNG/EXR capture.
+- **Physical sky, 3D clouds, and storm fronts *(Upcoming in 2.0, DX12)*.** Optional full physical atmosphere with 3D volumetric clouds, procedural moon and starfield, physical Blowouts/Emissions, moving cloud shadows, epipolar god rays, and rolling storm fronts driven by your existing weather configs.
+- **Physical rain, puddles, and visor droplets *(Upcoming in 2.0, DX12)*.** 3D raindrops that react to wind and blasts, puddles baked from real low ground spots, roof-edge drips, individual raindrop ripples, multi-flash lightning, and simulated gas-mask droplets.
+- **Anomalies, fire, and terrain effects *(Upcoming in 2.0, DX12)*.** Gravitational anomaly lensing (ghost-free with DLSS/FSR/FG), volumetric explosions and rain-quenched brush fire (safe alongside HollywoodFX), trampled grass trails, and interactive swamp ground fog.
+- **Upscaling and anti-aliasing.** NVIDIA DLSS 4.5 and DLAA, AMD FSR 3.1, or built-in TAA (plus DLSS Ray Reconstruction and FSR 4.1.2 ML on DX12 in 2.0). Menus, HUD, 3D PDAs, and scopes stay at full resolution.
+- **Built-in lighting, HDR10, and Photo Mode.** Ambient occlusion, contact shadows, 3D volumetric fog, reflections, bloom, auto-exposure, interior darkness, and HDR10; **2.0** adds true HDR10 peak-nit calibration, AgX/PBR Neutral/ACES 2.0 tonemapping in HDR10 and SDR, crisp 4K MSDF UI fonts, CRT monitor/PDA psy-glitch effects, and a full paused Photo Mode with converged PNG/EXR capture.
 
-### A-Life, Stealth, AI & Combat Feel
+### A-Life, Stealth, AI & Combat Feel *(Upcoming in 2.0)*
 - **Reworked A-Life simulation.** Squads spawn in spread-out walking formations instead of stacked on one point, walk smoothly across maps offline, detour around fresh battlefields, and remember ongoing fights across switch distance.
 - **A reactive Zone.** Loud gunfire, explosions, deaths, and distress calls alert nearby roaming squads and scavenging mutants. Offline unsuppressed fights play real directional gunfire in the distance, and nearby friendly squads call out targets over radio.
 - **Real offline gear evaluation and safe saves.** Offline combat checks real weapons, ammo, armor, rank, and health. World state saves to a companion `.nralife` file without changing standard `.scop` saves.
 - **Stealth, crowd steering, and combat realism.** Dynamic light and DXR actor stealth exposure probing, doorway-aware stealth hearing, ORCA crowd steering so stalkers don't jam up in hallways, physical persistent shell casings with surface clinks, angled armor plate penetration (auto-yielding to GBO), plus opt-in bone-hull cloth, planar crate fracture, and safe-zone witness stealth.
 - **Better hit feedback and physics.** Procedural bullet hit flinches, active-ragdoll muscle decay and stumble/wall-bracing on heavy hits, dynamic blood decals on objects, smooth stair movement, and a built-in prone fix on every outfit.
 
-### Spatial Audio
+### Spatial Audio *(Upcoming in 2.0)*
 - **Ready-to-play OpenAL Soft.** Automatically picks your device's native sample rate, high-quality resampling, 48 kHz mod OGG support, and an output limiter with no manual `alsoft.ini` tweaking needed.
 - **Live 3D headphone audio (HRTF) and EFX.** Switch HRTF on the fly in the Sound menu, with wall and corner muffling, distance air absorption, speed-of-sound delay, and automatic indoor room reverb.
 - **Steam Audio and 6-bus HDR mixing.** Optional ray-traced acoustics with baked level support and dynamic HDR audio mixing that keeps gunfire punchy, dialogue clear, and background noise balanced without clipping.
 
 ### Scopes & Tactical Optics
 - **True PIP scopes.** Only the lens is zoomed while the world around it stays normal, with see-through weapon fade or full weapon hiding, optional tube illumination, and an in-game ImGui Optic Workbench (`F11`). Based on the work of TheLostInPlace.
-- **Hybrid optics, NVG autogating, IR lasers, and world thermals.** Supports flip-to-side magnifiers, canted sights, dual focal plane reticles, realistic NVG brightness autogating, NVG-only IR lasers, and 3DSS-safe thermal heat emitters (campfires, lamps, generators, warm gun barrels, fresh brass and blood).
+- **Hybrid optics, NVG autogating, IR lasers, and world thermals.** Supports flip-to-side magnifiers, canted sights, and dual focal plane reticles; **2.0** adds realistic NVG brightness autogating, NVG-only IR lasers, and 3DSS-safe thermal heat emitters (campfires, lamps, generators, warm gun barrels, fresh brass and blood).
 
 ### Performance, Responsiveness & Big Modpacks
-- **Zero-stutter input and quick-saves.** Win32 Raw Input (`WM_INPUT`), accurate NVIDIA Reflex input sampling, automatic VRR frame capping, and background async F5 quick-saves with fixed HDR10 thumbnails.
+- **Zero-stutter input and quick-saves *(Upcoming in 2.0)*.** Win32 Raw Input (`WM_INPUT`), accurate NVIDIA Reflex input sampling, automatic VRR frame capping, and background async F5 quick-saves with fixed HDR10 thumbnails.
 - **Dedicated render thread and smart CPU pinning.** Prepares the next frame while the current one is drawn, automatically uses AMD X3D V-Cache CCDs and Intel P-cores, and spreads AI, bones, particles, and loading across cores.
-- **GPU-resident grass and fast culling.** Grass lives in a persistent GPU pool with automatic simplified LODs for distance and shadows, alongside meshlet culling, instanced trees, GPU compute particles, and wide BVH collision raycasts.
-- **Faster startup and lower VRAM.** `mimalloc` memory allocator, cached DLTX and XML string tables, mip-level texture streaming, and a background BC7 / GDeflate compression cache (`appdata/textures_cache`) that cuts uncompressed mod texture VRAM by around 75%.
+- **GPU-resident grass and fast culling.** Grass lives in a persistent GPU pool with automatic simplified LODs for distance and shadows, alongside meshlet culling (with instanced trees, GPU compute particles, and wide BVH collision raycasts arriving in 2.0).
+- **Faster startup and lower VRAM.** `mimalloc` memory allocator, cached DLTX and XML string tables, mip-level texture streaming, and a background BC7 compression cache (`appdata/textures_cache`, plus DirectStorage GDeflate in 2.0) that cuts uncompressed mod texture VRAM by around 75%.
 - **64-bit Lua, 1M+ object IDs, and 256-bone rigs.** Removes the old 2 GB Lua script crash, raises the object ID cap from 65,535 to over 1 million, and lifts the 64-bone skeleton limit.
 - **Works with your mods.** G.A.M.M.A., MO2, DLTX, DXML, 3DSS, Screen Space Shaders 24, Atmospherics 2.69, Beef's NVG, Grok's Ballistics Overhaul, and HollywoodFX.
 
@@ -117,9 +120,9 @@ Measured in Cordon on a heavily modded G.A.M.M.A. install.
 
 1. **Back up** the `bin` and `gamedata` folders in your Anomaly folder.
 2. **Delete** `ANOMALY/gamedata`, **except `gamedata/configs/axr_options.ltx`** if you have one there (that file holds your in-game and MCM settings if it isn't already stored inside an MO2 mod). Deleting the rest clears out old engine files that can cause conflicts. G.A.M.M.A. and MO2 mods are safe because they live in `GAMMA/mods`. If you put mods in `ANOMALY/gamedata` by hand, you will need to add them back afterwards.
-3. **Download** `STALKER-Anomaly-DX12_<version>.zip` (for DirectX 12, ray tracing, physical sky/rain, and Frame Generation) or `STALKER-Anomaly-DX11_<version>.zip` (for standard DirectX 11) from the [latest release](https://github.com/CnRJay/NextRay-Engine/releases/latest).
+3. **Download** `STALKER-Anomaly-DX11_<version>.zip` from the [latest release](https://github.com/CnRJay/NextRay-Engine/releases/latest) *(once **2.0** releases, `STALKER-Anomaly-DX12_<version>.zip` will also be available for DirectX 12, ray tracing, physical sky/rain, and Frame Generation)*.
 4. **Extract** `bin` and `gamedata` into your Anomaly folder and overwrite when asked.
-5. **Launch** `AnomalyDX12.exe` or `AnomalyDX11.exe` through MO2 or directly (never `AnomalyDX11AVX.exe`, since AVX2 is picked up automatically).
+5. **Launch** `AnomalyDX11.exe` *(or `AnomalyDX12.exe` in 2.0)* through MO2 or directly (never `AnomalyDX11AVX.exe`, since AVX2 is picked up automatically).
 
 Existing Modded Exes saves load normally, and you don't need to delete your shader cache. See the [Installation & Upgrading wiki page](https://github.com/CnRJay/NextRay-Engine/wiki/Installation-and-Upgrading) for full details.
 
@@ -137,9 +140,9 @@ Existing Modded Exes saves load normally, and you don't need to delete your shad
 <summary><b>Which zip do I need?</b></summary>
 <br />
 
-- **DX12:** DirectX 12 build with hardware ray tracing, Frame Generation, physical sky/clouds/rain/puddles, and DirectStorage. Recommended for modern GPUs.
-- **DX11:** standard DirectX 11 build. Best for older GPUs or if you don't need ray tracing or Frame Generation.
-- **ProfiledDX11 / ProfiledDX12:** side-by-side builds for performance reports (`prof_capture`). They don't overwrite your normal game exe and run a little slower.
+- **DX11 (Current `1.0.x` release):** standard DirectX 11 build (`AnomalyDX11.exe`).
+- **DX12 *(Upcoming in 2.0)*:** DirectX 12 build (`AnomalyDX12.exe`) with hardware ray tracing, Frame Generation, physical sky/clouds/rain/puddles, and DirectStorage.
+- **ProfiledDX11 / ProfiledDX12 *(DX12 in 2.0)*:** side-by-side builds for performance reports (`prof_capture`). They don't overwrite your normal game exe and run a little slower.
 - **Files ending in `_pdb`:** debug files for developers.
 
 </details>
@@ -159,10 +162,10 @@ Delete `bin` and `gamedata` from your Anomaly folder, then put your backups back
 The defaults are ready to play. Most options live under **Options > Modded Exes**:
 
 - **Visual > Advanced Graphics:** quality presets (Off, Low, Medium, High, Ultra) and individual sliders for AO, contact shadows, fog, reflections, bloom, puddles, and interior darkness.
-- **Visual > Upscaling & Anti-Aliasing:** TAA, DLSS, FSR, Reflex, low latency, and (on DX12) DLSS/FSR Frame Generation and Ray Reconstruction.
-- **Visual > Ray Tracing (DX12):** hardware ray tracing toggle, quality preset, GI, shadows, reflections, dynamic lights, and dynamic objects.
+- **Visual > Upscaling & Anti-Aliasing:** TAA, DLSS, FSR, Reflex, low latency, and *(upcoming in 2.0, DX12)* DLSS/FSR Frame Generation and Ray Reconstruction.
+- **Visual > Ray Tracing *(Upcoming in 2.0, DX12)*:** hardware ray tracing toggle, quality preset, GI, shadows, reflections, dynamic lights, and dynamic objects.
 - **Visual > Picture in Picture:** True PIP scopes, weapon fade/hide, and zoom smoothing (press `F11` for the live Optic Workbench).
-- **Sound > General & Modded Exes > Sound:** live 3D headphone audio (HRTF), EFX spatial audio, wall muffling, dynamic room reverb, and Steam Audio.
+- **Sound > General & Modded Exes > Sound *(Upcoming in 2.0)*:** live 3D headphone audio (HRTF), EFX spatial audio, wall muffling, dynamic room reverb, and Steam Audio.
 
 For the full list of menus and console commands, see the [Menu Reference](https://github.com/CnRJay/NextRay-Engine/wiki/Menu-Reference) on the Wiki.
 
@@ -170,25 +173,25 @@ For the full list of menus and console commands, see the [Menu Reference](https:
 <summary><b>Common console commands</b></summary>
 <br />
 
-Open the console with `~`.
+Open the console with `~`. Commands marked `(2.0)` will be added in version 2.0 and are not in the current `1.0.x` release yet.
 
 | Command | Range | Default | What it does |
 | :--- | :---: | :---: | :--- |
 | `r4_native_graphics` | 0 to 1 | 1 | Built-in graphics effects |
 | `r4_native_preset` | 1 to 5 | 3 | Quality preset, 1 is Off and 5 is Ultra |
 | `r4_upscaler` | 0 to 3 | 1 | 0 off, 1 TAA, 2 DLSS, 3 FSR |
-| `r5_dxr` | 0 to 1 | 0 | Hardware ray tracing (DX12 only) |
-| `r5_dxr_quality` | 0 to 2 | 1 | Ray tracing quality: 0 Low, 1 Medium, 2 High |
-| `r5_dlss_fg` / `r5_fsr_fg` | 0 to 4 / 0 to 1 | 0 | DLSS Frame Gen / AMD FSR Frame Gen (DX12 only) |
-| `r5_sky_mode` | 0 to 1 | 1 | 0 Legacy Atmospherics skybox, 1 Full physical sky & 3D clouds (DX12) |
-| `r5_rt_rain` | 0 to 1 | 1 | 3D physical rain, puddles, and ripples (DX12 only) |
-| `r5_vfx_volumetric_mode` | 0 to 2 | 1 | 0 Legacy particles, 1 Augment, 2 Full volumetric override (DX12) |
-| `r4_tonemap_mode` | 0 to 4 | 0 | 0 Legacy/Mod, 1 AgX, 2 AgX Punchy, 3 PBR Neutral, 4 ACES 2.0 |
-| `alife_overhaul` | 0 to 1 | 1 | Reworked A-Life simulation master switch |
-| `g_async_quicksave` | 0 to 1 | 1 | Background async F5 quick-save compression & write |
-| `g_physical_shells` | 0 to 1 | 1 | Persistent physical 3D ejected shell casings |
-| `snd_hrtf` | 0 to 2 | 0 | 3D headphone audio: 0 Auto, 1 Headphones, 2 Speakers |
-| `snd_steam_audio` | 0 to 1 | 1 | Steam Audio ray-traced acoustics (uses `phonon.dll` when present) |
+| `r5_dxr` | 0 to 1 | 0 | *(2.0, DX12)* Hardware ray tracing |
+| `r5_dxr_quality` | 0 to 2 | 1 | *(2.0, DX12)* Ray tracing quality: 0 Low, 1 Medium, 2 High |
+| `r5_dlss_fg` / `r5_fsr_fg` | 0 to 4 / 0 to 1 | 0 | *(2.0, DX12)* DLSS Frame Gen / AMD FSR Frame Gen |
+| `r5_sky_mode` | 0 to 1 | 1 | *(2.0, DX12)* 0 Legacy Atmospherics skybox, 1 Full physical sky & 3D clouds |
+| `r5_rt_rain` | 0 to 1 | 1 | *(2.0, DX12)* 3D physical rain, puddles, and ripples |
+| `r5_vfx_volumetric_mode` | 0 to 2 | 1 | *(2.0, DX12)* 0 Legacy particles, 1 Augment, 2 Full volumetric override |
+| `r4_tonemap_mode` | 0 to 4 | 0 | *(2.0)* 0 Legacy/Mod, 1 AgX, 2 AgX Punchy, 3 PBR Neutral, 4 ACES 2.0 |
+| `alife_overhaul` | 0 to 1 | 1 | *(2.0)* Reworked A-Life simulation master switch |
+| `g_async_quicksave` | 0 to 1 | 1 | *(2.0)* Background async F5 quick-save compression & write |
+| `g_physical_shells` | 0 to 1 | 1 | *(2.0)* Persistent physical 3D ejected shell casings |
+| `snd_hrtf` | 0 to 2 | 0 | *(2.0)* 3D headphone audio: 0 Auto, 1 Headphones, 2 Speakers |
+| `snd_steam_audio` | 0 to 1 | 1 | *(2.0)* Steam Audio ray-traced acoustics (uses `phonon.dll` when present) |
 | `r__mt_decouple` | 0 to 1 | 1 | Dedicated render thread |
 | `r4_tex_stream` | 0 to 1 | 1 | Mip-level texture streaming |
 | `r4_gpu_grass_cull` | 0 to 1 | 1 | GPU grass culling and indirect draws |
