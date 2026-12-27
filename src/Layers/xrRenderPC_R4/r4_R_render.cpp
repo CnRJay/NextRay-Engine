@@ -1723,8 +1723,9 @@ void CRender::renderSceneLighting(BOOL bSUN, bool svp, bool preExtracted)
 		}
 	}
 
-	// Step 3D Eulerian GPU Fluid Fire simulation once on TargetMain BEFORE SVP and Main combine.
-	if (ps_r4_native_graphics && ps_r4_fluid_fire && TargetMain && TargetMain->m_fluid_fire)
+	// Step 3D Eulerian GPU Fluid Fire simulation once on TargetMain BEFORE SVP and Main combine
+	// (always invoked when m_fluid_fire exists so disabling r4_fluid_fire/r4_native_graphics releases 3D VRAM immediately).
+	if (TargetMain && TargetMain->m_fluid_fire)
 	{
 		const bool onRT = CRenderThread::IsOnRenderThread();
 		const Fvector camPos = onRT ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;

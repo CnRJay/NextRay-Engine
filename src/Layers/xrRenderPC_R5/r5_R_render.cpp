@@ -205,7 +205,15 @@ namespace
 	void DispatchNativeLightClusters_R5(const xr_vector<light*>& pts, const xr_vector<light*>& spots, const xr_vector<light*>& shadowed)
 	{
 		if (!ps_r4_native_graphics)
+		{
+			if (RImplementation.TargetMain && RImplementation.TargetMain->m_fluid_fire &&
+				RImplementation.TargetMain->m_native_gfx)
+			{
+				RImplementation.TargetMain->m_fluid_fire->PrepareFrame(
+					RImplementation.TargetMain->m_native_gfx->GetViewContext());
+			}
 			return;
+		}
 		auto* targetMain = RImplementation.TargetMain;
 		if (!targetMain || !targetMain->m_native_gfx || !targetMain->m_native_gfx->HasHiZThisFrame())
 			return;

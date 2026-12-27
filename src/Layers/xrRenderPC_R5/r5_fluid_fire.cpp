@@ -250,6 +250,12 @@ bool CNativeFluidFire::SubmitJetEmitter(u64 emitterId, const Fvector& worldPos, 
 		m_submittedEmitters.push_back(e);
 	}
 
+	if (!ps_r4_native_graphics || !ps_r4_fluid_fire ||
+		!m_readyAtomic.load(std::memory_order_relaxed))
+	{
+		return false;
+	}
+
 	for (u32 i = 0; i < m_ownedCount && i < MAX_SLOTS; ++i)
 	{
 		if (m_ownedIds[i] == emitterId)
@@ -662,6 +668,28 @@ void CNativeFluidFire::PrepareFrame(const SR5ViewContext& vc)
 {
 	if (vc.isSVP)
 		return;
+
+	if (!ps_r4_native_graphics || !ps_r4_fluid_fire)
+	{
+		m_activeSlotCount = 0;
+		m_totalSubsteps = 0;
+		m_anyNeedsPrep = false;
+		for (u32 s = 0; s < MAX_SLOTS; ++s)
+			m_slotSubsteps[s] = 0;
+
+		if (m_gridW > 0 || m_currentQuality >= 0)
+		{
+			ReleaseVolumeResources();
+		}
+		else
+		{
+			std::lock_guard<std::mutex> lock(m_emitterMtx);
+			m_ownedCount = 0;
+		}
+		m_preparedFrameId = u32(-1);
+		return;
+	}
+
 	if (m_preparedFrameId == vc.frameIndex)
 		return;
 	m_preparedFrameId = vc.frameIndex;
@@ -671,13 +699,6 @@ void CNativeFluidFire::PrepareFrame(const SR5ViewContext& vc)
 	m_anyNeedsPrep = false;
 	for (u32 s = 0; s < MAX_SLOTS; ++s)
 		m_slotSubsteps[s] = 0;
-
-	if (!ps_r4_native_graphics || !ps_r4_fluid_fire)
-	{
-		std::lock_guard<std::mutex> lock(m_emitterMtx);
-		m_ownedCount = 0;
-		return;
-	}
 
 	if (!EnsureShaders() || !EnsureQualityResources(ps_r4_fluid_fire_quality))
 		return;
@@ -1121,6 +1142,25 @@ void CNativeFluidFire::DispatchSimulation(const SR5ViewContext& vc, ID3D12Graphi
 
 	m_totalSubsteps = 0;
 	m_frameCounter++;
+}
+
+bool CNativeFluidFire::OwnsEmitterAt(const Fvector& worldPos) const
+{
+	if (!ps_r4_native_graphics || !ps_r4_fluid_fire || m_activeSlotCount == 0)
+		return false;
+
+	for (u32 s = 0; s < MAX_SLOTS; ++s)
+	{
+		const SFluidSlot& slot = m_slots[s];
+		if (!slot.active || !slot.resourcesAllocated)
+			continue;
+		const float dx = worldPos.x - slot.worldPos.x;
+		const float dz = worldPos.z - slot.worldPos.z;
+		const float dy = worldPos.y - slot.worldPos.y;
+		if ((dx * dx + dz * dz) < 2.25f && dy > -0.6f && dy < 1.8f)
+			return true;
+	}
+	return false;
 }
 
 bool CNativeFluidFire::TryMatchCampfireAreaRadius(const Fvector& lightPos, float& outRadius) const
