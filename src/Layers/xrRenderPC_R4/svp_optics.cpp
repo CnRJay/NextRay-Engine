@@ -513,6 +513,11 @@ void CRenderTarget::EnsureScopeShaders()
 	s_svp_gun_composite.create("svp_gun_composite");
 	s_svp_distort_stamp.create("svp_distort_stamp");
 	s_svp_taa_stamp.create("svp_taa_stamp");
+#if defined(USE_DX12)
+	s_svp_lens_motion.create("svp_lens_motion_write");
+	t_svp_mv.create("$user$ssfx_motion_vectors$svp");
+	t_svp_lens_pos.create("$user$svp_lens_pos");
+#endif
 	t_svp_nearblur_src.create("$user$svp_nearblur_src");
 	t_svp_nearblur_pos.create("$user$svp_nearblur_pos");
 	t_svp_nearblur_tile.create("$user$svp_nearblur_tile");

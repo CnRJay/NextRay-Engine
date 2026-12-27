@@ -43,6 +43,8 @@ namespace xrDX12
 		void SetBackBufferAsTarget();
 		void SetRenderTargets(uint32_t count, CDx12RenderTarget* const* colorRts, CDx12RenderTarget* depthRt,
 			bool includeSwapchainBackbufferAtSlot0 = false, bool useSwapchainDepth = false);
+		void SetCustomRenderTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle, DXGI_FORMAT rtvFormat,
+			uint32_t width, uint32_t height, CDx12RenderTarget* depthRt = nullptr, bool useSwapchainDepth = false);
 		uint32_t GetNumBoundRtvs() const { return m_numRtvs; }
 		DXGI_FORMAT GetBoundRtvFormat(uint32_t slot = 0) const { return (slot < kMaxRtvs) ? m_rtvFormats[slot] : DXGI_FORMAT_UNKNOWN; }
 		DXGI_FORMAT GetBoundDsvFormat() const { return m_dsvFormat; }
@@ -200,6 +202,7 @@ namespace xrDX12
 		DXGI_FORMAT                           m_rtvFormats[kMaxRtvs]{};
 		DXGI_FORMAT                           m_dsvFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 		CDx12RenderTarget*                    m_activeRtvs[kMaxRtvs]{};
+		D3D12_CPU_DESCRIPTOR_HANDLE           m_customRtv0{};
 		CDx12RenderTarget*                    m_activeDepthRt = nullptr;
 		bool                                  m_activeSwapchainRtv0 = false;
 		bool                                  m_activeSwapchainDsv = false;

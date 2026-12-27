@@ -1513,7 +1513,7 @@ void CNativeGraphics::AccumulateUpscalerReactiveDelta(CDx12RenderTarget* preRt, 
 		m_upscaleInH = 0;
 		m_upscaleDeltaValidThisFrame = false;
 
-		if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
+		if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true, true) ||
 			!m_upscaleReactTex.Create("NativeUpscaleReact", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
 			!m_upscaleCompTex.Create("NativeUpscaleComp", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
 			!m_upscaleDeltaTex.Create("NativeUpscaleDelta", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))
@@ -1564,7 +1564,7 @@ bool CNativeGraphics::PrepareUpscalerMotionVectors(CDx12RenderTarget* posRt, CDx
 		m_upscaleInH = 0;
 		m_upscaleDeltaValidThisFrame = false;
 
-		if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
+		if (!m_upscaleMvTex.Create("NativeUpscaleMV", renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, 1, true, true) ||
 			!m_upscaleReactTex.Create("NativeUpscaleReact", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
 			!m_upscaleCompTex.Create("NativeUpscaleComp", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true) ||
 			!m_upscaleDeltaTex.Create("NativeUpscaleDelta", renderW, renderH, DXGI_FORMAT_R8_UNORM, 1, true))

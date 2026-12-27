@@ -28,6 +28,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 #include "../../xrEngine/svp_gameplay_cvars.h"
+#include "../../../gamedata/shaders/r3/scope_defines.h"
 #include "../xrRenderPC_R4/svp_optics.h"
 
 #include <cmath>
@@ -2801,14 +2802,8 @@ void CRenderTarget::phase_combine()
 		RImplementation.GMBase.RGraph.mapHUDAfterUpscaling.clear();
 	}
 
-	// Clear True PIP / 3DSS capture maps at main-pass tail after every consumer (including post-upscaling reflex)
-	if (isMain)
-	{
-		RImplementation.GMBase.RGraph.mapScopeHUDSorted.clear();
-		RImplementation.GMBase.RGraph.mapScopeHUDObjective.clear();
-		RImplementation.GMBase.RGraph.mapReflexHUDSorted.clear();
-		RImplementation.GMBase.RGraph.mapTransparentHUDSorted.clear();
-	}
+	// Note: True PIP / 3DSS capture maps are cleared after 5b/5c Frame Generation (below) so
+	// phase_svp_lens_motion() can still draw mapScopeHUDSorted into NativeUpscaleMV.
 
 	// 5. Final Combine 2 + Tonemapping (routes through rt_scene_final/rt_Color -> phase_pp when active or in HDR10)
 	// In HDR10 mode, phase_pp() runs postprocess.ps which performs HDR10_ToDisplay_World (grading, tonemap, BT.2020, ST.2084 PQ).
@@ -2951,23 +2946,40 @@ void CRenderTarget::phase_combine()
 
 	if (isMain)
 	{
-		// 5b. NVIDIA Streamline DX12 DLSS-G Frame Generation (2x/3x/4x MFG, HUD-less backbuffer snapshot before 2D UI)
 		auto& slMgr = CStreamlineManager::Instance();
+		auto& fsrMgr = CFsr3Manager::Instance();
+
+		// Hoist motion vector preparation once for Frame Generation (DLSS-G / FSR FG), then patch
+		// True PIP scope lens pixels with exact Jacobian-inverted SVP world motion vectors so
+		// neither deferred True PIP (ps_r4_upscaler >= 2) nor masked Native/SSFX TAA (<= 1) feeds
+		// unmagnified background or zeroed MVs into Frame Generation.
+		xrDX12::CDx12NativeTexture2D* fgMvTex = nullptr;
+		const bool fgRequested = !_menu_pp && m_native_gfx != nullptr &&
+			((slMgr.IsDlssGSupported() && slMgr.IsReflexActive() && ps_r5_dlss_fg > 0) ||
+			 (fsrMgr.IsFrameGenSupported() && ps_r5_fsr_fg > 0));
+		if (fgRequested)
+		{
+			fgMvTex = CNativeUpscalerManager::Instance().GetLastPreparedMvTex();
+			if (!fgMvTex && rt_Position && rt_Position->pSurface)
+			{
+				auto* rawMvRt = (rt_ssfx_motion_vectors && rt_ssfx_motion_vectors->pSurface)
+					? rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
+				xrDX12::CDx12NativeTexture2D* dummyReact = nullptr;
+				m_native_gfx->PrepareUpscalerMotionVectors(rt_Position->pSurface->renderTarget, rawMvRt,
+					Width, Height, &fgMvTex, &dummyReact);
+			}
+			if (fgMvTex && fgMvTex->IsValid())
+				phase_svp_lens_motion(fgMvTex);
+		}
+
+		// 5b. NVIDIA Streamline DX12 DLSS-G Frame Generation (2x/3x/4x MFG, HUD-less backbuffer snapshot before 2D UI)
 		if (slMgr.IsDlssGSupported())
 		{
 			if (ps_r5_dlss_fg > 0 && !_menu_pp && m_native_gfx)
 			{
 				auto& dev = xrDX12::CDx12Device::Instance();
 				ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
-				auto* mvTex = CNativeUpscalerManager::Instance().GetLastPreparedMvTex();
-				if (!mvTex && rt_Position && rt_Position->pSurface)
-				{
-					auto* rawMvRt = (rt_ssfx_motion_vectors && rt_ssfx_motion_vectors->pSurface)
-						? rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
-					xrDX12::CDx12NativeTexture2D* dummyReact = nullptr;
-					m_native_gfx->PrepareUpscalerMotionVectors(rt_Position->pSurface->renderTarget, rawMvRt,
-						Width, Height, &mvTex, &dummyReact);
-				}
+				auto* mvTex = fgMvTex;
 				ID3D12Resource* hudLessRes = dev.GetCurrentBackBuffer();
 				ID3D12Resource* depthRes = GetHardwareDepthResource();
 				if (cmd && hudLessRes && depthRes && mvTex && mvTex->IsValid())
@@ -3036,7 +3048,6 @@ void CRenderTarget::phase_combine()
 		}
 
 		// 5c. AMD FidelityFX FSR SDK v2.4.0 Frame Generation (mutually exclusive with DLSS-G)
-		auto& fsrMgr = CFsr3Manager::Instance();
 		if (fsrMgr.IsFrameGenSupported())
 		{
 			const bool wantFsrFg = (ps_r5_fsr_fg > 0 && !slMgr.IsDlssGActive() && !_menu_pp && m_native_gfx != nullptr);
@@ -3044,15 +3055,7 @@ void CRenderTarget::phase_combine()
 			{
 				auto& dev = xrDX12::CDx12Device::Instance();
 				ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
-				auto* mvTex = CNativeUpscalerManager::Instance().GetLastPreparedMvTex();
-				if (!mvTex && rt_Position && rt_Position->pSurface)
-				{
-					auto* rawMvRt = (rt_ssfx_motion_vectors && rt_ssfx_motion_vectors->pSurface)
-						? rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
-					xrDX12::CDx12NativeTexture2D* dummyReact = nullptr;
-					m_native_gfx->PrepareUpscalerMotionVectors(rt_Position->pSurface->renderTarget, rawMvRt,
-						Width, Height, &mvTex, &dummyReact);
-				}
+				auto* mvTex = fgMvTex;
 				ID3D12Resource* backBufRes = dev.GetCurrentBackBuffer();
 				auto* hudLessTex = EnsureFsrHudLessTex(DisplayWidth, DisplayHeight, dev.GetBackBufferFormat());
 				ID3D12Resource* depthRes = GetHardwareDepthResource();
@@ -3126,10 +3129,183 @@ void CRenderTarget::phase_combine()
 			}
 		}
 
+		// Clear True PIP / 3DSS capture maps at main-pass tail after all consumers (including FG lens MVs)
+		RImplementation.GMBase.RGraph.mapScopeHUDSorted.clear();
+		RImplementation.GMBase.RGraph.mapScopeHUDObjective.clear();
+		RImplementation.GMBase.RGraph.mapReflexHUDSorted.clear();
+		RImplementation.GMBase.RGraph.mapTransparentHUDSorted.clear();
+
 		bus_readback_capture(ShaderBus::readback_backbuffer, nullptr);
 	}
 
 	RCache.set_Stencil(FALSE);
+}
+
+void CRenderTarget::phase_svp_lens_motion(xrDX12::CDx12NativeTexture2D* dstMvTex)
+{
+	if (!dstMvTex || !dstMvTex->IsValid() || dstMvTex->GetRtvHandle(0).ptr == 0)
+		return;
+	if (!isMain || !Device.true_pip_on || !Device.IsRenderSVPActive())
+		return;
+	auto* S = RImplementation.TargetSVP;
+	if (!S || !S->rt_ssfx_motion_vectors || !S->rt_ssfx_motion_vectors->pSurface)
+		return;
+	if (RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
+		return;
+
+	const bool on_rt = CRenderThread::IsOnRenderThread();
+	const bool alt_sight = on_rt ? Device.m_rt_view.svp_alt_sight : Device.m_SecondViewport.svp_alt_sight;
+	const auto& rt_eyepiece = on_rt ? Device.m_rt_view.svp_eyepiece : Device.m_SecondViewport.eyepiece;
+	if (alt_sight || rt_eyepiece.radius <= EPS)
+		return;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.IsFrameActive() ? dev.GetCommandList() : nullptr;
+	if (!cmd)
+		return;
+
+	EnsureScopeShaders();
+	if (!s_svp_lens_motion || !s_svp_lens_motion->E[0])
+		return;
+
+	PIX_EVENT(PHASE_SVP_LENS_MOTION);
+
+	// Point dedicated SVP MV & Position aliases at TargetSVP without disturbing $user$generic2
+	if (t_svp_mv)
+		t_svp_mv->surface_set(S->rt_ssfx_motion_vectors->pSurface);
+	if (t_svp_lens_pos && S->rt_Position && S->rt_Position->pSurface)
+		t_svp_lens_pos->surface_set(S->rt_Position->pSurface);
+	RCache.Invalidate(false);
+
+	// Track per-frame 1P eyepiece screen-UV translation for reticle/shadow/sway HUD motion
+	const u32 curFrame = Device.GetRenderFrame();
+	const u32 curSession = Device.GetRenderSVPSession();
+	const u32 curEpoch = on_rt ? Device.m_rt_view.svp_optic_epoch : Device.m_SecondViewport.svp_optic_epoch;
+	const Fmatrix& mHudFull = on_rt ? Device.m_rt_view.mFullTransformHud : Device.mFullTransformHud;
+	const Fvector4 eyeWorld4{ rt_eyepiece.m_W.c.x, rt_eyepiece.m_W.c.y, rt_eyepiece.m_W.c.z, 1.0f };
+	Fvector4 clipEye;
+	mHudFull.transform(clipEye, eyeWorld4);
+	Fvector2 curEyeUv{ 0.5f, 0.5f };
+	bool eyeUvValid = false;
+	if (_abs(clipEye.w) > 1e-5f)
+	{
+		const float invW = 1.0f / clipEye.w;
+		curEyeUv.set(clipEye.x * invW * 0.5f + 0.5f, 0.5f - clipEye.y * invW * 0.5f);
+		eyeUvValid = _valid(curEyeUv.x) && _valid(curEyeUv.y);
+	}
+
+	static u32 s_prevLensFrame = u32(-1);
+	static u32 s_prevLensSession = u32(-1);
+	static u32 s_prevLensEpoch = u32(-1);
+	static Fvector2 s_prevEyeUv{ 0.5f, 0.5f };
+	static bool s_prevEyeUvValid = false;
+
+	const bool consecutiveFrame = (curSession == s_prevLensSession) &&
+		(curEpoch == s_prevLensEpoch) && (curFrame == s_prevLensFrame + 1u);
+	Fvector2 hudDeltaUv{ 0.0f, 0.0f };
+	if (consecutiveFrame && eyeUvValid && s_prevEyeUvValid)
+	{
+		hudDeltaUv.set(
+			clampr(curEyeUv.x - s_prevEyeUv.x, -0.25f, 0.25f),
+			clampr(curEyeUv.y - s_prevEyeUv.y, -0.25f, 0.25f));
+	}
+	s_prevLensFrame = curFrame;
+	s_prevLensSession = curSession;
+	s_prevLensEpoch = curEpoch;
+	s_prevEyeUv = curEyeUv;
+	s_prevEyeUvValid = eyeUvValid;
+
+	// Build SVP camera reprojection fallback matrices (for un-MV'd static world / vanilla shaders)
+	const auto& svpMat = on_rt ? Device.m_rt_view.matrices[1] : Device.matrices[1];
+	const auto& svpMatPrev = on_rt ? Device.m_rt_view.matrices_previous[1] : Device.matrices_previous[1];
+	Fmatrix svpInvView;
+	svpInvView.invert(svpMat.mView);
+	const bool prevVpValid = consecutiveFrame &&
+		_abs(svpMatPrev.mProject._11) > 1e-5f && _abs(svpMatPrev.mProject._22) > 1e-5f;
+	Fmatrix svpPrevVp;
+	if (prevVpValid)
+		svpPrevVp.mul(svpMatPrev.mProject, svpMatPrev.mView);
+	else
+		svpPrevVp.mul(svpMat.mProject, svpMat.mView);
+
+	// Flush pending RCache RT state so draw_scope() does not overwrite our custom RTV binding
+	RCache.ApplyRTandZB();
+
+	// Transition destination MV texture to RENDER_TARGET and SVP inputs to ShaderResourcePS
+	dstMvTex->TransitionTo(cmd, D3D12_RESOURCE_STATE_RENDER_TARGET);
+	if (auto* svpMvRt = S->rt_ssfx_motion_vectors->pSurface->renderTarget)
+		svpMvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourcePS);
+	if (S->rt_Position && S->rt_Position->pSurface && S->rt_Position->pSurface->renderTarget)
+		S->rt_Position->pSurface->renderTarget->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourcePS);
+
+	const u32 mvW = dstMvTex->GetWidth();
+	const u32 mvH = dstMvTex->GetHeight();
+
+	// Bind matching render-resolution DSV so scope housing/eyecup depth occludes the lens quad.
+	// Note: on unscaled main under active NVG, SCOPE_PHASE_CUSTOM_DEPTH wrote 0.0 into main depth,
+	// so disable depth testing in that specific case to avoid rejecting the lens disc.
+	auto* scaledDepthRt = GetScaledDepthRt();
+	extern Fvector4 ps_dev_param_8;
+	const bool unscaledNvgDepthZeroed = (!scaledDepthRt && ps_dev_param_8.x >= 1.0f);
+	xrDX12::CDx12RenderTarget* depthRt = nullptr;
+	bool useSwapchainDepth = false;
+	if (scaledDepthRt && scaledDepthRt->IsValid() &&
+		scaledDepthRt->GetWidth() == mvW && scaledDepthRt->GetHeight() == mvH)
+	{
+		depthRt = scaledDepthRt;
+	}
+	else if (!scaledDepthRt && !unscaledNvgDepthZeroed &&
+		dev.GetWidth() == mvW && dev.GetHeight() == mvH)
+	{
+		useSwapchainDepth = true;
+	}
+
+	auto& be = xrDX12::CDx12Backend::Instance();
+	const u32 savedDwW = dwWidth;
+	const u32 savedDwH = dwHeight;
+	dwWidth = mvW;
+	dwHeight = mvH;
+
+	be.SetCustomRenderTarget(dstMvTex->GetRtvHandle(0), dstMvTex->GetFormat(), mvW, mvH, depthRt, useSwapchainDepth);
+	be.SetViewport(0.0f, 0.0f, float(mvW), float(mvH), 0.0f, 1.0f);
+	be.SetScissor(0, 0, int(mvW), int(mvH));
+	RCache.set_CullMode(CULL_CCW);
+	RCache.set_Stencil(FALSE);
+	RCache.set_ColorWriteEnable();
+
+	Fvector4 svpResVec;
+	svpResVec.set(float(S->Width), float(S->Height), 1.0f / float(_max(S->Width, 1u)), 1.0f / float(_max(S->Height, 1u)));
+	Fvector4 outResVec;
+	outResVec.set(float(mvW), float(mvH), 1.0f / float(_max(mvW, 1u)), 1.0f / float(_max(mvH, 1u)));
+	Fvector4 projParams;
+	projParams.set(svpMat.mProject._11, svpMat.mProject._22, svpMat.mProject._31, svpMat.mProject._32);
+
+	draw_scope(s_svp_lens_motion, [&]()
+	{
+		RCache.set_c("scope_phase", SCOPE_PHASE_IMAGE);
+		RCache.set_c("screen_res", svpResVec);
+		RCache.set_c("output_res", outResVec);
+		RCache.set_c("svp_inv_view", svpInvView);
+		RCache.set_c("svp_prev_vp", svpPrevVp);
+		RCache.set_c("svp_proj_params", projParams);
+		RCache.set_c("svp_hud_delta", hudDeltaUv.x, hudDeltaUv.y, prevVpValid ? 1.0f : 0.0f, 0.0f);
+	});
+
+	// Release alias strong refs so TargetSVP resize/recreate never retains stale DX12 surfaces
+	if (t_svp_mv)
+		t_svp_mv->surface_set(nullptr);
+	if (t_svp_lens_pos)
+		t_svp_lens_pos->surface_set(nullptr);
+
+	// Restore dimensions, clear custom RTV, transition MV texture to COMMON for 5b/5c Frame Generation
+	dwWidth = savedDwW;
+	dwHeight = savedDwH;
+	be.SetRenderTargets(0, nullptr, nullptr);
+	dstMvTex->TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+	dev.FlushBarriers(cmd);
+	set_viewport_size(HW.pContext, float(dwWidth), float(dwHeight));
+	RCache.Invalidate(false);
+	RCache.MarkRTDirty();
 }
 
 void CRenderTarget::phase_smaa()
