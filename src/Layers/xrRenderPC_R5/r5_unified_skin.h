@@ -111,6 +111,9 @@ public:
 	u64  GetPoolEpoch() const { return m_poolEpoch; }
 	const xrDX12::CDx12NativeBuffer& GetSkinnedPosBuffer() const { return m_skinnedPosBuf; }
 	const xrDX12::CDx12NativeBuffer& GetSkinnedAttrsBuffer() const { return m_skinnedAttrsBuf; }
+	xrDX12::CDx12NativeBuffer& GetSkinnedPosBufferMut() { return m_skinnedPosBuf; }
+	xrDX12::CDx12NativeBuffer& GetSkinnedPosPrevBufferMut() { return m_skinnedPosPrevBuf; }
+	xrDX12::CDx12NativeBuffer& GetSkinnedAttrsBufferMut() { return m_skinnedAttrsBuf; }
 	ID3D12PipelineState* GetPackToDxrPso();
 	bool LookupActiveMeshForDxr(
 		const CKinematics* skeleton,
@@ -119,6 +122,13 @@ public:
 		u32& outVertCount,
 		u64& outSlotGen,
 		bool& outMirroredThisFrame);
+	bool LookupActiveMeshForCloth(
+		const CKinematics* skeleton,
+		const CSkeletonX* mesh,
+		u32& outFirstVert,
+		u32& outVertCount,
+		u32& outDxrVertBase,
+		bool& outHasDxrMirror);
 	void RegisterDxrMirror(const CKinematics* skeleton, const CSkeletonX* mesh, u32 dxrVertBase, u32 dxrMatId);
 	void ClearDxrMirrorForSkeleton(const CKinematics* skeleton);
 	void ClearAllDxrMirrors();
@@ -156,6 +166,7 @@ private:
 		u32                         lastSkinnedGen = 0;
 		bool                        everSkinned = false;
 		bool                        lastSkinnedPrevConverged = false;
+		bool                        clothPatched = false;
 
 		// Optional DXR hit-surface mirror (written in the same CSUnifiedSkin dispatch)
 		u32                         dxrVertBase = kInvalidU32;

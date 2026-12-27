@@ -8,6 +8,7 @@
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_unified_skin.h"
+#include "r5_cloth_sim.h"
 #include "r5_physical_sky.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -1293,6 +1294,7 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 	jobs.clear();
 	u64 scratchUsed = 0;
 	bool anyLegacySkin = false;
+	bool anyLegacyCloth = false;
 	bool anyUnifiedPack = false;
 
 	for (size_t i = 0; i < dynInstances.size(); ++i)
@@ -1306,17 +1308,22 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 		if (boneCount == 0u || boneCount > 256u)
 			continue;
 
+		const bool clothActive = (ps_r4_native_graphics != 0 && ps_r5_cloth_sim != 0 &&
+			CR5ClothSim::Instance().IsSkeletonActiveThisFrame(K));
+		const bool forceClothRefresh = clothActive || skin->hadClothLastFrame;
+
 		const bool hasArena = g_rt_bone_arena.active &&
 			K->m_rt_bone_frame == g_rt_bone_arena.frame_id &&
 			K->m_rt_bone_count == boneCount;
 		u32 curGen = hasArena ? K->m_rt_bone_pose_gen : K->GetBonePoseGen();
-		if (skin->built && skin->poseGen == curGen)
+		if (skin->built && skin->poseGen == curGen && !forceClothRefresh)
 			continue;
 
 		// Keep every-other-frame BLAS throttling for far skeletons updating every frame (gap <= 1),
-		// but never delay a throttled skeleton (gap > 1) on the exact frame it refreshes its pose.
+		// but never delay a throttled skeleton (gap > 1) on the exact frame it refreshes its pose
+		// or a skeleton with active/exiting cloth simulation.
 		const u32 boneGap = hasArena ? K->m_rt_bone_gap : K->GetBoneUpdateGap();
-		if (skin->built && dynInstances[i].distSq > 15.0f * 15.0f && boneGap <= 1u && ((frameIndex + slot) & 1u))
+		if (skin->built && !forceClothRefresh && dynInstances[i].distSq > 15.0f * 15.0f && boneGap <= 1u && ((frameIndex + slot) & 1u))
 			continue;
 
 		// Refitting slowly makes the shape slower to trace, so build it again now and then
@@ -1352,6 +1359,7 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 			skin->poseGen = curGen;
 			skin->refits = refit ? skin->refits + 1u : 0u;
 			skin->built = true;
+			skin->hadClothLastFrame = clothActive;
 			if (needsPack)
 				anyUnifiedPack = true;
 			continue;
@@ -1377,7 +1385,7 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 			for (u32 b = 0; b < boneCount; ++b)
 				setBone(b, K->LL_GetBoneInstance(u16(b)).mRenderTransform);
 		}
-		if (skin->built && skin->pose == pose)
+		if (skin->built && !forceClothRefresh && skin->pose == pose)
 		{
 			skin->poseGen = curGen;
 			continue;
@@ -1392,7 +1400,10 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 		skin->poseGen = curGen;
 		skin->refits = refit ? skin->refits + 1u : 0u;
 		skin->built = true;
+		skin->hadClothLastFrame = clothActive;
 		anyLegacySkin = true;
+		if (clothActive)
+			anyLegacyCloth = true;
 	}
 	if (jobs.empty())
 		return;
@@ -1424,6 +1435,36 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 					cmd->Dispatch((count + 63u) / 64u, 1u, 1u);
 					first += count;
 				}
+			}
+
+			// Opt-in Bone-Hull Cloth (legacy non-unified path): patch simulated cloth vertices directly
+			// into m_dxrVertsBuf right after Step 3 skinning and BEFORE Step 4 BLAS refit!
+			if (anyLegacyCloth)
+			{
+				static std::vector<CR5ClothSim::SLegacyDxrClothTarget> s_clothTargets;
+				s_clothTargets.clear();
+				for (const SJob& job : jobs)
+				{
+					if (job.usesUnified || !job.skin->hadClothLastFrame)
+						continue;
+					u32 first = u32(job.skin->firstVert);
+					for (size_t mi = 0; mi < job.skin->meshVerts.size(); ++mi)
+					{
+						const u32 count = job.skin->meshVerts[mi];
+						if (mi < job.skin->meshPtrs.size() && job.skin->meshPtrs[mi])
+						{
+							s_clothTargets.push_back({
+								job.skin->skeleton,
+								job.skin->meshPtrs[mi],
+								m_skinFirstVert + first,
+								count
+							});
+						}
+						first += count;
+					}
+				}
+				if (!s_clothTargets.empty())
+					CR5ClothSim::Instance().PatchLegacyDxrBuffers(cmd, m_dxrVertsBuf, s_clothTargets);
 			}
 		}
 

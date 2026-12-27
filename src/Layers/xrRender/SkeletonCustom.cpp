@@ -6,6 +6,7 @@
 #include	"SkeletonX.h"
 #if defined(USE_DX12)
 #include	"../xrRenderPC_R5/r5_unified_skin.h"
+#include	"../xrRenderPC_R5/r5_cloth_sim.h"
 #endif
 #include	"../../xrEngine/fmesh.h"
 #ifndef _EDITOR
@@ -116,6 +117,7 @@ CKinematics::~CKinematics()
 {
 #if defined(USE_DX12)
 	CUnifiedSkinManager::Instance().OnDeleteSkeleton(this);
+	CR5ClothSim::Instance().OnDeleteSkeleton(this);
 #endif
 	IBoneInstances_Destroy();
 	// wallmarks

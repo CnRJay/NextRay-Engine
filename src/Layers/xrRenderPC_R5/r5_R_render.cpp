@@ -23,6 +23,7 @@
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_crt_analog.h"
+#include "r5_cloth_sim.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -1205,6 +1206,14 @@ void CRender::RenderSubmit()
 			}
 			uniSkin.DispatchCollectedSkins();
 		}
+		// Opt-In Bone-Hull Cloth Simulation (Part E.4): runs TBB PBD solver for <= 16 closest allowlisted
+		// actors (<= 35 m) and patches unified SkinnedPos / SkinnedPosPrev / SkinnedAttrs (+ DXR mirror)
+		// right before G-buffer, shadow cascades, and dynamic TLAS refit. Zero cost when r5_cloth_sim == 0.
+		CR5ClothSim::Instance().UpdateAndPatchUnified(
+			GMBase.RGraph.mapDynamicPasses,
+			GMBase.RGraph.mapDynamicSorted.Sorted,
+			Device.m_rt_view.vCameraPosition,
+			Device.m_rt_view.dwFrame);
 	}
 	TargetMain->phase_bus(ShaderBus::stage_frame);
 	svp_stats::section_begin(svp_stats::SEC_MAIN_GBUFFER);

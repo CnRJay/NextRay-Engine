@@ -21,6 +21,7 @@
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_crt_analog.h"
+#include "r5_cloth_sim.h"
 #include "r5_photo_capture.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
@@ -420,6 +421,7 @@ void CRender::destroy()
 	CR5NativeTonemap::Instance().Destroy();
 	CR5VolumetricVfx::Instance().Destroy();
 	CR5CrtAnalog::Instance().Destroy();
+	CR5ClothSim::Instance().Destroy();
 	CR5PhotoCapture::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
@@ -485,6 +487,7 @@ void CRender::reset_begin()
 	CR5NativeTonemap::Instance().OnDeviceReset();
 	CR5VolumetricVfx::Instance().OnDeviceReset();
 	CR5CrtAnalog::Instance().OnDeviceReset();
+	CR5ClothSim::Instance().OnDeviceReset();
 	CR5PhotoCapture::Instance().OnDeviceResetBegin();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;

@@ -129,6 +129,7 @@
     <ClInclude Include="r5_native_tonemap.h" />
     <ClInclude Include="r5_volumetric_vfx.h" />
     <ClInclude Include="r5_crt_analog.h" />
+    <ClInclude Include="r5_cloth_sim.h" />
     <ClInclude Include="r5_photo_capture.h" />
     <ClInclude Include="r5_fluid_fire.h" />
     <ClInclude Include="..\xrRenderDX12\dx12_allocator.h" />
@@ -206,6 +207,7 @@
     <ClCompile Include="r5_native_tonemap.cpp" />
     <ClCompile Include="r5_volumetric_vfx.cpp" />
     <ClCompile Include="r5_crt_analog.cpp" />
+    <ClCompile Include="r5_cloth_sim.cpp" />
     <ClCompile Include="r5_photo_capture.cpp" />
     <ClCompile Include="r5_texture_streamer.cpp" />
     <ClCompile Include="..\xrRenderPC_R4\r4_texture_compressor.cpp" />

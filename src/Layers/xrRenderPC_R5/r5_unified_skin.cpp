@@ -1345,12 +1345,13 @@ void CUnifiedSkinManager::DispatchCollectedSkins()
 			const bool needDxrMirrorUpdate = wantDxrMirror && (slot.dxrMirrorDirty || slot.dxrMirroredGen != curGen);
 
 			// Skip dispatch when already skinned at this poseGen AND prevPose already converged to currPose
-			// (unless a newly attached DXR mirror needs its initial write).
+			// (unless a newly attached DXR mirror or prior-frame cloth patch needs a clean rigid re-skin).
 			if (slot.everSkinned &&
 				slot.lastSkinnedGen == curGen &&
 				slot.lastSkinnedPrevConverged &&
 				hist->prevEqualsCurr &&
-				!needDxrMirrorUpdate)
+				!needDxrMirrorUpdate &&
+				!slot.clothPatched)
 			{
 				slot.activeFrame = frameIndex;
 				slot.lastUsedFence = std::max(slot.lastUsedFence, curFrameFence);
@@ -1395,6 +1396,7 @@ void CUnifiedSkinManager::DispatchCollectedSkins()
 			slot.everSkinned = true;
 			slot.lastSkinnedGen = curGen;
 			slot.lastSkinnedPrevConverged = hist->prevEqualsCurr;
+			slot.clothPatched = false;
 			slot.activeFrame = frameIndex;
 			slot.lastUsedFence = std::max(slot.lastUsedFence, curFrameFence);
 			if (wantDxrMirror)
@@ -1577,6 +1579,34 @@ bool CUnifiedSkinManager::LookupActiveMeshForDxr(
 	outVertCount = slot.vertCount;
 	outSlotGen = slot.slotGen;
 	outMirroredThisFrame = (slot.dxrVertBase != kInvalidU32 && slot.dxrMirroredFrame == m_activeFrameId && !slot.dxrMirrorDirty);
+	return true;
+}
+
+bool CUnifiedSkinManager::LookupActiveMeshForCloth(
+	const CKinematics* skeleton,
+	const CSkeletonX* mesh,
+	u32& outFirstVert,
+	u32& outVertCount,
+	u32& outDxrVertBase,
+	bool& outHasDxrMirror)
+{
+	if (!skeleton || !mesh)
+		return false;
+	std::lock_guard<std::mutex> lock(m_stateMutex);
+	if (!m_frameActive || !m_poolReady)
+		return false;
+	auto it = m_meshToSlot.find(mesh);
+	if (it == m_meshToSlot.end())
+		return false;
+	SUnifiedSkinMeshSlot& slot = m_slots[it->second];
+	if (slot.skeleton != skeleton || !slot.everSkinned || slot.activeFrame != m_activeFrameId)
+		return false;
+	slot.lastUsedFence = std::max(slot.lastUsedFence, xrDX12::CDx12Device::Instance().GetCurrentFrameFenceTarget());
+	slot.clothPatched = true;
+	outFirstVert = u32(slot.firstVert);
+	outVertCount = slot.vertCount;
+	outDxrVertBase = slot.dxrVertBase;
+	outHasDxrMirror = (slot.dxrVertBase != kInvalidU32 && slot.dxrMirroredFrame == m_activeFrameId && !slot.dxrMirrorDirty);
 	return true;
 }
 

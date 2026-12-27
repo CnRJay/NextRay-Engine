@@ -25,6 +25,9 @@ class CSkeletonX
 {
 	friend class CDxrManagerDX12; // Ray tracing reads the mesh
 	friend class CUnifiedSkinManager; // Unified compute skinning reads rest-pose vertices & parent
+#if defined(USE_DX12)
+	friend class CR5ClothSim; // Opt-in DX12 bone-hull cloth reads rest-pose vertices & indices (read-only)
+#endif
 protected:
 	enum { vertRenderFVF = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1 };
 

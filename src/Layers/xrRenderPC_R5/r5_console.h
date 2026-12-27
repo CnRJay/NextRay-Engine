@@ -86,5 +86,8 @@ extern int ps_r5_pda_crt_glitch;
 extern float ps_r5_crt_intensity;
 extern float ps_r5_crt_curvature;
 extern float ps_r5_crt_scanlines;
+extern int ps_r5_cloth_sim;
+extern float ps_r5_cloth_max_dist;
+extern int ps_r5_cloth_max_actors;
 
 void xrRenderR5_initconsole();

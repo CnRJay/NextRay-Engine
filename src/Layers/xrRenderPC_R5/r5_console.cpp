@@ -19,6 +19,7 @@
 #include "r5_grav_lensing.h"
 #include "r5_volumetric_vfx.h"
 #include "r5_crt_analog.h"
+#include "r5_cloth_sim.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -117,6 +118,9 @@ int ps_r5_pda_crt_glitch = 1;
 float ps_r5_crt_intensity = 1.0f;
 float ps_r5_crt_curvature = 0.35f;
 float ps_r5_crt_scanlines = 0.35f;
+int ps_r5_cloth_sim = 0;
+float ps_r5_cloth_max_dist = 35.0f;
+int ps_r5_cloth_max_actors = 16;
 
 namespace
 {
@@ -314,6 +318,13 @@ namespace
 				crtEnabled ? "ON" : "OFF", ps_r5_crt_intensity, ps_r5_crt_curvature, ps_r5_crt_scanlines,
 				crtShReady ? "READY" : "LAZY", crtScratchValid ? "ALLOC" : "NONE",
 				crtScratchW, crtScratchH, crtLastPsy, crtPasses);
+			bool clSimOn = false, clShReady = false;
+			u32 clAllow = 0, clActors = 0, clVerts = 0, clCaps = 0, clUniP = 0, clDxrP = 0;
+			CR5ClothSim::Instance().GetTelemetry(clSimOn, clShReady, clAllow, clActors, clVerts, clCaps, clUniP, clDxrP);
+			Msg("* [DX12 R5] ClothSim: %s (shader=%s, allowlist=%u, actors=%u/%d, verts=%u, capsules=%u, dist=%.0fm, uniPatch=%u, dxrPatch=%u)",
+				clSimOn ? "ON" : "OFF", clShReady ? "READY" : "LAZY",
+				clAllow, clActors, ps_r5_cloth_max_actors, clVerts, clCaps,
+				ps_r5_cloth_max_dist, clUniP, clDxrP);
 		}
 	};
 
@@ -373,6 +384,17 @@ namespace
 			CRainBakeManagerDX12::Instance().ForceRebakeCurrentLevel();
 		}
 	};
+
+	class CCC_R5ClothReload final : public IConsole_Command
+	{
+	public:
+		CCC_R5ClothReload(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+		void Execute(LPCSTR /*args*/) override
+		{
+			CR5ClothSim::Instance().ReloadAllowlist();
+			Msg("* [DX12 ClothSim] Reloaded configs/cloth_sim/*.ltx allowlist.");
+		}
+	};
 }
 
 void xrRenderR5_initconsole()
@@ -391,6 +413,7 @@ void xrRenderR5_initconsole()
 	CMD1(CCC_R5DxcTest, "r5_dxc_test");
 	CMD1(CCC_R5GpuParticlesTest, "r5_gpu_particles_test");
 	CMD1(CCC_R5RtRainRebake, "r5_rt_rain_rebake");
+	CMD1(CCC_R5ClothReload, "r5_cloth_reload");
 	CMD4(CCC_Integer, "r5_dred", &ps_r5_dred, 0, 1);
 	CMD4(CCC_Integer, "r5_async_compute", &ps_r5_async_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_async_ao_gi", &ps_r5_async_ao_gi, 0, 1);
@@ -470,4 +493,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Float,   "r5_crt_intensity", &ps_r5_crt_intensity, 0.0f, 2.0f);
 	CMD4(CCC_Float,   "r5_crt_curvature", &ps_r5_crt_curvature, 0.0f, 1.0f);
 	CMD4(CCC_Float,   "r5_crt_scanlines", &ps_r5_crt_scanlines, 0.0f, 1.0f);
+	CMD4(CCC_Integer, "r5_cloth_sim", &ps_r5_cloth_sim, 0, 1);
+	CMD4(CCC_Float,   "r5_cloth_max_dist", &ps_r5_cloth_max_dist, 5.0f, 100.0f);
+	CMD4(CCC_Integer, "r5_cloth_max_actors", &ps_r5_cloth_max_actors, 1, 16);
 }

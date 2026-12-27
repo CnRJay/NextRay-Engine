@@ -461,6 +461,7 @@ private:
 		u32                            poseGen = 0;
 		bool                           built = false;
 		bool                           usesUnified = false;
+		bool                           hadClothLastFrame = false;
 	};
 	struct SDxrSkinCopy
 	{
