@@ -38,18 +38,25 @@ float2 IntersectAABB(float3 ro, float3 invRd, float3 bMin, float3 bMax)
     return float2(tNear, tFar);
 }
 
-// Hue-preserving SDR [0, 1) highlight rolloff for 8-bit UNORM rt_Generic_0:
-// Strictly asymptotes to < 1.0 so bright yellow-white cores & blue jets never hard-clip.
-float3 CompressRadianceForSDR(float3 c)
+// Filmic fire highlight rolloff + sRGB encoding for 8-bit UNORM SDR rt_Generic_0:
+// Preserves dark charcoal smoke and rich orange-red flame tips via a unit-slope linear toe,
+// smoothly desaturates scorching cores (>1.35 linear) toward creamy incandescent yellow-white,
+// and applies LinearToSRGB_Fire to match combine_1.ps sRGB output in rt_Generic_0.
+float3 TonemapAndEncodeFireSDR(float3 c)
 {
+    c = max(c, float3(0.0f, 0.0f, 0.0f));
     float peak = max(c.r, max(c.g, c.b));
-    if (peak <= 1e-5f)
+    if (peak <= 1e-6f)
         return float3(0.0f, 0.0f, 0.0f);
-    float mappedPeak = peak / (1.0f + peak);
-    float3 scaled = c * (mappedPeak / peak);
-    // Gentle neutral highlight desaturation only on very intense cores (> 1.8 linear)
-    float desat = saturate((peak - 1.8f) / (peak + 6.0f)) * 0.55f;
-    return lerp(scaled, float3(mappedPeak, mappedPeak, mappedPeak), desat);
+
+    float lum = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    float desatT = smoothstep(1.35f, 8.5f, peak);
+    float3 warmWhite = float3(1.00f, 0.96f, 0.88f) * max(lum, peak * 0.78f);
+    float3 col = lerp(c, warmWhite, desatT * 0.72f);
+
+    float3 num = col + 0.25f * col * col;
+    float3 sdrLinear = num / (1.0f + num);
+    return LinearToSRGB_Fire(sdrLinear);
 }
 
 float4 main(PSIn i) : SV_Target
@@ -200,51 +207,70 @@ float4 main(PSIn i) : SV_Target
         if (cellWeight <= 1e-4f)
             continue;
 
-        float tempK = FLUID_T_AMBIENT + tempNorm * FLUID_T_SCALE;
+        // Sub-voxel scrolling 3D FBM detail (skipped on empty air steps) breaks up low-res blobs
+        // into razor-sharp licking flame tongues and finely curled smoke wisps.
+        float3 scrollDir = isJet ? (jetDir * 4.5f) : float3(0.0f, 2.4f, 0.0f);
+        float3 detailPos = worldPos * 5.2f - scrollDir * vSimParams.y
+                         + float3(vPassParams.w * 11.3f, 0.0f, vPassParams.w * 23.7f);
+        float detailFbm = FluidFbm3D(detailPos);
+        float detail = 0.72f + 0.56f * detailFbm;
+        float erodedTemp = max(tempNorm + (detailFbm - 0.50f) * 0.42f * smoothstep(0.50f, 0.95f, tempNorm), 0.0f);
+        float sootDetail = soot * detail;
 
-        // 1. CIE 1931 Rec.709 Planck Blackbody Emission — primarily from heated soot filaments!
+        float tempK = FLUID_T_AMBIENT + erodedTemp * FLUID_T_SCALE;
+
+        // 1. CIE 1931 Rec.709 Planck Blackbody Emission — strictly temperature-gated (> ~920 K)
+        // so cool rising smoke never emits red glow while active flames burn bright & crisp.
         float3 bbColor = BlackbodyRadiation(tempK);
 
-        // Primary incandescent emitter: heated carbon soot sheets/filaments (sharp, crisp tongues!)
-        float sootEmis = soot * 3.25f * smoothstep(0.24f, 0.82f, tempNorm);
+        float sootEmis = sootDetail * 2.6f * smoothstep(0.62f, 1.30f, erodedTemp);
 
-        // Tight thin reaction sheet where fuel and O2 actively combust (avoids soft blob halo)
-        float reactionSheet = sqrt(max(fuel * oxy, 0.0f)) * smoothstep(0.56f, 1.38f, tempNorm) * 0.52f;
+        float fuelOxy = max(fuel * oxy, 0.0f);
+        float reactionSheet = (fuelOxy > 1e-5f)
+            ? (pow(fuelOxy, 0.65f) * smoothstep(0.60f, 1.45f, erodedTemp) * 1.15f)
+            : 0.0f;
         float emisOptical = (sootEmis + reactionSheet) * cellWeight;
 
         float3 stepEmission = bbColor * emisOptical * emisScale;
 
-        // 2. Separate non-blackbody premixed blue CH/C2 chemiluminescence term
+        // 2. Non-blackbody premixed blue CH/C2 chemiluminescence strictly for pressurized gas jets
         if (isJet)
         {
-            // Steady luminous blue core locked to the pressurized nozzle before soot forms
             float axial = dot(worldPos - jetNozzleWorld, jetDir);
             float coreMask = smoothstep(-0.02f, 0.04f, axial) * (1.0f - smoothstep(0.18f, 0.44f, axial));
             float blueCore = fuel * oxy * smoothstep(0.35f, 0.90f, tempNorm) * coreMask;
             stepEmission += float3(0.22f, 0.56f, 1.95f) * (blueCore * 2.25f * emisScale * cellWeight);
         }
-        else
-        {
-            // Subtle blue CH/C2 rim right at the oxygen-rich base of wood flames
-            float blueZone = fuel * oxy * smoothstep(0.48f, 0.98f, tempNorm) * (1.0f - smoothstep(0.0f, 0.18f, uvw.y));
-            stepEmission += float3(0.18f, 0.42f, 1.35f) * (blueZone * 0.16f * emisScale * cellWeight);
-        }
 
-        // 3. Optical Absorption (Beer-Lambert extinction from carbon soot + dense reaction core)
-        float sigmaT = (soot * sootAbsScale + reactionSheet * 0.42f) * cellWeight;
+        // 3. Optical Absorption (Beer-Lambert extinction from dense carbon soot + reaction core)
+        float sigmaT = (sootDetail * sootAbsScale + reactionSheet * 0.42f) * cellWeight;
 
-        // 4. Cool Rising Smoke Scattering (ambient Zone sky + warm orange fire underglow)
-        float coolSmoke = soot * (1.0f - smoothstep(0.38f, 0.92f, tempNorm)) * cellWeight;
+        // 4. Real 3D Self-Shadowed Sculptural Smoke (dark charcoal tops + fire-shadowed warm undersides)
+        float coolSmoke = sootDetail * (1.0f - smoothstep(0.65f, 1.25f, erodedTemp)) * cellWeight;
         float3 smokeInScatter = float3(0.0f, 0.0f, 0.0f);
-        if (coolSmoke > 1e-4f)
+        if (coolSmoke > 1e-3f)
         {
-            float3 toFire = worldPos - fireBaseWorld;
+            float3 toFire = fireBaseWorld - worldPos;
             float dist2Fire = dot(toFire, toFire);
-            float underglowAtten = 1.0f / (1.0f + dist2Fire * 3.8f);
-            float3 fireUnderglow = float3(1.65f, 0.52f, 0.10f) * (underglowAtten * vBoxMin.w * 0.68f);
+            float distFire = sqrt(max(dist2Fire, 1e-5f));
+            float3 toFireDirUVW = (toFire / distFire) * invBoxSize;
 
-            float3 ambientSmoke = vAmbientSun.rgb * (0.35f + 0.65f * uvw.y);
-            smokeInScatter = (ambientSmoke + fireUnderglow) * (coolSmoke * smokeScatBase);
+            // Fast 2-tap directional optical-depth shadow march toward the fire base
+            float fireShadowSoot = 0.0f;
+            fireShadowSoot += max(g_Scalars.SampleLevel(g_SmpLinear, saturate(uvw + toFireDirUVW * min(0.09f, distFire * 0.45f)), 0.0f).w, 0.0f);
+            fireShadowSoot += max(g_Scalars.SampleLevel(g_SmpLinear, saturate(uvw + toFireDirUVW * min(0.22f, distFire * 0.85f)), 0.0f).w, 0.0f);
+
+            // 1-tap upward sky self-shadow sample for volumetric 3D curling depth
+            float skyShadowSoot = max(g_Scalars.SampleLevel(g_SmpLinear, saturate(uvw + float3(0.0f, 0.07f, 0.0f)), 0.0f).w, 0.0f);
+
+            float fireTrans = exp(-fireShadowSoot * sootAbsScale * 0.45f);
+            float skyTrans  = exp(-skyShadowSoot * sootAbsScale * 0.35f);
+
+            float underglowAtten = 1.0f / (1.0f + dist2Fire * 6.5f);
+            float3 fireUnderglow = float3(1.15f, 0.38f, 0.06f) * (underglowAtten * fireTrans * vBoxMin.w * 0.55f);
+
+            float3 ambientSmoke = (vAmbientSun.rgb * (0.28f + 0.72f * skyTrans)) * float3(0.24f, 0.23f, 0.23f);
+            smokeInScatter = (ambientSmoke + fireUnderglow * float3(0.32f, 0.28f, 0.25f)) * (coolSmoke * smokeScatBase);
         }
 
         // Energy-conserving analytical Beer-Lambert quadrature (step-size invariant)
@@ -275,10 +301,11 @@ float4 main(PSIn i) : SV_Target
     if (any(isnan(accumRadiance)) || any(isinf(accumRadiance)))
         accumRadiance = float3(0.0f, 0.0f, 0.0f);
 
-    // On 8-bit UNORM SDR rt_Generic_0 (vPassParams.x < 0.5f), compress into [0, 1) with
-    // hue-preserving peak rolloff so bright yellow-white cores & blue jets NEVER flat-clip!
+    // On 8-bit UNORM SDR rt_Generic_0 (vPassParams.x < 0.5f), apply filmic highlight rolloff
+    // with creamy white core desaturation and encode Linear Rec.709 -> sRGB to match combine_1.ps.
+    // On FP16 HDR targets (vPassParams.x >= 0.5f), keep clean linear HDR radiance.
     if (vPassParams.x < 0.5f && debugView == 0)
-        accumRadiance = CompressRadianceForSDR(accumRadiance);
+        accumRadiance = TonemapAndEncodeFireSDR(accumRadiance);
 
     return float4(clamp(accumRadiance, 0.0f, 48.0f), saturate(transmittance));
 }

@@ -238,11 +238,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // damp wood emits slightly more smoke per unit burn while jets produce clean soot downstream
     float richness = saturate(fuel / max(oxy + 0.05f, 0.05f));
     float jetSootBias = isJet ? smoothstep(0.18f, 0.85f, 1.0f - oxy) : 1.0f;
-    float sootProd = burn * (0.20f + 0.56f * richness + 0.22f * moisture) * (isJet ? (0.35f + 0.65f * jetSootBias) : 1.0f);
+    float sootProd = burn * (0.14f + 0.36f * richness + 0.18f * moisture) * (isJet ? (0.35f + 0.65f * jetSootBias) : 1.0f);
     soot += sootProd;
 
-    // High-temperature soot oxidation in oxygen-rich zones keeps upper flames crisp
-    float sootOxidize = soot * smoothstep(0.82f, 1.55f, temp) * oxy * 2.10f * dt;
+    // Stronger high-temperature soot oxidation in oxygen-rich flame cores keeps flames crisp
+    // and luminous while clean billowing dark smoke forms right at the cooling flame tips
+    float sootOxidize = soot * smoothstep(0.82f, 1.50f, temp) * oxy * 2.85f * dt;
     soot = max(soot - sootOxidize, 0.0f);
 
     // Zero-lag thermal expansion divergence source packed into vel.w for Divergence pass

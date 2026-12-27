@@ -159,19 +159,29 @@ float3 SampleCellVelocityMAC(Texture3D<float4> velTex, int3 id, int3 dim)
     return 0.5f * (vNeg + float3(uPos, vPos, wPos));
 }
 
+// IEC 61966-2-1 linear Rec.709 -> sRGB transfer for 8-bit UNORM SDR rt_Generic_0 output
+float3 LinearToSRGB_Fire(float3 c)
+{
+    c = max(c, float3(0.0f, 0.0f, 0.0f));
+    float3 lo = c * 12.92f;
+    float3 hi = 1.055f * pow(max(c, float3(1e-6f, 1e-6f, 1e-6f)), 1.0f / 2.4f) - 0.055f;
+    return lerp(lo, hi, step(0.0031308f, c));
+}
+
 // Physical Planck Blackbody Radiation integrated against CIE 1931 2-deg CMFs
 // and projected directly into Linear Rec.709 RGB via 6-band spectral quadrature
-// (445, 495, 540, 585, 625, 670 nm; < 0.025 max chromaticity error across 800-2200 K,
+// (445, 495, 540, 585, 625, 670 nm; < 0.025 max chromaticity error across 940-3600 K,
 // zero spurious blue leakage below 2000 K).
 float3 BlackbodyRadiation(float tempK)
 {
-    // Smooth visibility gate starting at dull-red incandescence (~580 K -> 900 K)
-    // so deep red curling tips remain visible alongside bright yellow-white cores.
-    float visGate = smoothstep(580.0f, 900.0f, tempK);
+    // Strict visibility gate starting at ~940 K so cool rising smoke below ~940 K emits
+    // ZERO red glow while 1100-1400 K tips, 1500-1900 K mid-flames, and 2000-2800 K cores
+    // transition cleanly from fiery orange-red -> golden orange -> incandescent yellow-white.
+    float visGate = smoothstep(940.0f, 1320.0f, tempK);
     if (visGate <= 1e-4f)
         return float3(0.0f, 0.0f, 0.0f);
 
-    float T = clamp(tempK, 580.0f, 3800.0f);
+    float T = clamp(tempK, 940.0f, 3800.0f);
 
     // Precomputed (c2 / lambda) and CIE XYZ->Rec.709 * (650/lambda)^5 band weights
     float e0 = 1.0f / max(exp(min(32332.06f / T, 80.0f)) - 1.0f, 1e-12f); // 445 nm
@@ -193,9 +203,8 @@ float3 BlackbodyRadiation(float tempK)
     float maxComp = max(rgb.r, max(rgb.g, rgb.b));
     float3 chromaticity = rgb / max(maxComp, 1e-12f);
 
-    // Balanced HDR luminance curve keeps red tips visible while hotter cores burn brightly
-    float tRatio = max((T - 580.0f) / 1050.0f, 1e-6f);
-    float luminance = pow(tRatio, 2.15f) * visGate;
+    float tRatio = max((T - 940.0f) / 1100.0f, 1e-6f);
+    float luminance = pow(tRatio, 2.65f) * visGate;
 
     return chromaticity * luminance;
 }

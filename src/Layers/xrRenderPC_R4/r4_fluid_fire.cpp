@@ -136,6 +136,22 @@ namespace
 		return float(h & 0xFFFFu) / 65535.0f;
 	}
 
+	inline Fvector ComputeLinearSmokeAmbient(float ax, float ay, float az, float hx, float hy, float hz)
+	{
+		auto srgbToLin = [](float v) -> float {
+			return std::pow(clampr(v, 0.0f, 1.5f), 2.2f);
+		};
+		float r = srgbToLin(ax) + srgbToLin(hx) * 0.60f;
+		float g = srgbToLin(ay) + srgbToLin(hy) * 0.60f;
+		float b = srgbToLin(az) + srgbToLin(hz) * 0.60f;
+		const float lum = r * 0.2126f + g * 0.7152f + b * 0.0722f;
+		// Gentle desaturation keeps wood smoke natural charcoal under heavily tinted weather
+		r = clampr(r * 0.75f + lum * 0.25f, 0.008f, 0.65f);
+		g = clampr(g * 0.75f + lum * 0.25f, 0.008f, 0.65f);
+		b = clampr(b * 0.75f + lum * 0.25f, 0.008f, 0.65f);
+		return { r, g, b };
+	}
+
 	inline bool IsAabbPotentiallyVisible(const Fvector& bMin, const Fvector& bMax, const Fmatrix& vp)
 	{
 		u32 outLeft = 0, outRight = 0, outBottom = 0, outTop = 0, outNear = 0, outFar = 0;
@@ -897,10 +913,9 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		const float windStr = clampr(rtEnv.wind_velocity * 0.0022f, 0.0f, 2.2f);
 		worldWind.set(std::sin(rtEnv.wind_direction) * windStr, 0.0f, std::cos(rtEnv.wind_direction) * windStr);
 		rainDensity = clampr(rtEnv.rain_density, 0.0f, 1.0f);
-		m_cachedSmokeAmbient.set(
-			clampr((rtEnv.ambient.x + rtEnv.hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
-			clampr((rtEnv.ambient.y + rtEnv.hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
-			clampr((rtEnv.ambient.z + rtEnv.hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
+		m_cachedSmokeAmbient = ComputeLinearSmokeAmbient(
+			rtEnv.ambient.x, rtEnv.ambient.y, rtEnv.ambient.z,
+			rtEnv.hemi_color.x, rtEnv.hemi_color.y, rtEnv.hemi_color.z);
 	}
 	else if (g_pGamePersistent)
 	{
@@ -910,10 +925,9 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			const float windStr = clampr(desc->wind_velocity * 0.0022f, 0.0f, 2.2f);
 			worldWind.set(std::sin(desc->wind_direction) * windStr, 0.0f, std::cos(desc->wind_direction) * windStr);
 			rainDensity = clampr(desc->rain_density, 0.0f, 1.0f);
-			m_cachedSmokeAmbient.set(
-				clampr((desc->ambient.x + desc->hemi_color.x * 0.45f) * 0.65f, 0.03f, 0.85f),
-				clampr((desc->ambient.y + desc->hemi_color.y * 0.45f) * 0.65f, 0.03f, 0.85f),
-				clampr((desc->ambient.z + desc->hemi_color.z * 0.45f) * 0.65f, 0.03f, 0.85f));
+			m_cachedSmokeAmbient = ComputeLinearSmokeAmbient(
+				desc->ambient.x, desc->ambient.y, desc->ambient.z,
+				desc->hemi_color.x, desc->hemi_color.y, desc->hemi_color.z);
 		}
 	}
 	m_cachedRainDensity = rainDensity;
@@ -1224,7 +1238,7 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 		cb.vBoxMin.set(slot.boxMin.x, slot.boxMin.y, slot.boxMin.z, slot.intensity);
 		cb.vBoxMax.set(slot.boxMax.x, slot.boxMax.y, slot.boxMax.z, slot.radius);
 		cb.vSimParams.set(slot.stepDt, slot.simTime, clampr(ps_r4_fluid_fire_vorticity, 0.0f, 12.0f), buoyancyScale);
-		cb.vCombustParams.set(8.2f, 2.65f, 0.54f, 0.82f);
+		cb.vCombustParams.set(5.6f, 3.15f, 0.42f, 0.78f);
 		cb.vWindRain.set(shelteredWind.x, shelteredWind.y, shelteredWind.z, slot.fuelMoisture);
 		cb.vPassParams.set(0.0f, 0.0f, float(slot.flags), slot.seed);
 		cb.vJetParams.set(slot.jetDir.x, slot.jetDir.y, slot.jetDir.z, slot.jetSpeed);
@@ -1346,7 +1360,7 @@ void CNativeFluidFire::RenderToScene(
 	HW.pContext->PSSetConstantBuffers(0, 1, &m_cbFrame);
 	HW.pContext->PSSetSamplers(0, 1, &m_smpLinearClamp);
 
-	const float emisScale = 5.8f * clampr(ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
+	const float emisScale = 3.8f * clampr(ps_r4_fluid_fire_intensity, 0.25f, 3.0f);
 
 	for (u32 di = 0; di < drawCount; ++di)
 	{
@@ -1359,12 +1373,15 @@ void CNativeFluidFire::RenderToScene(
 		cb.vInvGridDim.set(1.0f / float(m_gridW), 1.0f / float(m_gridH), 1.0f / float(m_gridD), 1.0f / m_voxelSize);
 		cb.vBoxMin.set(slot.boxMin.x, slot.boxMin.y, slot.boxMin.z, slot.intensity);
 		cb.vBoxMax.set(slot.boxMax.x, slot.boxMax.y, slot.boxMax.z, slot.radius);
+		cb.vSimParams.set(slot.stepDt, slot.simTime,
+			clampr(ps_r4_fluid_fire_vorticity, 0.0f, 12.0f),
+			clampr(ps_r4_fluid_fire_buoyancy, 0.0f, 15.0f));
 		cb.vPassParams.set(isFp16Target ? 1.0f : 0.0f, 0.0f, float(slot.flags), slot.seed);
 		cb.vCameraPos.set(camPos.x, camPos.y, camPos.z, slot.distanceFade);
 		cb.vCameraDir.set(camDir.x, camDir.y, camDir.z, float(m_raymarchSteps));
 		cb.vScreenParams.set(float(width), float(height),
 			width ? (1.0f / float(width)) : 0.0f, height ? (1.0f / float(height)) : 0.0f);
-		cb.vRenderParams.set(emisScale, 1.85f, 1.15f, float(m_frameCounter & 63u));
+		cb.vRenderParams.set(emisScale, 4.6f, 1.65f, float(m_frameCounter & 63u));
 		cb.vAmbientSun.set(m_cachedSmokeAmbient.x, m_cachedSmokeAmbient.y, m_cachedSmokeAmbient.z, 2.0f);
 		cb.vJetParams.set(slot.jetDir.x, slot.jetDir.y, slot.jetDir.z, slot.jetSpeed);
 		cb.vExtraParams.set(
