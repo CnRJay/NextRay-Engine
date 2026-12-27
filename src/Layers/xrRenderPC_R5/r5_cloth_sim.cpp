@@ -1648,7 +1648,7 @@ void CR5ClothSim::UpdateAndPatchUnified(
 
 	auto& uni = CUnifiedSkinManager::Instance();
 	const bool wantUnified = (ps_r5_unified_skin != 0 && uni.IsFrameActive());
-	const bool wantLegacyDxr = ((ps_r5_dxr != 0 || ps_r5_rt_rain != 0 || ps_r5_stealth_dynamic_lights != 0) &&
+	const bool wantLegacyDxr = ((ps_r5_dxr != 0 || (ps_r5_rt_rain != 0 && ps_r5_rt_rain_shelter_dxr != 0) || ps_r5_stealth_dynamic_lights != 0) &&
 		ps_r5_dxr_dynamic_tlas != 0);
 	if (!wantUnified && !wantLegacyDxr)
 	{

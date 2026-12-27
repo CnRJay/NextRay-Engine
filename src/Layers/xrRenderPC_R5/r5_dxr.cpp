@@ -1856,7 +1856,10 @@ void CDxrManagerDX12::SetLevelGeometry(SDxrLevelGeometry&& geometry)
 
 void CDxrManagerDX12::EnsureLevelAS()
 {
-	if (!ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain && !ps_r5_stealth_dynamic_lights) || m_asReady || m_pendingGeometry.models.empty())
+	const bool wantDxr = (ps_r5_dxr != 0) ||
+		(ps_r5_rt_rain != 0 && ps_r5_rt_rain_shelter_dxr != 0) ||
+		(ps_r5_stealth_dynamic_lights != 0);
+	if (!ps_r4_native_graphics || !wantDxr || m_asReady || m_pendingGeometry.models.empty())
 		return;
 
 	// Taken out first: the build unloads the old level, which also drops pending geometry
@@ -2093,7 +2096,10 @@ void CDxrManagerDX12::UpdateDynamicTLAS(std::vector<SDxrDynamicInstance>& dynIns
 	m_activeTlasSrv = m_tlasSrv;
 	m_activeAlphaTest = false;
 
-	if (!m_asReady || !ps_r4_native_graphics || (!ps_r5_dxr && !ps_r5_rt_rain && !ps_r5_stealth_dynamic_lights) || !ps_r5_dxr_dynamic_tlas)
+	const bool wantDxr = (ps_r5_dxr != 0) ||
+		(ps_r5_rt_rain != 0 && ps_r5_rt_rain_shelter_dxr != 0) ||
+		(ps_r5_stealth_dynamic_lights != 0);
+	if (!m_asReady || !ps_r4_native_graphics || !wantDxr || !ps_r5_dxr_dynamic_tlas)
 		return;
 
 	auto& dev = xrDX12::CDx12Device::Instance();
