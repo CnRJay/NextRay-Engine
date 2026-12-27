@@ -246,6 +246,12 @@ void dxUIRender::SetShader(IUIShader& shader)
 	VERIFY(pShader->hShader);
 	if (m_recording_bucket >= 0)
 	{
+		if (!pShader->hShader)
+		{
+			m_recorded_shader = nullptr;
+			m_rec_has_shader = false;
+			return;
+		}
 		if (m_rec_has_shader && m_recorded_shader == pShader->hShader)
 			return;
 
@@ -267,7 +273,8 @@ void dxUIRender::SetShader(IUIShader& shader)
 		m_rec_has_shader = true;
 		return;
 	}
-	RCache.set_Shader(pShader->hShader);
+	if (pShader->hShader)
+		RCache.set_Shader(pShader->hShader);
 }
 
 void dxUIRender::SetAlphaRef(int aref)
@@ -456,12 +463,28 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 		CTexture* T = &*(m_recorded_shader->E[0]->passes[0]->T->at(0).second);
 		if (T)
 		{
-			res.set(float(T->get_Width()), float(T->get_Height()));
+			if (!T->IsLoaded())
+			{
+				T->QueueAsyncLoad();
+				T->WaitForLoad();
+			}
+			const u32 w = T->get_Width();
+			const u32 h = T->get_Height();
+			res.set(w ? float(w) : 1.0f, h ? float(h) : 1.0f);
 			return;
 		}
 	}
 	CTexture* T = RCache.get_ActiveTexture(0);
-	res.set(float(T->get_Width()), float(T->get_Height()));
+	if (T)
+	{
+		const u32 w = T->get_Width();
+		const u32 h = T->get_Height();
+		res.set(w ? float(w) : 1.0f, h ? float(h) : 1.0f);
+	}
+	else
+	{
+		res.set(1.0f, 1.0f);
+	}
 }
 
 bool dxUIRender::GetTextureResolution(LPCSTR name, Fvector2& res)
