@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/CnRJay/NextRay-Engine/releases/latest">
-    <img src="./docs/assets/latest-release.svg" height="28" alt="Download Latest Release" />
+    <img src="https://img.shields.io/github/v/release/CnRJay/NextRay-Engine?include_prereleases&style=for-the-badge&logo=github&color=2ea043&label=Latest%20Release" alt="Latest Release" />
   </a>
   <a href="https://github.com/CnRJay/NextRay-Engine/releases">
     <img src="https://img.shields.io/github/downloads/CnRJay/NextRay-Engine/total?style=for-the-badge&color=0969da&label=Downloads" alt="Downloads" />
