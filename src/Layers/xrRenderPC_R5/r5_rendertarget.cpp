@@ -551,7 +551,7 @@ CRenderTarget::~CRenderTarget()
 	_RELEASE(m_neutralBlackSurf);
 	_RELEASE(m_neutralWhiteSurf);
 
-	xr_delete(m_fsrHudLessTex);
+	ReleaseFgResources();
 	xr_delete(m_native_wind);
 	xr_delete(m_froxels);
 	xr_delete(m_native_world_gi);
@@ -995,24 +995,56 @@ bool CRenderTarget::EnsureDxrLightsRt()
 	return rt_dxr_lights && rt_dxr_lights->pSurface && rt_dxr_lights->pSurface->renderTarget;
 }
 
-xrDX12::CDx12NativeTexture2D* CRenderTarget::EnsureFsrHudLessTex(u32 dispW, u32 dispH, DXGI_FORMAT fmt)
+xrDX12::CDx12NativeTexture2D* CRenderTarget::EnsureFgMaskTex(u32 dispW, u32 dispH)
+{
+	if (dispW == 0 || dispH == 0)
+		return nullptr;
+	if (m_fgMaskTex && m_fgMaskTex->IsValid() &&
+		m_fgMaskTex->GetWidth() == dispW && m_fgMaskTex->GetHeight() == dispH)
+	{
+		return m_fgMaskTex;
+	}
+	if (!m_fgMaskTex)
+		m_fgMaskTex = xr_new<xrDX12::CDx12NativeTexture2D>();
+	if (!m_fgMaskTex->Create("FG_SharedMask", dispW, dispH, DXGI_FORMAT_R8G8B8A8_UNORM, 1, false, true, false))
+	{
+		xr_delete(m_fgMaskTex);
+		return nullptr;
+	}
+	return m_fgMaskTex;
+}
+
+bool CRenderTarget::EnsureFgHudLessPair(u32 dispW, u32 dispH, DXGI_FORMAT fmt)
 {
 	if (dispW == 0 || dispH == 0 || fmt == DXGI_FORMAT_UNKNOWN)
-		return nullptr;
-	if (m_fsrHudLessTex && m_fsrHudLessTex->IsValid() &&
-		m_fsrHudLessTex->GetWidth() == dispW && m_fsrHudLessTex->GetHeight() == dispH &&
-		m_fsrHudLessTex->GetFormat() == fmt)
+		return false;
+	for (u32 i = 0; i < 2; ++i)
 	{
-		return m_fsrHudLessTex;
+		if (m_fgHudLessTex[i] && m_fgHudLessTex[i]->IsValid() &&
+			m_fgHudLessTex[i]->GetWidth() == dispW && m_fgHudLessTex[i]->GetHeight() == dispH &&
+			m_fgHudLessTex[i]->GetFormat() == fmt)
+		{
+			continue;
+		}
+		if (!m_fgHudLessTex[i])
+			m_fgHudLessTex[i] = xr_new<xrDX12::CDx12NativeTexture2D>();
+		const char* dbgName = (i == 0) ? "FG_HUDLessSrc" : "FG_HUDLessOut";
+		if (!m_fgHudLessTex[i]->Create(dbgName, dispW, dispH, fmt, 1, false, true, false))
+		{
+			xr_delete(m_fgHudLessTex[0]);
+			xr_delete(m_fgHudLessTex[1]);
+			return false;
+		}
 	}
-	if (!m_fsrHudLessTex)
-		m_fsrHudLessTex = xr_new<xrDX12::CDx12NativeTexture2D>();
-	if (!m_fsrHudLessTex->Create("FSR_FG_HUDLessSnapshot", dispW, dispH, fmt, 1, false, false, false))
-	{
-		xr_delete(m_fsrHudLessTex);
-		return nullptr;
-	}
-	return m_fsrHudLessTex;
+	return true;
+}
+
+void CRenderTarget::ReleaseFgResources()
+{
+	xr_delete(m_fgMaskTex);
+	xr_delete(m_fgHudLessTex[0]);
+	xr_delete(m_fgHudLessTex[1]);
+	m_fgMaskClearedThisFrame = false;
 }
 
 void CRenderTarget::u_calc_tc_noise(Fvector2& p0, Fvector2& p1)

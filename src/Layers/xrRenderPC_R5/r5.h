@@ -212,6 +212,7 @@ public:
 	Fvector2 m_sun_cascade_zrecv[3] = { { 0.0f, 1.0f }, { 0.0f, 1.0f }, { 0.0f, 1.0f } };
 
 	bool m_rt_sun_need_shafts = false;
+	bool m_bSuppressDistortForLens = false;
 
 	CFrustum ViewBase;
 

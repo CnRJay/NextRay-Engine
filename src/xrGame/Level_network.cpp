@@ -2,6 +2,7 @@
 #include "Level.h"
 #include "Level_Bullet_Manager.h"
 #include "physical_shells.h"
+#include "CustomZone.h"
 #include "xrserver.h"
 #include "xrmessages.h"
 #include "game_cl_base.h"
@@ -110,6 +111,7 @@ void CLevel::remove_objects()
 	}
 
 	g_pGamePersistent->destroy_particles(false);
+	CCustomZone::ClearGravZoneRegistry();
 
 	//.	xr_delete									(m_seniority_hierarchy_holder);
 	//.	m_seniority_hierarchy_holder				= xr_new<CSeniorityHierarchyHolder>();

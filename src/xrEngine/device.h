@@ -215,6 +215,20 @@ struct SShellInstanceGPU
 static_assert(sizeof(SShellInstanceGPU) == 64, "SShellInstanceGPU must be 64 bytes");
 #endif
 
+#ifndef SGRAVANOMALYDATA_DEFINED
+#define SGRAVANOMALYDATA_DEFINED
+struct SGravAnomalyData
+{
+	Fvector pos;
+	float   radius;
+	float   strength;
+	float   pulsePhase;
+	u32     kind;      // 0 = Springboard (MosquitoBald), 1 = Vortex (GraviZone), 2 = Whirligig (Mincer)
+	u32     zoneState; // CCustomZone::EZoneState
+};
+static_assert(sizeof(SGravAnomalyData) == 32, "SGravAnomalyData must be 32 bytes");
+#endif
+
 #ifndef SLIGHTNINGFLASHSTATE_DEFINED
 #define SLIGHTNINGFLASHSTATE_DEFINED
 struct SLightningFlashState
@@ -702,6 +716,10 @@ public:
 		static constexpr u32 kMaxPhysicalShells = 768;
 		SShellInstanceGPU physical_shells[kMaxPhysicalShells]{};
 		u32 physical_shell_count = 0;
+
+		static constexpr u32 kMaxGravAnomalies = 32;
+		SGravAnomalyData grav_anomalies[kMaxGravAnomalies]{};
+		u32 grav_anomaly_count = 0;
 
 		SLightningFlashState lightning{};
 	};

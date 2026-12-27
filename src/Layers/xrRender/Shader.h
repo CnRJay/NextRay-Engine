@@ -189,6 +189,7 @@ public:
 		u32 iScopeLense : 4; //  Redotix99: for 3D Shader Based Scopes / pip widened to 4 bits (reflex sights use ==10)
 		u32 bAfterUpscaling : 1; // Post-upscale HUD/reticle/PDA flag for shader-pack compatibility
 		u32 bIrOnly : 1; // Infrared-only visual (e.g. IR lasers), rendered only while NVG is active
+		u32 bFgMaskLaser : 1; // Thin laser beam/dot visual masked for Frame Generation laser-fill (Part B.1)
 	};
 
 public:

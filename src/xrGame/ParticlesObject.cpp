@@ -280,6 +280,15 @@ void CParticlesObject::MarkWeaponFX()
 		V->SetWeaponFX(TRUE);
 }
 
+void CParticlesObject::MarkGravLensDistort()
+{
+	if (g_dedicated_server) return;
+
+	IParticleCustom* V = renderable.visual ? renderable.visual->dcast_ParticleCustom() : NULL;
+	if (V)
+		V->SetGravLensDistort(TRUE);
+}
+
 void CParticlesObject::SetLiveUpdate(BOOL b)
 {
 	if(g_dedicated_server)		return;

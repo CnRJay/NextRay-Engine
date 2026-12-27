@@ -14,6 +14,10 @@ public:
 	virtual void Load(LPCSTR section);
 
 	virtual void Affect(SZoneObjectInfo* O);
+	virtual u32 GetGravLensKind() const override
+	{
+		return (m_eHitTypeBlowout == ALife::eHitTypeStrike) ? 0u : u32(-1);
+	}
 
 protected:
 	virtual bool BlowoutState();

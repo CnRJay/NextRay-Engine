@@ -30,6 +30,9 @@ public:
 	virtual BOOL GetWeaponFX() { return FALSE; }
 	virtual void SetLiveUpdate(BOOL b) =0;
 	virtual BOOL GetLiveUpdate() =0;
+	// Wave 5.3d: marks particles belonging to engine-lensed gravitational anomalies so R5 can suppress only duplicate bDistort sprites
+	virtual void SetGravLensDistort(BOOL b) { ; }
+	virtual BOOL GetGravLensDistort() { return FALSE; }
 };
 
 #endif	//	ParticleCustom_included

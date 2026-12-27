@@ -43,6 +43,7 @@ namespace PS
 			flRT_HUDmode = (1 << 3),
 			flRT_LiveUpdate = (1 << 4),
 			flRT_WeaponFX = (1 << 5),
+			flRT_GravLensDistort = (1 << 6),
 		};
 
 		Flags8 m_RT_Flags;
@@ -84,6 +85,9 @@ namespace PS
 
 		virtual void SetLiveUpdate(BOOL b) { m_RT_Flags.set(flRT_LiveUpdate, b); }
 		virtual BOOL GetLiveUpdate() { return m_RT_Flags.is(flRT_LiveUpdate); }
+
+		virtual void SetGravLensDistort(BOOL b) { m_RT_Flags.set(flRT_GravLensDistort, b); }
+		virtual BOOL GetGravLensDistort() { return m_RT_Flags.is(flRT_GravLensDistort); }
 
 		virtual float GetTimeLimit()
 		{

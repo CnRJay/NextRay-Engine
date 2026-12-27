@@ -14,6 +14,7 @@ void bus_readback_capture(u32 source, ID3DBaseTexture* res);
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
+#include "r5_grav_lensing.h"
 #include "r5_dxr.h"
 #include "r5_upscaler.h"
 #include "r5_console.h"
@@ -2704,7 +2705,15 @@ void CRenderTarget::phase_combine()
 	}
 
 	if (svp_pass)
+	{
 		svp_gun_composite();
+		// Wave 5.3d: True PIP / SVP gravitational anomaly lensing (isolated from Main FG mask/state)
+		if (!_menu_pp && CR5GravLensing::Instance().IsEnabled())
+		{
+			CR5GravLensing::Instance().RenderSVP(
+				rtPtr(rt_Generic_0), rtPtr(rt_Generic), rtPtr(rt_Position), Width, Height);
+		}
+	}
 
 	const bool isScaledMain = (isMain && !svp_pass && IsScaled() && rt_scene_aa && rt_scene_final);
 
@@ -2887,6 +2896,63 @@ void CRenderTarget::phase_combine()
 		}
 		~SPostUpscaleJitterGuard() { g_post_upscaling_suppress_jitter = prev; }
 	} postUpscaleJitterGuard(!svp_pass);
+
+	// 4d.5. Post-Upscale Gravitational Anomaly Lensing (singularity, display resolution)
+	// Runs after SwitchToDisplayResolution() and BEFORE 3DSS scopes, gasmask/NVG, HUD_AFTER_UPSCALING & combine_2.
+	// Lazily prepares shared rt_fg_mask ONLY when effective FG is active AND r_fg_laser_fill != 0 so zero VRAM/bandwidth is spent otherwise.
+	if (isMain && !svp_pass)
+	{
+		m_fgMaskClearedThisFrame = false;
+		auto& slMgr = CStreamlineManager::Instance();
+		auto& fsrMgr = CFsr3Manager::Instance();
+		const bool fgConfigured = !_menu_pp && m_native_gfx != nullptr &&
+			((ps_r5_dlss_fg > 0 && slMgr.IsDlssGSupported() && slMgr.IsReflexActive() && !slMgr.IsFgDisableRequested()) ||
+			 (ps_r5_fsr_fg > 0 && fsrMgr.IsFrameGenSupported() && !fsrMgr.IsFgDisableRequested()));
+		const bool scopedForFgEarly = Device.IsRenderSVPActive() || (m_fg_pip_hold_frames > 0);
+		const bool fgPausedByPip = scopedForFgEarly && (clampr(ps_r5_fg_pip_mode, 0, 4) == 1);
+		const bool fgEnabledOnMain = fgConfigured && !fgPausedByPip;
+		const bool needFgMask = fgEnabledOnMain && (ps_r_fg_laser_fill != 0);
+		if (needFgMask)
+		{
+			const u32 fgW = DisplayWidth > 0 ? DisplayWidth : Width;
+			const u32 fgH = DisplayHeight > 0 ? DisplayHeight : Height;
+			if (auto* fgMask = EnsureFgMaskTex(fgW, fgH))
+			{
+				auto& dev = xrDX12::CDx12Device::Instance();
+				if (ID3D12GraphicsCommandList* cmd = dev.IsFrameActive() ? dev.GetCommandList() : nullptr)
+				{
+					static const float kZeroMask[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+					fgMask->ClearColor(cmd, kZeroMask, 0);
+					m_fgMaskClearedThisFrame = true;
+				}
+			}
+		}
+		else if (!fgConfigured && (m_fgMaskTex || m_fgHudLessTex[0] || m_fgHudLessTex[1]))
+		{
+			ReleaseFgResources();
+		}
+		else if (!needFgMask && !fgPausedByPip && m_fgMaskTex)
+		{
+			xr_delete(m_fgMaskTex);
+		}
+
+		if (!_menu_pp && CR5GravLensing::Instance().IsEnabled())
+		{
+			xrDX12::CDx12RenderTarget* lensSceneRt   = isScaledMain ? rtPtr(rt_scene_aa)     : rtPtr(rt_Generic_0);
+			xrDX12::CDx12RenderTarget* lensScratchRt = isScaledMain ? rtPtr(rt_scene_final)  : rtPtr(rt_Generic);
+			xrDX12::CDx12RenderTarget* lensPosRt     = isScaledMain ? rtPtr(rt_upscaled_pos) : rtPtr(rt_Position);
+			const u32 lensW = isScaledMain ? DisplayWidth  : Width;
+			const u32 lensH = isScaledMain ? DisplayHeight : Height;
+			CR5GravLensing::Instance().RenderMain(
+				lensSceneRt, lensScratchRt, lensPosRt, lensW, lensH,
+				m_fgMaskClearedThisFrame ? m_fgMaskTex : nullptr,
+				[&]()
+				{
+					if (isScaledMain)
+						BeginSceneFinalAliasedUse();
+				});
+		}
+	}
 
 	// 4e. Deferred legacy 3DSS reticle pass (r__svpscope 0 + DLSS/FSR/Native TAA) at full display resolution
 	bool displayDepthCopied = false;
@@ -3318,11 +3384,12 @@ void CRenderTarget::phase_combine()
 			}
 		}
 
-		// Hoist motion vector preparation once for Frame Generation (DLSS-G / FSR FG), then patch
-		// True PIP scope lens pixels with exact Jacobian-inverted SVP world motion vectors so
-		// neither deferred True PIP (ps_r4_upscaler >= 2) nor masked Native/SSFX TAA (<= 1) feeds
-		// unmagnified background or zeroed MVs into Frame Generation.
+		// Hoist motion vector preparation once for Frame Generation (DLSS-G / FSR FG), then:
+		//   1. Invalidate distorted background MVs inside active gravitational anomaly Einstein rings (Part D.3)
+		//   2. Patch True PIP scope lens pixels with exact Jacobian-inverted SVP world motion vectors (Part B.2)
+		//      AFTER anomaly invalidation so PiP scope MVs always take strict priority!
 		xrDX12::CDx12NativeTexture2D* fgMvTex = nullptr;
+		ID3D12Resource* sharedFgHudLessRes = nullptr;
 		const bool fgRequested = !_menu_pp && m_native_gfx != nullptr &&
 			((slMgr.IsDlssGSupported() && slMgr.IsReflexActive() && effectiveDlssFg > 0) ||
 			 (fsrMgr.IsFrameGenSupported() && effectiveFsrFg));
@@ -3338,10 +3405,117 @@ void CRenderTarget::phase_combine()
 					Width, Height, &fgMvTex, &dummyReact);
 			}
 			if (fgMvTex && fgMvTex->IsValid())
+			{
+				if (CR5GravLensing::Instance().HasActiveMainLensesThisFrame() && rt_Position && rt_Position->pSurface)
+				{
+					CR5GravLensing::Instance().InvalidateMotionVectors(
+						fgMvTex, rt_Position->pSurface->renderTarget, fgMvTex->GetWidth(), fgMvTex->GetHeight());
+				}
 				phase_svp_lens_motion(fgMvTex);
+			}
+
+			// Part B.1: Build shared display-res HUDLess snapshot (+ r_fg_laser_fill inpaint when weapon lasers are active)
+			// BEFORE 2D HUD/ImGui draw onto the backbuffer, for BOTH DLSS-G and FSR3 FG.
+			auto& dev = xrDX12::CDx12Device::Instance();
+			ID3D12GraphicsCommandList* cmd = dev.IsFrameActive() ? dev.GetCommandList() : nullptr;
+			ID3D12Resource* backBufRes = dev.GetCurrentBackBuffer();
+			const u32 dispW = DisplayWidth > 0 ? DisplayWidth : Width;
+			const u32 dispH = DisplayHeight > 0 ? DisplayHeight : Height;
+			if (cmd && backBufRes && EnsureFgHudLessPair(dispW, dispH, dev.GetBackBufferFormat()))
+			{
+				const bool hasFgLasers = (ps_r_fg_laser_fill != 0 && !RImplementation.GMBase.RGraph.mapFgLaserMask.empty());
+				bool laserFilled = false;
+				if (hasFgLasers)
+				{
+					if (auto* fgMask = EnsureFgMaskTex(dispW, dispH))
+					{
+						if (!m_fgMaskClearedThisFrame)
+						{
+							static const float kZeroMask[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+							fgMask->ClearColor(cmd, kZeroMask, 0);
+							m_fgMaskClearedThisFrame = true;
+						}
+
+						// Pre-upscale depth trap guard (Part B.1): ensure display-res HW.secret_pBaseZB has depth
+						// matching display-res rt_fg_mask before rasterizing laser masks (D3D12 requires DSV >= RTV).
+						if (isScaledMain && !displayDepthCopied)
+						{
+							if (auto* scaledDepthRt = GetScaledDepthRt(); scaledDepthRt && HW.secret_pBaseZB && m_native_gfx)
+							{
+								m_native_gfx->CopyDepthToDsv(scaledDepthRt, HW.secret_pBaseZB, dispW, dispH);
+								displayDepthCopied = true;
+							}
+							else if (HW.secret_pBaseZB)
+							{
+								clear_dsv(HW.secret_pBaseZB, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0);
+								displayDepthCopied = true;
+							}
+						}
+
+						// Rasterize weapon laser beams/dots into rt_fg_mask.rgb against display-res depth
+						{
+							PIX_EVENT(FG_LASER_MASK);
+							RCache.ApplyRTandZB();
+							fgMask->TransitionTo(cmd, D3D12_RESOURCE_STATE_RENDER_TARGET);
+							dev.FlushBarriers(cmd);
+
+							auto& be = xrDX12::CDx12Backend::Instance();
+							const u32 savedDwW = dwWidth;
+							const u32 savedDwH = dwHeight;
+							dwWidth = dispW;
+							dwHeight = dispH;
+
+							be.SetCustomRenderTarget(fgMask->GetRtvHandle(0), fgMask->GetFormat(), dispW, dispH, nullptr, true);
+							be.SetViewport(0.0f, 0.0f, float(dispW), float(dispH), 0.0f, 1.0f);
+							be.SetScissor(0, 0, int(dispW), int(dispH));
+							RCache.set_CullMode(CULL_CCW);
+							RCache.set_Stencil(FALSE);
+							RCache.set_ColorWriteEnable(D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+
+							RImplementation.GMBase.r_dsgraph_render_fg_laser_mask();
+
+							RCache.set_ColorWriteEnable();
+
+							dwWidth = savedDwW;
+							dwHeight = savedDwH;
+							be.SetRenderTargets(0, nullptr, nullptr);
+							set_viewport_size(HW.pContext, float(dwWidth), float(dwHeight));
+							RCache.Invalidate(false);
+							RCache.MarkRTDirty();
+						}
+
+						// Copy backbuffer -> rt_fg_hudless[0], then run dlss_fg_laser_fill -> rt_fg_hudless[1]
+						dev.TransitionTexture(cmd, backBufRes, xrDX12::EResourceState::RenderTarget, xrDX12::EResourceState::CopySrc);
+						m_fgHudLessTex[0]->TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
+						dev.FlushBarriers(cmd);
+						cmd->CopyResource(m_fgHudLessTex[0]->GetResource(), backBufRes);
+						dev.TransitionTexture(cmd, backBufRes, xrDX12::EResourceState::CopySrc, xrDX12::EResourceState::RenderTarget);
+						dev.FlushBarriers(cmd);
+
+						laserFilled = CR5GravLensing::Instance().DispatchFgLaserFill(
+							m_fgHudLessTex[0], fgMask, m_fgHudLessTex[1], dispW, dispH, hdr10_output);
+					}
+				}
+
+				if (!laserFilled)
+				{
+					// Plain copy path (r_fg_laser_fill == 0, no active lasers, or shader fallback)
+					dev.TransitionTexture(cmd, backBufRes, xrDX12::EResourceState::RenderTarget, xrDX12::EResourceState::CopySrc);
+					m_fgHudLessTex[1]->TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
+					dev.FlushBarriers(cmd);
+					cmd->CopyResource(m_fgHudLessTex[1]->GetResource(), backBufRes);
+					dev.TransitionTexture(cmd, backBufRes, xrDX12::EResourceState::CopySrc, xrDX12::EResourceState::RenderTarget);
+				}
+
+				// QA-verified state barrier: NEVER leave rt_fg_hudless[1] in COPY_DEST (or RENDER_TARGET);
+				// explicitly transition to COMMON and flush before UpdateFrameGeneration (Streamline & FSR3).
+				m_fgHudLessTex[1]->TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+				dev.FlushBarriers(cmd);
+				sharedFgHudLessRes = m_fgHudLessTex[1]->GetResource();
+			}
 		}
 
-		// 5b. NVIDIA Streamline DX12 DLSS-G Frame Generation (2x/3x/4x MFG, HUD-less backbuffer snapshot before 2D UI)
+		// 5b. NVIDIA Streamline DX12 DLSS-G Frame Generation (2x/3x/4x MFG, HUD-less snapshot before 2D UI)
 		if (slMgr.IsDlssGSupported())
 		{
 			if (effectiveDlssFg > 0 && !_menu_pp && m_native_gfx)
@@ -3349,12 +3523,11 @@ void CRenderTarget::phase_combine()
 				auto& dev = xrDX12::CDx12Device::Instance();
 				ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
 				auto* mvTex = fgMvTex;
-				ID3D12Resource* hudLessRes = dev.GetCurrentBackBuffer();
+				ID3D12Resource* hudLessRes = sharedFgHudLessRes;
 				ID3D12Resource* depthRes = GetHardwareDepthResource();
 				if (cmd && hudLessRes && depthRes && mvTex && mvTex->IsValid())
 				{
 					// Transition resources to COMMON via Enhanced Barriers for clean legacy-barrier Streamline interop
-					dev.TransitionTexture(cmd, hudLessRes, xrDX12::EResourceState::RenderTarget, xrDX12::EResourceState::Undefined);
 					auto* scaledDepthRt = GetScaledDepthRt();
 					if (scaledDepthRt)
 						scaledDepthRt->TransitionTo(cmd, xrDX12::EResourceState::Undefined);
@@ -3397,7 +3570,6 @@ void CRenderTarget::phase_combine()
 						dev.GetBackBufferFormat(), xrDX12::kMaxFramesInFlight,
 						&slConsts);
 
-					dev.TransitionTexture(cmd, hudLessRes, xrDX12::EResourceState::Undefined, xrDX12::EResourceState::RenderTarget);
 					if (scaledDepthRt)
 						scaledDepthRt->TransitionTo(cmd, xrDX12::EResourceState::DepthWrite);
 					else
@@ -3425,20 +3597,10 @@ void CRenderTarget::phase_combine()
 				auto& dev = xrDX12::CDx12Device::Instance();
 				ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
 				auto* mvTex = fgMvTex;
-				ID3D12Resource* backBufRes = dev.GetCurrentBackBuffer();
-				auto* hudLessTex = EnsureFsrHudLessTex(DisplayWidth, DisplayHeight, dev.GetBackBufferFormat());
+				ID3D12Resource* hudLessRes = sharedFgHudLessRes;
 				ID3D12Resource* depthRes = GetHardwareDepthResource();
-				if (cmd && backBufRes && hudLessTex && hudLessTex->IsValid() && depthRes && mvTex && mvTex->IsValid())
+				if (cmd && hudLessRes && depthRes && mvTex && mvTex->IsValid())
 				{
-					// Snapshot live backbuffer BEFORE 2D HUD/UI draws so FfxApiFgDispatchCallback reads a clean
-					// HUD-less texture in COMMON state (safe for Enhanced <-> Legacy FFX interop during Present()).
-					dev.TransitionTexture(cmd, backBufRes, xrDX12::EResourceState::RenderTarget, xrDX12::EResourceState::CopySrc);
-					hudLessTex->TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
-					dev.FlushBarriers(cmd);
-					cmd->CopyResource(hudLessTex->GetResource(), backBufRes);
-					dev.TransitionTexture(cmd, backBufRes, xrDX12::EResourceState::CopySrc, xrDX12::EResourceState::RenderTarget);
-					hudLessTex->TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
-
 					auto* scaledDepthRt = GetScaledDepthRt();
 					if (scaledDepthRt)
 						scaledDepthRt->TransitionTo(cmd, xrDX12::EResourceState::Undefined);
@@ -3457,7 +3619,7 @@ void CRenderTarget::phase_combine()
 						GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
 
 					SFsrFrameGenInputs fgIn{};
-					fgIn.hudLessRes = hudLessTex->GetResource();
+					fgIn.hudLessRes = hudLessRes;
 					fgIn.depthRes = depthRes;
 					fgIn.motionVecRes = mvTex->GetResource();
 					fgIn.renderWidth = Width;
@@ -3498,11 +3660,12 @@ void CRenderTarget::phase_combine()
 			}
 		}
 
-		// Clear True PIP / 3DSS capture maps at main-pass tail after all consumers (including FG lens MVs)
+		// Clear True PIP / 3DSS & FG laser capture maps at main-pass tail after all consumers
 		RImplementation.GMBase.RGraph.mapScopeHUDSorted.clear();
 		RImplementation.GMBase.RGraph.mapScopeHUDObjective.clear();
 		RImplementation.GMBase.RGraph.mapReflexHUDSorted.clear();
 		RImplementation.GMBase.RGraph.mapTransparentHUDSorted.clear();
+		RImplementation.GMBase.RGraph.mapFgLaserMask.clear();
 
 		bus_readback_capture(ShaderBus::readback_backbuffer, nullptr);
 	}

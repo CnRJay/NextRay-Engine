@@ -10,6 +10,10 @@
 #include "flod.h"
 #include "particlegroup.h"
 #include "FTreeVisual.h"
+#if defined(USE_DX12)
+#include "../xrRenderPC_R5/r5_grav_lensing.h"
+#include "../xrRenderPC_R5/r5_console.h"
+#endif
 
 using namespace R_dsgraph;
 
@@ -252,6 +256,21 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 			IParticleCustom* pc = pVisual->dcast_ParticleCustom();
 			drop = pc && pc->GetHudMode() && pc->GetWeaponFX();
 		}
+#if defined(USE_DX12)
+		// Wave 5.3d: Suppress ONLY duplicate bDistort sprites belonging to actively lensed
+		// gravitational anomalies (leaves/debris/sparks/lights & all other distort FX untouched).
+		if (!drop && RImplementation.m_bSuppressDistortForLens && !i_mask[CDSGraphManager::fl_hud])
+		{
+			IParticleCustom* pc = pVisual->dcast_ParticleCustom();
+			if (pc && pc->GetGravLensDistort())
+			{
+				Fvector wp;
+				xform->transform_tiny(wp, pVisual->vis.sphere.P);
+				if (CR5GravLensing::Instance().ShouldSuppressDistortAt(wp))
+					drop = true;
+			}
+		}
+#endif
 		if (!drop)
 		{
 			if (val_fCustomFOV != 0.f)
@@ -451,6 +470,17 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	// HUD rendering
 	if (i_mask[CDSGraphManager::fl_hud])
 	{
+#if defined(USE_DX12)
+		// Part B.1: Capture HUD weapon laser beams & dots into a lightweight mask list when Frame Generation
+		// laser-fill is enabled, without modifying how lasers render in the normal scene/NVG passes.
+		if (ps_r_fg_laser_fill != 0 && (ps_r5_dlss_fg > 0 || ps_r5_fsr_fg > 0) &&
+			!i_mask[CDSGraphManager::fl_cam] && (this == &RImplementation.GMBase) &&
+			sh->flags.bFgMaskLaser)
+		{
+			RGraph.mapFgLaserMask.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
+				i_mask[CDSGraphManager::fl_hud], val_hud_role);
+		}
+#endif
 #if RENDER == R_R4 || RENDER == R_R5
 		if (sh->flags.bAfterUpscaling && !i_mask[CDSGraphManager::fl_cam] && !RImplementation.o.dx10_msaa &&
 			ps_r2_nightvision == 0 && ps_r2_heatvision == 0)

@@ -87,6 +87,12 @@ public:
 	virtual CSpaceRestrictor* cast_restrictor() {return this;}
 	virtual CGameObject* cast_game_object() { return this; }
 
+	// Wave 5.3d: Gravitational anomaly classification & active registry for post-upscale lensing
+	// Returns u32(-1) for non-gravitational zones; 0 = Springboard, 1 = Vortex, 2 = Whirligig
+	virtual u32 GetGravLensKind() const { return u32(-1); }
+	static void PublishActiveGravAnomalies();
+	static void ClearGravZoneRegistry();
+
 	//различные состояния в которых может находиться зона
 	typedef enum
 	{
@@ -182,6 +188,7 @@ protected:
 
 	u8 grassbender_id = 0;
 	u32 grassbender_frame = 0;
+	bool m_registeredGravLens = false;
 
 	void GrassZoneUpdate();
 

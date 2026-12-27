@@ -419,7 +419,9 @@ public:
 	CNativeWorldGI*    m_native_world_gi = nullptr;
 	CVolumetricFroxels* m_froxels = nullptr;
 	CNativeWindField*  m_native_wind = nullptr;
-	xrDX12::CDx12NativeTexture2D* m_fsrHudLessTex = nullptr;
+	xrDX12::CDx12NativeTexture2D* m_fgMaskTex = nullptr;
+	xrDX12::CDx12NativeTexture2D* m_fgHudLessTex[2]{ nullptr, nullptr };
+	bool               m_fgMaskClearedThisFrame = false;
 	bool               m_taa_seed_history = false;
 	bool               m_ssfx_il_cleared = false;
 	bool               m_pp_bloom_cleared = false;
@@ -455,7 +457,9 @@ public:
 
 	bool EnsureLazyRT(ref_rt& rt, LPCSTR canonicalName, u32 w, u32 h, D3DFORMAT fmt, bool neutralWhite, bool useUAV = false, u32 mips = 1);
 	bool EnsureDxrLightsRt();
-	xrDX12::CDx12NativeTexture2D* EnsureFsrHudLessTex(u32 dispW, u32 dispH, DXGI_FORMAT fmt);
+	xrDX12::CDx12NativeTexture2D* EnsureFgMaskTex(u32 dispW, u32 dispH);
+	bool EnsureFgHudLessPair(u32 dispW, u32 dispH, DXGI_FORMAT fmt);
+	void ReleaseFgResources();
 	bool IsScaled() const { return DisplayWidth > 0 && DisplayHeight > 0 && (Width != DisplayWidth || Height != DisplayHeight); }
 	bool m_post_display_res = false;
 	ID3D12Resource* GetHardwareDepthResource() const;

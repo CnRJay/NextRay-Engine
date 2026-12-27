@@ -16,6 +16,7 @@
 #include "r5_visor_rain.h"
 #include "r5_physical_sky.h"
 #include "r5_epipolar_shafts.h"
+#include "r5_grav_lensing.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -67,6 +68,7 @@ int ps_r5_dlss_rr = 0;
 int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
 int ps_r5_fg_pip_mode = 0;
+int ps_r_fg_laser_fill = 1;
 int ps_r5_transient_aliasing = 1;
 int ps_r5_dxc_compute = 1;
 int ps_r5_clustered_deferred = 1;
@@ -99,6 +101,10 @@ int ps_r5_sunshafts_mode = 3;
 int ps_r5_sunshafts_quality = 1;
 float ps_r5_sunshafts_intensity = 1.0f;
 float ps_r5_sunshafts_density = 1.0f;
+int ps_r5_grav_lensing = 1;
+int ps_r5_anomaly_lens_steps = 24;
+float ps_r5_grav_lensing_strength = 1.0f;
+float ps_r5_grav_lensing_chroma = 1.0f;
 
 namespace
 {
@@ -272,6 +278,13 @@ namespace
 				epiActive ? "ACTIVE" : (CR5EpipolarShafts::Instance().IsEnabled() ? "IDLE" : "OFF"),
 				ps_r5_sunshafts_mode, ps_r5_sunshafts_quality,
 				epiShReady ? "READY" : "LAZY", epiSlices, epiSamples, epiWeight, epiDispatches);
+			bool glEnabled = false, glShReady = false;
+			u32 glVis = 0, glPasses = 0, glFgFill = 0;
+			CR5GravLensing::Instance().GetTelemetry(glEnabled, glShReady, glVis, glPasses, glFgFill);
+			Msg("* [DX12 R5] GravLensing: %s (steps=%d, str=%.2f, chroma=%.2f, shader=%s, vis=%u, passes=%u) | FgLaserFill=%d (passes=%u)",
+				glEnabled ? "ON" : "OFF", ps_r5_anomaly_lens_steps, ps_r5_grav_lensing_strength,
+				ps_r5_grav_lensing_chroma, glShReady ? "READY" : "LAZY", glVis, glPasses,
+				ps_r_fg_laser_fill, glFgFill);
 		}
 	};
 
@@ -381,6 +394,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_dlss_fg", &ps_r5_dlss_fg, 0, 4);
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);
 	CMD4(CCC_Integer, "r5_fg_pip_mode", &ps_r5_fg_pip_mode, 0, 4);
+	CMD4(CCC_Integer, "r_fg_laser_fill", &ps_r_fg_laser_fill, 0, 1);
 	CMD4(CCC_Integer, "r5_transient_aliasing", &ps_r5_transient_aliasing, 0, 1);
 	CMD4(CCC_Integer, "r5_dxc_compute", &ps_r5_dxc_compute, 0, 1);
 	CMD4(CCC_Integer, "r5_clustered_deferred", &ps_r5_clustered_deferred, 0, 1);
@@ -413,4 +427,8 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_sunshafts_quality", &ps_r5_sunshafts_quality, 0, 2);
 	CMD4(CCC_Float,   "r5_sunshafts_intensity", &ps_r5_sunshafts_intensity, 0.0f, 3.0f);
 	CMD4(CCC_Float,   "r5_sunshafts_density", &ps_r5_sunshafts_density, 0.0f, 3.0f);
+	CMD4(CCC_Integer, "r5_grav_lensing", &ps_r5_grav_lensing, 0, 1);
+	CMD4(CCC_Integer, "r5_anomaly_lens_steps", &ps_r5_anomaly_lens_steps, 16, 32);
+	CMD4(CCC_Float,   "r5_grav_lensing_strength", &ps_r5_grav_lensing_strength, 0.25f, 2.5f);
+	CMD4(CCC_Float,   "r5_grav_lensing_chroma", &ps_r5_grav_lensing_chroma, 0.0f, 2.0f);
 }

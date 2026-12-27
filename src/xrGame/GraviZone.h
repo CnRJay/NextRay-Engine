@@ -44,6 +44,7 @@ public:
     virtual void exit_Zone(SZoneObjectInfo& io);
 
 	virtual float BlowoutRadiusPercent(CPhysicsShellHolder* /*GO*/) { return m_fBlowoutRadiusPercent; }
+	virtual u32 GetGravLensKind() const override { return 1u; } // Vortex
 protected:
 	virtual CTelekinesis& Telekinesis() =0;
 protected:
