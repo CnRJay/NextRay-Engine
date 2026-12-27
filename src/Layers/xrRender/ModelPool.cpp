@@ -91,12 +91,14 @@ dxRender_Visual* CModelPool::Instance_Create(u32 type)
 	return V;
 }
 
-dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V)
+dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V, bool add_ref)
 {
 	R_ASSERT(V);
 	dxRender_Visual* N = Instance_Create(V->Type);
 	N->Copy(V);
 	N->Spawn();
+	if (!add_ref)
+		return N;
 	{
 		// inc ref counter (exclusive lock required for non-atomic refs++)
 		xrSRWLockGuard g(ModelsLock);
@@ -201,9 +203,11 @@ dxRender_Visual* CModelPool::Instance_Register(LPCSTR N, dxRender_Visual* V)
 
 		if (!existing)
 		{
+			// The new base holds the caller's reference
 			ModelDef M;
 			M.name = S;
 			M.model = V;
+			M.refs = 1;
 
 			auto it = std::lower_bound(Models.begin(), Models.end(), V, std::less<>{});
 			Models.insert(it, std::move(M));
@@ -269,17 +273,19 @@ CModelPool::~CModelPool()
 	xr_delete(g_pMotionsContainer);
 }
 
-dxRender_Visual* CModelPool::Instance_Find(LPCSTR N)
+dxRender_Visual* CModelPool::Instance_Find(LPCSTR N, bool add_ref)
 {
 	shared_str S(N);
 	dxRender_Visual* Model = 0;
-	xrSRWLockGuard g(ModelsLock, true);
+	xrSRWLockGuard g(ModelsLock, !add_ref);
 
 	for (auto& M : Models)
 	{
 		if (S == M.name)
 		{
 			Model = M.model;
+			if (add_ref)
+				M.refs++;
 			break;
 		}
 	}
@@ -318,7 +324,8 @@ dxRender_Visual* CModelPool::Create(const char* name, IReader* data, bool assert
 	else
 	{
 		// 1. Search for already loaded model (reference, base model)
-		dxRender_Visual* Base = Instance_Find(low_name);
+		// The find and the load both take the base reference so no discard frees it before the copy
+		dxRender_Visual* Base = Instance_Find(low_name, true);
 
 		if (0 == Base)
 		{
@@ -341,7 +348,7 @@ dxRender_Visual* CModelPool::Create(const char* name, IReader* data, bool assert
 #endif
 		}
 		// 3. If found - return (cloned) reference
-		dxRender_Visual* Model = Instance_Duplicate(Base);
+		dxRender_Visual* Model = Instance_Duplicate(Base, false);
 		{
 			xrCriticalSectionGuard pool_guard(&PoolLock);
 			Registry.insert(mk_pair(Model, low_name));
@@ -359,7 +366,8 @@ dxRender_Visual* CModelPool::CreateChild(LPCSTR name, IReader* data)
 	if (strext(low_name)) *strext(low_name) = 0;
 
 	// 1. Search for already loaded model
-	dxRender_Visual* Base = Instance_Find(low_name);
+	// A duplicating find takes the base reference before the copy
+	dxRender_Visual* Base = Instance_Find(low_name, t_allow_children_duplicate != FALSE);
 	//.	if (0==Base) Base	 	= Instance_Load(name,data,FALSE);
 	if (0 == Base)
 	{
@@ -367,7 +375,7 @@ dxRender_Visual* CModelPool::CreateChild(LPCSTR name, IReader* data)
 		else Base = Instance_Load(low_name,FALSE);
 	}
 
-	dxRender_Visual* Model = t_allow_children_duplicate ? Instance_Duplicate(Base) : Base;
+	dxRender_Visual* Model = t_allow_children_duplicate ? Instance_Duplicate(Base, false) : Base;
 	return Model;
 }
 
