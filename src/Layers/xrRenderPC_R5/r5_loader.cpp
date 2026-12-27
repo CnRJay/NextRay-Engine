@@ -14,6 +14,7 @@
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
 #include "r5_volumetric_vfx.h"
+#include "r5_crt_analog.h"
 #include "r5_fluid_fire.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
 #include "../xrRender/ResourceManager.h"
@@ -524,6 +525,7 @@ void CRender::level_Unload()
 	CR5EpipolarShafts::Instance().OnLevelUnload();
 	CR5GravLensing::Instance().OnLevelUnload();
 	CR5VolumetricVfx::Instance().OnLevelUnload();
+	CR5CrtAnalog::Instance().OnLevelUnload();
 	if (TargetMain && TargetMain->m_fluid_fire)
 		TargetMain->m_fluid_fire->ResetSimulation();
 	CGrassTrails::Instance().Clear();

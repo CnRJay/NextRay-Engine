@@ -57,6 +57,7 @@
     <ClInclude Include="r5_grav_lensing.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_native_tonemap.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_volumetric_vfx.h"><Filter>R5 Renderer</Filter></ClInclude>
+    <ClInclude Include="r5_crt_analog.h"><Filter>R5 Renderer</Filter></ClInclude>
     <ClInclude Include="r5_fluid_fire.h"><Filter>R5 Renderer</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
@@ -109,6 +110,7 @@
     <ClCompile Include="r5_grav_lensing.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_native_tonemap.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_volumetric_vfx.cpp"><Filter>R5 Renderer</Filter></ClCompile>
+    <ClCompile Include="r5_crt_analog.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="r5_fluid_fire.cpp"><Filter>R5 Renderer</Filter></ClCompile>
     <ClCompile Include="..\..\3rd party\D3D12MA\D3D12MemAlloc.cpp"><Filter>3rd Party</Filter></ClCompile>
     <ClCompile Include="..\..\3rd party\imgui\backends\imgui_impl_dx12.cpp"><Filter>3rd Party</Filter></ClCompile>

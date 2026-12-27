@@ -742,6 +742,7 @@ public:
 		float actor_stamina = 1.f;
 		float actor_bleeding = 0.f;
 		int actor_helmet = 0;
+		float actor_psy_influence = 0.f;
 
 		float pda_display_factor = 0.f;
 		float pda_psy_influence = 0.f;

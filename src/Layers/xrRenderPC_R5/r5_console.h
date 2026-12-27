@@ -82,5 +82,9 @@ extern int ps_r5_volumetric_fire;
 extern int ps_r5_brush_fire;
 extern float ps_r5_brush_fire_quench;
 extern int ps_r5_vfx_legacy_fire_heuristic;
+extern int ps_r5_pda_crt_glitch;
+extern float ps_r5_crt_intensity;
+extern float ps_r5_crt_curvature;
+extern float ps_r5_crt_scanlines;
 
 void xrRenderR5_initconsole();

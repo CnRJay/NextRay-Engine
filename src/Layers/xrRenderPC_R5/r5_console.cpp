@@ -18,6 +18,7 @@
 #include "r5_epipolar_shafts.h"
 #include "r5_grav_lensing.h"
 #include "r5_volumetric_vfx.h"
+#include "r5_crt_analog.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -112,6 +113,10 @@ int ps_r5_volumetric_fire = 1;
 int ps_r5_brush_fire = 1;
 float ps_r5_brush_fire_quench = 1.0f;
 int ps_r5_vfx_legacy_fire_heuristic = 0;
+int ps_r5_pda_crt_glitch = 1;
+float ps_r5_crt_intensity = 1.0f;
+float ps_r5_crt_curvature = 0.35f;
+float ps_r5_crt_scanlines = 0.35f;
 
 namespace
 {
@@ -300,6 +305,15 @@ namespace
 				vfxEnabled ? "ON" : "OFF", ps_r5_vfx_volumetric_mode, ps_r5_volumetric_explosions,
 				ps_r5_volumetric_fire, ps_r5_brush_fire, ps_r5_brush_fire_quench, ps_r5_vfx_legacy_fire_heuristic,
 				vfxShReady ? "READY" : "LAZY", vfxExp, vfxFire, vfxBrush, vfxSimSlots, vfxPasses);
+			bool crtEnabled = false, crtShReady = false, crtScratchValid = false;
+			u32 crtScratchW = 0, crtScratchH = 0, crtPasses = 0;
+			float crtLastPsy = 0.0f;
+			CR5CrtAnalog::Instance().GetTelemetry(
+				crtEnabled, crtShReady, crtScratchValid, crtScratchW, crtScratchH, crtLastPsy, crtPasses);
+			Msg("* [DX12 R5] CrtAnalog: %s (int=%.2f, curv=%.2f, scan=%.2f, shader=%s, scratch=%s(%ux%u), psy=%.2f, passes=%u)",
+				crtEnabled ? "ON" : "OFF", ps_r5_crt_intensity, ps_r5_crt_curvature, ps_r5_crt_scanlines,
+				crtShReady ? "READY" : "LAZY", crtScratchValid ? "ALLOC" : "NONE",
+				crtScratchW, crtScratchH, crtLastPsy, crtPasses);
 		}
 	};
 
@@ -452,4 +466,8 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_brush_fire", &ps_r5_brush_fire, 0, 1);
 	CMD4(CCC_Float,   "r5_brush_fire_quench", &ps_r5_brush_fire_quench, 0.0f, 4.0f);
 	CMD4(CCC_Integer, "r5_vfx_legacy_fire_heuristic", &ps_r5_vfx_legacy_fire_heuristic, 0, 1);
+	CMD4(CCC_Integer, "r5_pda_crt_glitch", &ps_r5_pda_crt_glitch, 0, 1);
+	CMD4(CCC_Float,   "r5_crt_intensity", &ps_r5_crt_intensity, 0.0f, 2.0f);
+	CMD4(CCC_Float,   "r5_crt_curvature", &ps_r5_crt_curvature, 0.0f, 1.0f);
+	CMD4(CCC_Float,   "r5_crt_scanlines", &ps_r5_crt_scanlines, 0.0f, 1.0f);
 }

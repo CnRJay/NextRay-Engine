@@ -1,0 +1,227 @@
+// ============================================================================
+// NextRay-Engine — Physical World CRT Monitor Pixel Shader (`r5_crt_analog.ps`)
+// ============================================================================
+// Opt-in bunker CRT surface shader paired with `deffer_model_flat.vs` via
+// `models_crt.s` (leaves `models_selflight*` and Wearable Devices untouched).
+//
+// Features:
+//   - Physical barrel curvature + rounded CRT glass bezel vignette
+//   - Subtle curved-glass specular Fresnel rim reflection
+//   - Distance-antialiased (`fwidth`) shadow-mask / aperture-grille RGB
+//     phosphor triads (smoothly fades to unit average past ~2m -> ZERO moire)
+//   - Distance-antialiased Gaussian scanline beam profile + phosphor glow
+//   - 3-tap YIQ chroma smear + color-burst drift + psy-storm interference
+//   - Clean passthrough when `r5_crt_params.x <= 0.001` (`r4_native_graphics 0`
+//     or `r5_pda_crt_glitch 0`)
+// ============================================================================
+
+Texture2D    s_base;
+SamplerState smp_base;
+
+float4 r5_crt_params; // x = effectiveIntensity (0 when disabled), y = curvature [0..1], z = scanlines [0..1], w = psy [0..1]
+float4 r5_crt_time;   // x = monotonic wall-clock seconds, y = actorPsy, z = pdaPsy, w = crtEnabled (0/1)
+float4 pda_params;    // x = displayFactor, y = pdaPsy, z = brightness, w = unused
+
+struct p_crt_flat
+{
+    float2 tcdh     : TEXCOORD0; // Base monitor UV
+    float4 position : TEXCOORD1; // Eye-space position (.xyz) + hemi (.w)
+    float3 N        : TEXCOORD2; // Eye-space normal
+};
+
+float CrtHash11(float p)
+{
+    p = frac(p * 0.1031f);
+    p *= p + 33.33f;
+    p *= p + p;
+    return frac(p);
+}
+
+float CrtHash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float3 CrtSrgbToLinear(float3 c)
+{
+    float3 s = max(c, 0.0f);
+    return (s > 0.0f) ? pow(max(s, 1e-6f), 2.2f) : 0.0f;
+}
+
+float3 CrtRgbToYiq(float3 rgb)
+{
+    return float3(
+        dot(rgb, float3( 0.2990f,  0.5870f,  0.1140f)),
+        dot(rgb, float3( 0.5959f, -0.2746f, -0.3213f)),
+        dot(rgb, float3( 0.2115f, -0.5227f,  0.3112f))
+    );
+}
+
+float3 CrtYiqToRgb(float3 yiq)
+{
+    return max(float3(
+        yiq.x + 0.9563f * yiq.y + 0.6210f * yiq.z,
+        yiq.x - 0.2721f * yiq.y - 0.6474f * yiq.z,
+        yiq.x - 1.1070f * yiq.y + 1.7046f * yiq.z
+    ), 0.0f);
+}
+
+float4 main(p_crt_flat I) : SV_Target
+{
+    const float intensity = r5_crt_params.x;
+
+    // Clean neutral emissive passthrough when disabled (`r4_native_graphics 0` or `r5_pda_crt_glitch 0`)
+    if (intensity <= 0.001f)
+    {
+        float3 baseLin = CrtSrgbToLinear(s_base.Sample(smp_base, I.tcdh).rgb);
+        return float4(baseLin, 1.0f);
+    }
+
+    const float curvature = saturate(r5_crt_params.y);
+    const float scanStr   = saturate(r5_crt_params.z);
+    const float psy       = saturate(max(r5_crt_params.w, pda_params.y));
+    const float timeSec   = r5_crt_time.x;
+
+    // ------------------------------------------------------------------------
+    // 1. Physical CRT Barrel Curvature + Rounded Glass Bezel Vignette
+    // ------------------------------------------------------------------------
+    float2 centered = I.tcdh * 2.0f - 1.0f;
+    float  r2       = dot(centered, centered);
+    float2 warped   = centered * (1.0f + curvature * 0.22f * r2);
+    float2 uvCurved = warped * 0.5f + 0.5f;
+
+    // Signed distance to rounded CRT screen aperture in [-1, 1] space
+    float2 q = abs(warped) - float2(0.88f, 0.88f);
+    float  sdBezel = length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - 0.12f;
+    float  bezelAA = max(length(fwidth(warped)), 0.004f);
+    float  bezelMask = 1.0f - smoothstep(-bezelAA * 1.5f, bezelAA * 1.5f, sdBezel);
+
+    // Soft internal corner shadow typical of recessed curved CRT glass
+    float cornerShadow = saturate(1.0f - 0.18f * r2 * (0.4f + 0.6f * curvature));
+
+    // ------------------------------------------------------------------------
+    // 2. Psy-Storm / Emission Sync Interference
+    // ------------------------------------------------------------------------
+    float2 sampleUv = uvCurved;
+    float  tearMask = 0.0f;
+    float  dropout  = 0.0f;
+
+    if (psy > 0.01f)
+    {
+        float effPsy = saturate((psy - 0.01f) / 0.99f) * min(intensity, 1.5f);
+
+        float highPsy   = smoothstep(0.70f, 0.95f, psy);
+        float burstSlot = floor(timeSec * 2.1f);
+        float burstHash = CrtHash11(burstSlot * 19.37f + 5.1f);
+        float burstFrac = frac(timeSec * 2.1f);
+        float burstEnv  = smoothstep(0.0f, 0.08f, burstFrac) * (1.0f - smoothstep(0.20f, 0.35f, burstFrac));
+        dropout = highPsy * step(0.58f, burstHash) * burstEnv;
+
+        float bandSlot = floor(uvCurved.y * 36.0f + floor(timeSec * 7.5f) * 0.53f);
+        float bandRand = CrtHash11(bandSlot * 11.71f + floor(timeSec * 10.0f) * 0.31f);
+        float bandHit  = step(lerp(0.95f, 0.55f, saturate(effPsy + dropout * 0.35f)), bandRand);
+        float bandDir  = (CrtHash11(bandSlot * 37.9f + 2.7f) - 0.5f) * 2.0f;
+        float tearAmp  = (0.010f + 0.036f * effPsy * effPsy + 0.045f * dropout) * effPsy;
+
+        sampleUv.x = frac(sampleUv.x + bandHit * bandDir * tearAmp + 1.0f);
+        tearMask   = bandHit;
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. 3-Tap YIQ Analog Chroma Smear + Phosphor Glow (single-pass)
+    // ------------------------------------------------------------------------
+    float  chromaSpread = (0.0014f + 0.0065f * psy + 0.0055f * tearMask + 0.0060f * dropout) * min(intensity, 1.5f);
+    float2 chromaDelta  = float2(chromaSpread, 0.0f);
+
+    float3 linC = CrtSrgbToLinear(s_base.Sample(smp_base, saturate(sampleUv)).rgb);
+    float3 linL = CrtSrgbToLinear(s_base.Sample(smp_base, saturate(sampleUv - chromaDelta)).rgb);
+    float3 linR = CrtSrgbToLinear(s_base.Sample(smp_base, saturate(sampleUv + chromaDelta)).rgb);
+
+    float3 yiqC = CrtRgbToYiq(linC);
+    float3 yiqL = CrtRgbToYiq(linL);
+    float3 yiqR = CrtRgbToYiq(linR);
+    float2 iqAvg = yiqC.yz * 0.45f + (yiqL.yz + yiqR.yz) * 0.275f;
+
+    // Color-burst phase drift during psy interference
+    float phaseAngle = (sin(uvCurved.y * 140.0f + timeSec * 22.0f) * 0.20f + tearMask * 0.50f) * psy * psy;
+    float cs = cos(phaseAngle);
+    float sn = sin(phaseAngle);
+    float2 iqRot = float2(iqAvg.x * cs - iqAvg.y * sn, iqAvg.x * sn + iqAvg.y * cs);
+
+    float3 crtColor = CrtYiqToRgb(float3(yiqC.x, iqRot));
+
+    // Mild horizontal RGB gun misconvergence at screen corners + psy boost
+    float3 misconv = float3(linR.r, linC.g, linL.b);
+    crtColor = lerp(crtColor, misconv, saturate(0.12f * r2 * curvature + 0.35f * psy + 0.30f * tearMask));
+
+    // Subtle horizontal phosphor bloom halo (reuses already-fetched 3 taps)
+    float3 phosphorGlow = (linL + linC + linR) * (1.0f / 3.0f);
+    crtColor += phosphorGlow * (0.14f * min(intensity, 1.5f));
+
+    // ------------------------------------------------------------------------
+    // 4. Distance-Antialiased Shadow-Mask / Aperture-Grille RGB Triads (ZERO Moire!)
+    //    & Gaussian Scanline Beam Profile
+    // ------------------------------------------------------------------------
+    float2 uvDeriv = max(fwidth(uvCurved), float2(1e-5f, 1e-5f));
+
+    // RGB aperture grille: 160 triads across screen width -> smooth fade to unit 1.0 past ~2m
+    static const float kTriadCols = 160.0f;
+    float triadPx   = 1.0f / (uvDeriv.x * kTriadCols);
+    float triadFade = smoothstep(2.4f, 7.0f, triadPx) * scanStr * min(intensity, 1.25f);
+
+    float triadPhase = frac(uvCurved.x * kTriadCols) * 3.0f;
+    // Periodic symmetric R/G/B phosphor stripes centered at 0.5, 1.5, 2.5 (exact spatial mean = 1/3 each)
+    float3 triadDist = abs(frac((triadPhase.xxx - float3(0.5f, 1.5f, 2.5f)) * (1.0f / 3.0f) + 0.5f) - 0.5f) * 3.0f;
+    float3 triadRaw  = 1.0f - smoothstep(0.20f, 0.80f, triadDist);
+    // Exact unit average across a triad: (1/3) * 2.16 + 0.28 == 1.0 (zero close-up darkening or tint shift)
+    float3 triadMask = lerp(float3(1.0f, 1.0f, 1.0f), triadRaw * 2.16f + 0.28f, triadFade * 0.55f);
+
+    // Gaussian scanline beam profile: 224 active scanlines, blooming wider on bright pixels
+    static const float kScanlines = 224.0f;
+    float scanPx   = 1.0f / (uvDeriv.y * kScanlines);
+    float scanFade = smoothstep(2.0f, 5.5f, scanPx) * scanStr * min(intensity, 1.25f);
+
+    float scanDist  = frac(uvCurved.y * kScanlines) - 0.5f;
+    float lum       = saturate(yiqC.x);
+    float beamSigma = lerp(0.24f, 0.38f, lum);
+    float beamProf  = exp(-(scanDist * scanDist) / (2.0f * beamSigma * beamSigma));
+    // Energy-preserving scanline modulation around ~1.0
+    float scanMask  = lerp(1.0f, 0.58f + 0.62f * beamProf, scanFade * 0.65f);
+
+    crtColor *= triadMask * scanMask * cornerShadow;
+
+    // ------------------------------------------------------------------------
+    // 5. Rolling AC Hum Bar, Static Snow & Subtle Tube Flicker
+    // ------------------------------------------------------------------------
+    float humPos  = frac(uvCurved.y - timeSec * 0.38f);
+    float humWave = exp(-pow((humPos - 0.5f) * 8.5f, 2.0f));
+    crtColor *= 1.0f + humWave * (0.045f + 0.24f * psy) * min(intensity, 1.4f);
+
+    if (psy > 0.01f)
+    {
+        float2 snowCell = floor(uvCurved * float2(320.0f, 240.0f));
+        float  grain    = CrtHash12(snowCell + float2(frac(timeSec * 31.7f) * 512.0f, 19.0f));
+        float  snowAmt  = (0.05f * psy + 0.16f * psy * psy + 0.30f * dropout) * min(intensity, 1.4f);
+        crtColor += (smoothstep(0.68f, 0.99f, grain) * 0.45f + grain * 0.10f) * snowAmt;
+        crtColor *= (1.0f - 0.55f * dropout);
+    }
+
+    // Apply rounded CRT bezel mask (black glass border outside active phosphor area)
+    crtColor *= bezelMask;
+
+    // ------------------------------------------------------------------------
+    // 6. Curved Glass Specular Fresnel Reflection (visible even on dark screen/bezel)
+    // ------------------------------------------------------------------------
+    float3 viewDir = normalize(-I.position.xyz + float3(0.0f, 0.0f, 1e-5f));
+    float3 surfN   = normalize(I.N + float3(0.0f, 0.0f, 1e-5f));
+    float  NdotV   = saturate(abs(dot(surfN, viewDir)));
+    float  f1      = saturate(1.0f - NdotV);
+    float  f2      = f1 * f1;
+    float  fresnel = 0.03f + 0.97f * f2 * f2 * f1;
+    float3 glassRefl = float3(0.075f, 0.095f, 0.105f) * fresnel * (0.35f + 0.65f * curvature);
+
+    float3 finalColor = max(crtColor + glassRefl, 0.0f);
+    return float4(finalColor, 1.0f);
+}

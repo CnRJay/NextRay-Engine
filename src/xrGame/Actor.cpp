@@ -1464,6 +1464,7 @@ void CActor::UpdateCL()
 	g_pGamePersistent->actor_data.health = GetfHealth();
 	g_pGamePersistent->actor_data.stamina = conditions().GetPower();
 	g_pGamePersistent->actor_data.bleeding = conditions().BleedingSpeed();
+	g_pGamePersistent->actor_data.psy_influence = clampr(conditions().GetPsy(), 0.0f, 1.0f);
 	//g_pGamePersistent->actor_data.helmet = !GetOutfit()->bIsHelmetAvaliable || inventory().ItemFromSlot(HELMET_SLOT) ? 1 : 0;
 
 	// Update environment radiation value if hud is not shown

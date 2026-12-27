@@ -20,6 +20,7 @@
 #include "r5_grav_lensing.h"
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
+#include "r5_crt_analog.h"
 #include "r5_upscaler.h"
 #include "r5_dxr.h"
 #include "../xrRenderPC_R4/r4_shader_cache.h"
@@ -415,6 +416,7 @@ void CRender::destroy()
 	CR5GravLensing::Instance().Destroy();
 	CR5NativeTonemap::Instance().Destroy();
 	CR5VolumetricVfx::Instance().Destroy();
+	CR5CrtAnalog::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrDX12::CDx12ShadowRecorder::Shutdown();
 	CGpuGrassCuller::Instance().Destroy();
@@ -478,6 +480,7 @@ void CRender::reset_begin()
 	CR5GravLensing::Instance().OnDeviceReset();
 	CR5NativeTonemap::Instance().OnDeviceReset();
 	CR5VolumetricVfx::Instance().OnDeviceReset();
+	CR5CrtAnalog::Instance().OnDeviceReset();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();
@@ -934,6 +937,14 @@ void CRender::RenderToTarget(RRT target)
 	dev.TransitionTexture(cmd, srcBackBuf, xrDX12::EResourceState::CopySrc, xrDX12::EResourceState::RenderTarget);
 	dstRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourcePS);
 	dev.FlushBarriers(cmd);
+
+	if (target == rtPDA)
+	{
+		if (CR5CrtAnalog::Instance().IsEnabled())
+			CR5CrtAnalog::Instance().ApplyToPdaRt(dstRt);
+		else
+			CR5CrtAnalog::Instance().ReleaseScratchIfDisabled();
+	}
 }
 void CRender::Statistics(CGameFont* /*F*/) {}
 

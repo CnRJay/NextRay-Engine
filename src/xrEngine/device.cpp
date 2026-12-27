@@ -701,6 +701,7 @@ void CRenderDevice::SnapshotRenderFrame()
 		m_rt_env.actor_stamina = g_pGamePersistent->actor_data.stamina;
 		m_rt_env.actor_bleeding = g_pGamePersistent->actor_data.bleeding;
 		m_rt_env.actor_helmet = g_pGamePersistent->actor_data.helmet;
+		m_rt_env.actor_psy_influence = clampr(g_pGamePersistent->actor_data.psy_influence, 0.f, 1.f);
 
 		m_rt_env.pda_display_factor = g_pGamePersistent->pda_shader_data.pda_display_factor;
 		m_rt_env.pda_psy_influence = g_pGamePersistent->pda_shader_data.pda_psy_influence;

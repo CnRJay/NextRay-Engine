@@ -27,6 +27,7 @@
 #include "../xrRenderPC_R5/r5_upscaler.h"
 #include "../xrRenderPC_R5/r5_native_graphics.h"
 #include "../xrRenderPC_R5/r5_physical_sky.h"
+#include "../xrRenderPC_R5/r5_crt_analog.h"
 #endif
 
 // matrices
@@ -838,11 +839,62 @@ static class cl_pda_params : public R_constant_setup
 	{
 		float pda_factor = Device.m_rt_env.valid ? Device.m_rt_env.pda_display_factor : g_pGamePersistent->pda_shader_data.pda_display_factor;
 		float pda_psy_factor = Device.m_rt_env.valid ? Device.m_rt_env.pda_psy_influence : g_pGamePersistent->pda_shader_data.pda_psy_influence;
+#if defined(USE_DX12)
+		// Mutual exclusion: suppress legacy SSS24 pda_overlay.ps random RGB glitch when CR5CrtAnalog owns 3D PDA glitching
+		if (CR5CrtAnalog::Instance().IsHandlingPdaGlitch())
+			pda_psy_factor = 0.0f;
+#endif
 		float pda_display_brightness = Device.m_rt_env.valid ? Device.m_rt_env.pda_display_brightness : g_pGamePersistent->pda_shader_data.pda_displaybrightness;
 		RCache.set_c(C, pda_factor, pda_psy_factor, pda_display_brightness, 0.0f);
 	}
 
 } binder_pda_params;
+
+#if defined(USE_DX12)
+extern int   ps_r5_pda_crt_glitch;
+extern float ps_r5_crt_intensity;
+extern float ps_r5_crt_curvature;
+extern float ps_r5_crt_scanlines;
+#endif
+extern int   ps_r4_native_graphics;
+
+static class cl_r5_crt_params : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		const float actorPsy = Device.m_rt_env.valid ? Device.m_rt_env.actor_psy_influence : (g_pGamePersistent ? g_pGamePersistent->actor_data.psy_influence : 0.0f);
+		const float pdaPsy   = Device.m_rt_env.valid ? Device.m_rt_env.pda_psy_influence   : (g_pGamePersistent ? g_pGamePersistent->pda_shader_data.pda_psy_influence : 0.0f);
+		const float effPsy   = clampr(_max(actorPsy, pdaPsy), 0.0f, 1.0f);
+#if defined(USE_DX12)
+		const float effInt   = (ps_r4_native_graphics != 0 && ps_r5_pda_crt_glitch != 0) ? clampr(ps_r5_crt_intensity, 0.0f, 2.0f) : 0.0f;
+		const float curv     = clampr(ps_r5_crt_curvature, 0.0f, 1.0f);
+		const float scan     = clampr(ps_r5_crt_scanlines, 0.0f, 1.0f);
+#else
+		const float effInt   = (ps_r4_native_graphics != 0) ? 1.0f : 0.0f;
+		const float curv     = 0.35f;
+		const float scan     = 0.35f;
+#endif
+		RCache.set_c(C, effInt, curv, scan, effPsy);
+	}
+} binder_r5_crt_params;
+
+static class cl_r5_crt_time : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		static const u64 s_crtStartQpc = CPU::QPC();
+		const double qpcFreq = (CPU::qpc_freq > 0) ? double(CPU::qpc_freq) : 1.0;
+		const float wallSec  = float(fmod(double(CPU::QPC() - s_crtStartQpc) / qpcFreq, 3600.0));
+		const float actorPsy = clampr(Device.m_rt_env.valid ? Device.m_rt_env.actor_psy_influence : (g_pGamePersistent ? g_pGamePersistent->actor_data.psy_influence : 0.0f), 0.0f, 1.0f);
+		const float pdaPsy   = clampr(Device.m_rt_env.valid ? Device.m_rt_env.pda_psy_influence   : (g_pGamePersistent ? g_pGamePersistent->pda_shader_data.pda_psy_influence : 0.0f), 0.0f, 1.0f);
+#if defined(USE_DX12)
+		const float enabled  = (ps_r4_native_graphics != 0 && ps_r5_pda_crt_glitch != 0) ? 1.0f : 0.0f;
+#else
+		const float enabled  = (ps_r4_native_graphics != 0) ? 1.0f : 0.0f;
+#endif
+		RCache.set_c(C, wallSec, actorPsy, pdaPsy, enabled);
+	}
+} binder_r5_crt_time;
 
 static class cl_near_far_plane : public R_constant_setup
 {
@@ -1934,8 +1986,10 @@ void CBlender_Compile::SetMapping()
 	if (detail_scaler)
 		r_Constant("dt_params", detail_scaler);
 
-	// PDA
+	// PDA & Physical CRT Monitors
 	r_Constant("pda_params", &binder_pda_params);
+	r_Constant("r5_crt_params", &binder_r5_crt_params);
+	r_Constant("r5_crt_time", &binder_r5_crt_time);
 
 	// Screen Space Shaders	
 	r_Constant("ssfx_floravariation", &ssfx_floravariation);

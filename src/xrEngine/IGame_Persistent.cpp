@@ -292,6 +292,8 @@ void IGame_Persistent::OnGameEnd()
 {
 	ClearGrassTrailStamps();
 	ClearVolumetricVfx();
+	actor_data.psy_influence = 0.0f;
+	pda_shader_data.pda_psy_influence = 0.0f;
 #ifndef _EDITOR
 	ObjectPool.clear();
 	Render->models_Clear(TRUE);

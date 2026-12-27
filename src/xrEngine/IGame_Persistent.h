@@ -333,6 +333,7 @@ public:
 		float stamina;
 		float bleeding;
 		BOOL helmet;
+		float psy_influence = 0.0f;
 	} actor_data;
 
 	IGame_Persistent();

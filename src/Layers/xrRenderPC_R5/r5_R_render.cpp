@@ -22,6 +22,7 @@
 #include "r5_grav_lensing.h"
 #include "r5_native_tonemap.h"
 #include "r5_volumetric_vfx.h"
+#include "r5_crt_analog.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
 #include "../xrRenderPC_R4/svp_stats.h"
@@ -718,6 +719,7 @@ void CRender::EnsureMainRenderScale()
 	CVisorRainDX12::Instance().OnResize();
 	CR5GravLensing::Instance().OnResize();
 	CR5VolumetricVfx::Instance().OnResize();
+	CR5CrtAnalog::Instance().OnResize();
 	xr_delete(TargetMain);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
 	m_lastNeedFp16Scene = TargetMain ? TargetMain->IsSceneFp16() : false;
@@ -1071,6 +1073,8 @@ void CRender::Render()
 void CRender::RenderSubmit()
 {
 	rmNormal();
+	if (!CR5CrtAnalog::Instance().IsEnabled())
+		CR5CrtAnalog::Instance().ReleaseScratchIfDisabled();
 
 	if (!m_rt_extracted)
 		return;
