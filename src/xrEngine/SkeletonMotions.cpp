@@ -452,7 +452,10 @@ void CMotionDef::Load(IReader* MP, u32 fl, u16 version)
 	accrue = Quantize(MP->r_float());
 	falloff = Quantize(MP->r_float());
 	flags = (u16)fl;
-	if (!(flags & esmFX) && (falloff >= accrue)) falloff = (accrue > 0) ? u16(accrue - 1) : 0;
+	// When accrue == 0, original X-Ray underflowed u16(accrue - 1) to 0xffff (Falloff() == 150.f)
+	// so the previous cycle is evicted immediately; otherwise a bMixIn cycle with blendAccrue == 0
+	// stays stuck at EPS_S behind the old cycle at 1.0.
+	if (!(flags & esmFX) && (falloff >= accrue)) falloff = (accrue > 0) ? u16(accrue - 1) : u16(0xffff);
 
 	if (version >= 4)
 	{
