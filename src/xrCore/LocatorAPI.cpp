@@ -516,8 +516,35 @@ void CLocatorAPI::archive::close()
 	hSrcFile = NULL;
 }
 
+static bool IsIgnoredLegacyArchive(const char* pathOrName)
+{
+	if (!pathOrName)
+		return false;
+
+	const char* fname = strrchr(pathOrName, '\\');
+	const char* slash = strrchr(pathOrName, '/');
+	if (slash > fname)
+		fname = slash;
+	fname = fname ? (fname + 1) : pathOrName;
+
+	static constexpr char kPrefix0[] = "00_modded_exes_gamedata.db";
+	static constexpr char kPrefix1[] = "00_modded_exes_gamedata.xdb";
+	static constexpr char kPrefix2[] = "modded_exes_gamedata.db";
+	static constexpr char kPrefix3[] = "modded_exes_gamedata.xdb";
+	return (0 == _strnicmp(fname, kPrefix0, sizeof(kPrefix0) - 1)) ||
+		   (0 == _strnicmp(fname, kPrefix1, sizeof(kPrefix1) - 1)) ||
+		   (0 == _strnicmp(fname, kPrefix2, sizeof(kPrefix2) - 1)) ||
+		   (0 == _strnicmp(fname, kPrefix3, sizeof(kPrefix3) - 1));
+}
+
 void CLocatorAPI::ProcessArchive(LPCSTR _path)
 {
+	if (IsIgnoredLegacyArchive(_path))
+	{
+		Msg("! [VFS] Ignoring incompatible legacy archive '%s' (superseded by NextRay gamedata)", _path);
+		return;
+	}
+
 	// find existing archive
 	shared_str path = _path;
 
@@ -749,6 +776,12 @@ namespace
 				xr_strcat(fullPath, fname);
 				if (ignore_path(fullPath))
 					continue;
+			}
+
+			if (!isDir && IsIgnoredLegacyArchive(fname))
+			{
+				Msg("! [VFS] Ignoring incompatible legacy archive '%s%s' (superseded by NextRay gamedata)", dirPath, fname);
+				continue;
 			}
 
 			SScanEntry e;
