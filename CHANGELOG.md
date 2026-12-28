@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed a DirectX 11 blend state cache leak that caused framerates to slowly drop to a crawl over time around volumetric lights and scopes
 - Fixed weapon reload and quick melee knife animations getting stuck or cut off on certain weapons
 - Fixed a crash when changing the game language in the Options menu and clicking Apply
 - Fixed a crash that could happen when opening menus or text input boxes before their UI texture finished loading
