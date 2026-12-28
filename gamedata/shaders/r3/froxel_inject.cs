@@ -80,7 +80,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // Localized 3D Volumetric Smoke Plumes (explicit 4-bit spotParams.w tagged campfires/burners/explosions) & Anomaly Mist
     uint numLights = min((uint)(vCascadeAndLights.z + 0.5f), 64u);
-    if (numLights > 0u && camDist < 85.0f)
+    if (numLights > 0u && camDist < 85.0f && vFogColor.w > 1e-4f)
     {
 #ifdef USE_DX12_BINDLESS
         StructuredBuffer<SFroxelLight> g_Lights = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(1)];
@@ -137,7 +137,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     float vertEnv = smoothstep(0.0f, 0.22f, hNorm) * (1.0f - smoothstep(0.45f, 1.0f, hNorm));
                     float plume = radial * radial * vertEnv * smoothstep(0.30f, 0.84f, billow);
                     float densityGain = isBurner ? 0.017f : 0.013f;
-                    float addE = plume * densityGain * clamp(vFogColor.w, 0.5f, 1.8f);
+                    float addE = plume * densityGain * min(vFogColor.w, 1.8f);
                     float3 smokeCol = isBurner ? float3(0.92f, 0.82f, 0.74f) : float3(0.86f, 0.87f, 0.90f);
                     localExt += addE;
                     localTint += smokeCol * addE;
@@ -153,7 +153,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 {
                     float falloff = 1.0f - saturate(dist / blastRad);
                     float dust = Fbm3D(worldPos * 0.55f - float3(0.0f, tSec * 1.15f, 0.0f));
-                    float addE = falloff * falloff * smoothstep(0.20f, 0.85f, dust) * 0.024f * clamp(vFogColor.w, 0.5f, 1.8f);
+                    float addE = falloff * falloff * smoothstep(0.20f, 0.85f, dust) * 0.024f * min(vFogColor.w, 1.8f);
                     localExt += addE;
                     localTint += float3(0.94f, 0.82f, 0.68f) * addE;
                     tintWeight += addE;
@@ -170,7 +170,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     float falloff = 1.0f - saturate(dist / anomRad);
                     float swirl = Fbm3D(worldPos * 0.65f + float3(tSec * 0.25f, -tSec * 0.35f, -tSec * 0.20f));
                     float pocket = falloff * falloff * smoothstep(0.25f, 0.85f, swirl);
-                    float addE = pocket * 0.028f * clamp(vFogColor.w, 0.5f, 1.8f);
+                    float addE = pocket * 0.028f * min(vFogColor.w, 1.8f);
                     float3 normTint = saturate(lc / max(maxC, 0.01f) * 0.75f + 0.25f);
                     localExt += addE;
                     localTint += normTint * addE;

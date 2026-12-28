@@ -75,8 +75,8 @@ void main(uint3 id : SV_DispatchThreadID)
         float window = saturate(1.0f - normDistSq * normDistSq);
         float distAtten = (window * window) / (1.0f + distSq * 0.35f);
 
-        // Forward scattering along beam direction
-        float phase = PhaseDualHG(dot(viewDir, lightToFroxel), g);
+        // Dual-direction scattering along beam direction (oncoming glare + player headlamp cone)
+        float phase = PhaseSpotDual(viewDir, lightToFroxel, g);
         accum += L.colorVol.rgb * (vis * coneAtten * distAtten * phase * 2.2f);
     }
 

@@ -132,6 +132,7 @@ private:
 	u32 m_gridW = 0, m_gridH = 0, m_gridD = 0;
 	u32 m_historyIndex = 0;
 	u32 m_frameCounter = 0;
+	float m_sunShaftMod = 1.0f;
 
 	Fmatrix m_prevViewProj = Fidentity;
 	Fvector m_prevCamPos{ 0.f, 0.f, 0.f };

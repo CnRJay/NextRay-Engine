@@ -51,7 +51,7 @@ cbuffer FroxelFrameCB : NATIVE_CB_FRAME
 
     float4 vAmbientColor;     // rgb = ambient, w = timeGlobal
     float4 vHemiColor;        // rgb = hemi sky color, w = windVelocity
-    float4 vWindAndJitter;    // x = windDirX, y = windDirZ, z = sunScatterScale (0..1; 0 when epipolar active), w = frameIndexMod64
+    float4 vWindAndJitter;    // x = windDirX, y = windDirZ, z = sunScatterScale * sunShaftMod (0 when epipolar active), w = frameIndexMod64
     float4 vCascadeAndLights; // x = cascadeZMin, y = cascadeZMax, z = numDynamicLights, w = numShadowSpots
     float4 vScreenParams;     // x = screenW, y = screenH, z = 1/screenW, w = 1/screenH
     float4 vSunCascadeUVClip; // x = 1/smapSize, y = depthBias, z = cascadeIndex, w = skyFactor
@@ -136,6 +136,14 @@ float PhaseDualHG(float cosTheta, float g)
     return lerp(PhaseHG(cosTheta, g), PhaseHG(cosTheta, -0.25f), 0.18f);
 }
 
+// Dual-direction spotlight phase: strong forward peak when looking into oncoming NPC beams
+// (cosFwd = dot(-viewDir, lightToFroxel) -> +1) plus visible backscatter cone for the player's own headlamp.
+float PhaseSpotDual(float3 viewDir, float3 lightToFroxel, float g)
+{
+    float cosFwd = dot(-viewDir, lightToFroxel);
+    return lerp(PhaseDualHG(cosFwd, g * 0.85f), PhaseDualHG(-cosFwd, g * 0.55f), 0.32f);
+}
+
 hfloat PhaseHG_H(hfloat cosTheta, hfloat g)
 {
     hfloat g2 = g * g;
@@ -147,6 +155,12 @@ hfloat PhaseHG_H(hfloat cosTheta, hfloat g)
 hfloat PhaseDualHG_H(hfloat cosTheta, hfloat g)
 {
     return lerp(PhaseHG_H(cosTheta, g), PhaseHG_H(cosTheta, hfloat(-0.25)), hfloat(0.18));
+}
+
+hfloat PhaseSpotDual_H(float3 viewDir, float3 lightToFroxel, hfloat g)
+{
+    hfloat cosFwd = hfloat(dot(-viewDir, lightToFroxel));
+    return lerp(PhaseDualHG_H(cosFwd, g * hfloat(0.85)), PhaseDualHG_H(-cosFwd, g * hfloat(0.55)), hfloat(0.32));
 }
 
 // Fast 3D hash value noise for drifting mist/fog banks

@@ -620,6 +620,7 @@ void CRenderDevice::SnapshotRenderFrame()
 			m_rt_env.fog_near = desc.fog_near;
 			m_rt_env.fog_far = desc.fog_far;
 			m_rt_env.fog_density = desc.fog_density;
+			m_rt_env.sun_shafts_intensity = desc.m_fSunShaftsIntensity;
 			m_rt_env.fog_color = desc.fog_color;
 			m_rt_env.sky_color = desc.sky_color;
 			m_rt_env.sky_rotation = desc.sky_rotation;

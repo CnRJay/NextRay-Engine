@@ -739,6 +739,7 @@ public:
 		float fog_near = 0.f;
 		float fog_far = 100.f;
 		float fog_density = 0.f;
+		float sun_shafts_intensity = 0.f;
 		Fvector3 fog_color{ 0.f, 0.f, 0.f };
 		Fvector3 sky_color{ 1.f, 1.f, 1.f };
 		float sky_rotation = 0.f;

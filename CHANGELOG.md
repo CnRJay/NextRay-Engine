@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed sun rays and 3D flashlight or campfire volumetric beams being nearly invisible in clear weather when NextRay Volumetric Fog & Lighting is enabled
 - Fixed leftover `00_modded_exes_gamedata.db0` archives in `db/mods` from manual modded EXEs installs breaking grass and spawning it at the center of the map
 - Fixed grass disappearing after changing grass or video settings in the in-game menu
 - Fixed grass cutting out in sharp rectangular bands or vanishing around the player at maxed grass density and distance settings (including dense grass mods like Poppy Field and Grizzly Overgrown) by raising the GPU grass pool limit and prioritizing grass closest to the camera
