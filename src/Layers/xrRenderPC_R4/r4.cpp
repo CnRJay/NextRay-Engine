@@ -697,8 +697,10 @@ void CRender::destroy()
 void CRender::reset_begin()
 {
 	//AVO: let's reload details while changed details options on vid_restart
-	if (b_loaded && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) || (
-		ps_r__Detail_height != ps_current_detail_height)))
+	m_reset_reload_details = b_loaded && Details &&
+		((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) ||
+		 (ps_r__Detail_height != ps_current_detail_height));
+	if (m_reset_reload_details)
 	{
 		Details->Unload();
 		xr_delete(Details);
@@ -730,9 +732,9 @@ void CRender::reset_end()
 	m_cascade2_cache.valid = false;
 
 	//AVO: let's reload details while changed details options on vid_restart
-	if (b_loaded && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) || (
-		ps_r__Detail_height != ps_current_detail_height)))
+	if (m_reset_reload_details)
 	{
+		m_reset_reload_details = false;
 		Details = xr_new<CDetailManager>();
 		Details->Load();
 	}

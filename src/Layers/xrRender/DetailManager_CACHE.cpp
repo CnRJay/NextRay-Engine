@@ -24,6 +24,7 @@ void CDetailManager::cache_Initialize()
 	// Centroid
 	cache_cx = 0;
 	cache_cz = 0;
+	m_need_mega_update = true;
 
 	// Initialize cache-grid
 	Slot* slt = cache_pool;
@@ -123,7 +124,7 @@ BOOL CDetailManager::cache_Validate()
 
 void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 {
-	bool bNeedMegaUpdate = (cache_cx != v_x) || (cache_cz != v_z);
+	bool bNeedMegaUpdate = m_need_mega_update || (cache_cx != v_x) || (cache_cz != v_z);
 	// *****	Cache shift
 	// Fast path for large camera teleports / same-map fast travel: when the shift spans the entire
 	// cache ring, recenter directly in O(N) instead of shifting one column/row at a time hundreds of times.
@@ -304,6 +305,7 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 
 	if (bNeedMegaUpdate)
 	{
+		m_need_mega_update = false;
 		for (u32 _mz1 = 0; _mz1 < dm_cache1_line; _mz1++)
 		{
 			for (u32 _mx1 = 0; _mx1 < dm_cache1_line; _mx1++)

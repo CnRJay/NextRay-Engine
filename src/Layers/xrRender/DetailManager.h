@@ -312,6 +312,7 @@ public:
 
 	int cache_cx;
 	int cache_cz;
+	bool m_need_mega_update = true;
 
 	PSS poolSI; // pool из которого выделяются SlotItem
 	xrCriticalSection m_poolSI_lock;
@@ -424,6 +425,7 @@ public:
 
 	void gpu_SyncResidentMode();
 	void gpu_PoolReset();
+	void gpu_OnResidentPoolDestroyed();
 	void gpu_SlotFreeBlocks(Slot& S);
 	void gpu_SlotUploadDecompressed(Slot& S);
 	void gpu_RefillSkippedSlots(const Fvector& view);

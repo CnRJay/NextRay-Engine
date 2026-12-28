@@ -190,6 +190,7 @@ public:
 
 	bool m_bMakeAsyncSS = false;
 	bool m_bFirstFrameAfterReset = false;
+	bool m_reset_reload_details = false;
 	xr_vector<sun::cascade> m_sun_cascades;
 
 	struct CascadeCache

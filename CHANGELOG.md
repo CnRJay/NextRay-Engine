@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed grass disappearing after changing grass or video settings in the in-game menu
 - Fixed grass cutting out in sharp rectangular bands or vanishing around the player at maxed grass density and distance settings (including dense grass mods like Poppy Field and Grizzly Overgrown) by raising the GPU grass pool limit and prioritizing grass closest to the camera
 - Fixed a random crash during squad combat when an enemy NPC was removed from the level
 - Fixed a DirectX 11 blend state cache leak that caused framerates to slowly drop to a crawl over time around volumetric lights and scopes
