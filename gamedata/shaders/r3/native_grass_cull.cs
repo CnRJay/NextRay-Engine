@@ -67,7 +67,7 @@ cbuffer GrassCullCB : NATIVE_CB_FRAME
     float4 vPrevProjScale;    // x = abs(prevProj._11), y = abs(prevProj._22), z = prevProj._31, w = prevProj._32
     uint4  vCounts;           // x = totalInstances, y = totalBuckets, z = flags (bit0=dither, bit1=forceLod1), w = primaryBuckets
     float4 vSsaParams;        // x = r_ssaDISCARD, y = r_ssaCHEAP, z = fade_start_ssa, w = ssaDiscardExp
-    uint4  vResidentParams;   // x = nObj, y = activeBlockCount, z = noScale (0/1), w = pad
+    uint4  vResidentParams;   // x = nObj, y = activeBlockCount, z = noScale (0/1), w = dispatchWidth
 };
 
 #ifndef USE_DX12_BINDLESS
@@ -367,7 +367,8 @@ void CSCullGrass(uint3 tid : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void CSCullGrassResident(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID)
 {
-    if (groupID.x >= vResidentParams.y || vResidentParams.x == 0u)
+    uint blkIdx = groupID.y * max(vResidentParams.w, 1u) + groupID.x;
+    if (blkIdx >= vResidentParams.y || vResidentParams.x == 0u)
         return;
 
 #ifdef USE_DX12_BINDLESS
@@ -381,7 +382,7 @@ void CSCullGrassResident(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThr
     RWByteAddressBuffer                u_indirectArgs    = ResourceDescriptorHeap[NATIVE_BINDLESS_IDX(9)];
 #endif
 
-    GrassActiveBlock blk = t_activeBlocks[groupID.x];
+    GrassActiveBlock blk = t_activeBlocks[blkIdx];
     if (localID.x >= blk.count)
         return;
 

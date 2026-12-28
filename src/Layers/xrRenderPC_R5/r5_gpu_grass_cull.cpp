@@ -87,8 +87,19 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 	{
 		m_instanceCap = 0;
 		const u32 newCap = std::max(instanceCap, 65536u);
-		if (!m_culledBuf.CreateStructured("R5_GrassCulledInstances", newCap, CDetailManager::hw_InstanceStride, true))
+		const u64 culledBytes = u64(newCap) * u64(CDetailManager::hw_InstanceStride);
+		if (culledBytes > 0x7FFFFFFFull)
+		{
+			Msg("! [DX12 GpuGrassCull] Culled instance buffer request exceeds 2GB limit (%u instances, %.1f MB)",
+				newCap, double(culledBytes) / (1024.0 * 1024.0));
 			return false;
+		}
+		if (!m_culledBuf.CreateStructured("R5_GrassCulledInstances", newCap, CDetailManager::hw_InstanceStride, true))
+		{
+			Msg("! [DX12 GpuGrassCull] Failed to create culled instance buffer (%u instances, %.1f MB)",
+				newCap, double(culledBytes) / (1024.0 * 1024.0));
+			return false;
+		}
 		m_instanceCap = newCap;
 	}
 
@@ -96,10 +107,25 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 	{
 		m_bucketCap = 0;
 		const u32 newBuckets = std::max(bucketCount, 128u);
-		if (!m_indirectArgsBuf.CreateRaw("R5_GrassIndirectArgs", newBuckets * 20u, true))
+		const u64 argBytes = u64(newBuckets) * 20ull;
+		const u64 metaBytes = u64(newBuckets) * u64(sizeof(SGrassBucketMetaGPU));
+		if (argBytes > 0x7FFFFFFFull || metaBytes > 0x7FFFFFFFull)
+		{
+			Msg("! [DX12 GpuGrassCull] Bucket buffer request exceeds 2GB limit (%u buckets)", newBuckets);
 			return false;
+		}
+		if (!m_indirectArgsBuf.CreateRaw("R5_GrassIndirectArgs", u32(argBytes), true))
+		{
+			Msg("! [DX12 GpuGrassCull] Failed to create indirect args buffer (%u buckets, %.2f MB)",
+				newBuckets, double(argBytes) / (1024.0 * 1024.0));
+			return false;
+		}
 		if (!m_bucketMetaBuf.CreateStructured("R5_GrassBucketMeta", newBuckets, sizeof(SGrassBucketMetaGPU), false))
+		{
+			Msg("! [DX12 GpuGrassCull] Failed to create bucket meta buffer (%u buckets, %.2f MB)",
+				newBuckets, double(metaBytes) / (1024.0 * 1024.0));
 			return false;
+		}
 		m_bucketCap = newBuckets;
 	}
 
@@ -156,6 +182,15 @@ bool CGpuGrassCuller::Dispatch(
 	if (!dev.IsFrameActive() || !cmd || !srcInstanceBuf.IsValid() || totalInstances == 0 || !buckets || bucketCount == 0 || primaryBucketCount == 0)
 		return false;
 
+	const u32 clearGroups = (bucketCount + 63u) / 64u;
+	const u32 cullGroups = (totalInstances + 63u) / 64u;
+	if (clearGroups > 65535u || cullGroups > 65535u)
+	{
+		Msg("! [DX12 GpuGrassCull] Dispatch group count exceeds D3D12 65535 limit (instances=%u, buckets=%u)",
+			totalInstances, bucketCount);
+		return false;
+	}
+
 	if (!EnsureShaders() || !EnsureBuffers(instanceCap, bucketCount))
 		return false;
 
@@ -198,13 +233,13 @@ bool CGpuGrassCuller::Dispatch(
 	xrDX12::NativePass::DispatchCS(
 		m_csClearArgs.get(), cbSlice, {},
 		srvs, 3, uavs, 2, nullptr, 0,
-		(bucketCount + 63u) / 64u, 1u, 1u);
+		clearGroups, 1u, 1u);
 
 	// Pass 2: Parallel per-instance frustum + distance + dither + Hi-Z cull & compact
 	xrDX12::NativePass::DispatchCS(
 		m_csCullGrass.get(), cbSlice, {},
 		srvs, 3, uavs, 2, nullptr, 0,
-		(totalInstances + 63u) / 64u, 1u, 1u);
+		cullGroups, 1u, 1u);
 
 	// Transition outputs for graphics VS (t3) and ExecuteIndirect consumption
 	m_culledBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -231,7 +266,16 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D12GraphicsCommandList* cmd, 
 	if (requiredBlockCount > newBlockCap)
 		return false;
 
-	const u32 elemCount = newBlockCap * CDetailManager::kResidentBlockSize;
+	const u64 elemCount64 = u64(newBlockCap) * u64(CDetailManager::kResidentBlockSize);
+	const u64 instBytes = elemCount64 * u64(CDetailManager::hw_InstanceStride);
+	const u64 metaBytes = elemCount64 * u64(sizeof(u32));
+	if (instBytes > 0x7FFFFFFFull || metaBytes > 0x7FFFFFFFull)
+	{
+		Msg("! [DX12 GpuGrassCull] Resident pool request exceeds 2GB limit (%u blocks, %.1f MB)",
+			newBlockCap, double(instBytes + metaBytes) / (1024.0 * 1024.0));
+		return false;
+	}
+	const u32 elemCount = u32(elemCount64);
 	auto newInst = std::make_unique<xrDX12::CDx12NativeBuffer>();
 	auto newMeta = std::make_unique<xrDX12::CDx12NativeBuffer>();
 	if (!newInst->CreateStructured("R5_GrassResidentPoolInst", elemCount, CDetailManager::hw_InstanceStride, false) ||
@@ -239,6 +283,8 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D12GraphicsCommandList* cmd, 
 	{
 		newInst->Destroy();
 		newMeta->Destroy();
+		Msg("! [DX12 GpuGrassCull] Failed to create resident pool buffers (%u blocks / %u instances, %.1f MB)",
+			newBlockCap, elemCount, double(instBytes + metaBytes) / (1024.0 * 1024.0));
 		return false;
 	}
 
@@ -263,7 +309,7 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D12GraphicsCommandList* cmd, 
 	m_poolMetaBuf = std::move(newMeta);
 	m_poolBlockCap = newBlockCap;
 	Msg("* [DX12 GpuGrassCull] Resident GPU pool grown to %u blocks (%u instances, %.1f MB)",
-		m_poolBlockCap, elemCount, double(elemCount * (CDetailManager::hw_InstanceStride + sizeof(u32))) / (1024.0 * 1024.0));
+		m_poolBlockCap, elemCount, double(instBytes + metaBytes) / (1024.0 * 1024.0));
 	return true;
 }
 
@@ -382,25 +428,57 @@ bool CGpuGrassCuller::EnsureResidentDynamicBuffers(u32 activeBlockCount, u32 nOb
 	{
 		m_activeBlockCap = 0;
 		const u32 newCap = std::max(activeBlockCount, 2048u);
-		if (!m_activeBlocksBuf.CreateStructured("R5_GrassActiveBlocks", newCap, sizeof(CDetailManager::SResidentActiveBlock), false))
+		const u64 bytes = u64(newCap) * u64(sizeof(CDetailManager::SResidentActiveBlock));
+		if (bytes > 0x7FFFFFFFull)
+		{
+			Msg("! [DX12 GpuGrassCull] Active blocks buffer request exceeds 2GB limit (%u blocks, %.1f MB)",
+				newCap, double(bytes) / (1024.0 * 1024.0));
 			return false;
+		}
+		if (!m_activeBlocksBuf.CreateStructured("R5_GrassActiveBlocks", newCap, sizeof(CDetailManager::SResidentActiveBlock), false))
+		{
+			Msg("! [DX12 GpuGrassCull] Failed to create active blocks buffer (%u blocks, %.2f MB)",
+				newCap, double(bytes) / (1024.0 * 1024.0));
+			return false;
+		}
 		m_activeBlockCap = newCap;
 	}
-	const u32 lookupNeeded = 3u * nObj;
+	const u64 lookupNeeded64 = u64(3u) * u64(nObj);
+	if (lookupNeeded64 * u64(sizeof(u32)) > 0x7FFFFFFFull)
+	{
+		Msg("! [DX12 GpuGrassCull] Bucket lookup buffer request exceeds 2GB limit (%u objects)", nObj);
+		return false;
+	}
+	const u32 lookupNeeded = u32(lookupNeeded64);
 	if (lookupNeeded > m_lookupCap || !m_bucketLookupBuf.IsValid())
 	{
 		m_lookupCap = 0;
 		const u32 newCap = std::max(lookupNeeded, 256u);
+		const u64 bytes = u64(newCap) * u64(sizeof(u32));
 		if (!m_bucketLookupBuf.CreateStructured("R5_GrassBucketLookup", newCap, sizeof(u32), false))
+		{
+			Msg("! [DX12 GpuGrassCull] Failed to create bucket lookup buffer (%u entries, %.2f MB)",
+				newCap, double(bytes) / (1024.0 * 1024.0));
 			return false;
+		}
 		m_lookupCap = newCap;
 	}
 	if (nObj > m_objRadiiCap || !m_objRadiiBuf.IsValid())
 	{
 		m_objRadiiCap = 0;
 		const u32 newCap = std::max(nObj, 64u);
-		if (!m_objRadiiBuf.CreateStructured("R5_GrassObjRadii", newCap, sizeof(float), false))
+		const u64 bytes = u64(newCap) * u64(sizeof(float));
+		if (bytes > 0x7FFFFFFFull)
+		{
+			Msg("! [DX12 GpuGrassCull] Object radii buffer request exceeds 2GB limit (%u objects)", newCap);
 			return false;
+		}
+		if (!m_objRadiiBuf.CreateStructured("R5_GrassObjRadii", newCap, sizeof(float), false))
+		{
+			Msg("! [DX12 GpuGrassCull] Failed to create object radii buffer (%u entries, %.2f MB)",
+				newCap, double(bytes) / (1024.0 * 1024.0));
+			return false;
+		}
 		m_objRadiiCap = newCap;
 	}
 	return true;
@@ -440,6 +518,17 @@ bool CGpuGrassCuller::DispatchResident(
 		!bucketLookup || !objRadii || nObj == 0 || !buckets || bucketCount == 0 || primaryBucketCount == 0)
 		return false;
 
+	constexpr u32 kMaxDispatchX = 4096u;
+	const u32 clearGroups = (bucketCount + 63u) / 64u;
+	const u32 dispatchX = std::min(activeBlockCount, kMaxDispatchX);
+	const u32 dispatchY = (activeBlockCount + dispatchX - 1u) / dispatchX;
+	if (clearGroups > 65535u || dispatchY > 65535u)
+	{
+		Msg("! [DX12 GpuGrassCull] Resident dispatch exceeds D3D12 65535 limit (blocks=%u, buckets=%u)",
+			activeBlockCount, bucketCount);
+		return false;
+	}
+
 	if (!EnsureShaders() || !EnsureBuffers(dstInstanceCap, bucketCount) || !EnsureResidentDynamicBuffers(activeBlockCount, nObj))
 		return false;
 
@@ -470,7 +559,7 @@ bool CGpuGrassCuller::DispatchResident(
 	cb.vResidentParams[0] = nObj;
 	cb.vResidentParams[1] = activeBlockCount;
 	cb.vResidentParams[2] = noScale ? 1u : 0u;
-	cb.vResidentParams[3] = 0u;
+	cb.vResidentParams[3] = dispatchX;
 
 	const auto cbSlice = xrDX12::NativePass::UploadCB(&cb, sizeof(cb));
 	if (!cbSlice.IsValid())
@@ -493,11 +582,11 @@ bool CGpuGrassCuller::DispatchResident(
 
 	xrDX12::NativePass::DispatchCS(
 		m_csClearArgs.get(), cbSlice, {}, srvs, 3, uavs, 2, nullptr, 0,
-		(bucketCount + 63u) / 64u, 1u, 1u);
+		clearGroups, 1u, 1u);
 
 	xrDX12::NativePass::DispatchCS(
 		m_csCullGrassResident.get(), cbSlice, {}, srvs, 8, uavs, 2, nullptr, 0,
-		activeBlockCount, 1u, 1u);
+		dispatchX, dispatchY, 1u);
 
 	m_culledBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	m_indirectArgsBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
