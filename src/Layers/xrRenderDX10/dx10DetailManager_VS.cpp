@@ -148,11 +148,31 @@ void CDetailManager::hw_Render(light* L)
 				xr_vector<SResidentBlockUpload> failedUploads;
 				resUploadsOk = CGpuGrassCuller::Instance().UploadResidentBlocks(
 					HW.pContext, uploads.data(), u32(uploads.size()), requiredBlocks, &failedUploads);
-				if (!resUploadsOk && !failedUploads.empty())
+				if (resUploadsOk)
 				{
-					xrCriticalSectionGuard guard(&m_gpu_pool_lock);
-					if (!m_gpu_pool_reset_pending)
-						m_gpu_pending_uploads.insert(m_gpu_pending_uploads.begin(), failedUploads.begin(), failedUploads.end());
+					m_gpu_upload_fail_streak = 0;
+				}
+				else
+				{
+					++m_gpu_upload_fail_streak;
+					static u32 s_resUploadWarnFrame = u32(-1);
+					if (s_resUploadWarnFrame == u32(-1) || (cur_frame - s_resUploadWarnFrame) >= 300u)
+					{
+						s_resUploadWarnFrame = cur_frame;
+						Msg("! [DETAILS] Resident GPU grass upload failed (uploads=%u, requiredBlocks=%u)",
+							u32(uploads.size()), requiredBlocks);
+					}
+					if (m_gpu_upload_fail_streak >= 3u && !m_gpu_resident_oom.exchange(true, std::memory_order_acq_rel))
+					{
+						Msg("! [DETAILS] Resident GPU grass pool upload failed %u frames in a row; falling back to non-resident GPU grass",
+							m_gpu_upload_fail_streak);
+					}
+					if (!failedUploads.empty())
+					{
+						xrCriticalSectionGuard guard(&m_gpu_pool_lock);
+						if (!m_gpu_pool_reset_pending)
+							m_gpu_pending_uploads.insert(m_gpu_pending_uploads.begin(), failedUploads.begin(), failedUploads.end());
+					}
 				}
 			}
 		}
@@ -241,6 +261,7 @@ void CDetailManager::hw_Render(light* L)
 			}
 
 			const u32 primaryBucketCount = (u32)s_gpuGrassBuckets.size();
+			const u32 primaryDstCursor = dstCursor;
 			if (enableLod1 && !s_gpuGrassForceLod1 && primaryBucketCount > 0)
 			{
 				for (u32 vid = vidStart; vid < 3u; ++vid)
@@ -323,6 +344,57 @@ void CDetailManager::hw_Render(light* L)
 					hasPrevHiZ,
 					isMainGbuf && (ps_r4_dithered_lod != 0),
 					s_gpuGrassForceLod1);
+
+				if (!dispatched && s_gpuGrassBuckets.size() > primaryBucketCount)
+				{
+					s_gpuGrassBuckets.resize(primaryBucketCount);
+					for (u32 bi = 0; bi < primaryBucketCount; ++bi)
+					{
+						s_gpuGrassBuckets[bi].lod1Bucket = u32(-1);
+						s_gpuGrassBuckets[bi].lod1DistSq = 0.0f;
+					}
+					s_gpuGrassLod1BucketMap.assign(totalSlots, u32(-1));
+					s_gpuGrassLod1DstBase.assign(totalSlots, 0u);
+					dstCursor = primaryDstCursor;
+
+					dispatched = CGpuGrassCuller::Instance().DispatchResident(
+						HW.pContext,
+						m_res_active_blocks.data(),
+						u32(m_res_active_blocks.size()),
+						s_gpuGrassBucketMap.data(),
+						nObj,
+						m_res_obj_radii.data(),
+						_max(hw_instance_cap, dstCursor),
+						s_gpuGrassBuckets.data(),
+						(u32)s_gpuGrassBuckets.size(),
+						primaryBucketCount,
+						cullVP,
+						camPos,
+						fadeParams,
+						ssaParams,
+						m_res_no_scale,
+						hasPrevHiZ ? ng->GetHiZSrv() : nullptr,
+						hasPrevHiZ ? ng->GetPrevView() : Fidentity,
+						hasPrevHiZ ? ng->GetPrevProj() : Fidentity,
+						hasPrevHiZ ? ng->GetPrevViewProj() : Fidentity,
+						hasPrevHiZ ? ng->GetWidth() : 0u,
+						hasPrevHiZ ? ng->GetHeight() : 0u,
+						hasPrevHiZ ? ng->GetHiZMipCount() : 0u,
+						hasPrevHiZ,
+						isMainGbuf && (ps_r4_dithered_lod != 0),
+						s_gpuGrassForceLod1);
+				}
+
+				if (!dispatched)
+				{
+					static u32 s_resDispatchWarnFrame = u32(-1);
+					if (s_resDispatchWarnFrame == u32(-1) || (cur_frame - s_resDispatchWarnFrame) >= 300u)
+					{
+						s_resDispatchWarnFrame = cur_frame;
+						Msg("! [DETAILS] Resident GPU grass dispatch failed (activeBlocks=%u, dstCursor=%u, buckets=%u)",
+							u32(m_res_active_blocks.size()), dstCursor, u32(s_gpuGrassBuckets.size()));
+					}
+				}
 			}
 			if (!dispatched)
 				hw_inst_count.assign(totalSlots, 0u);

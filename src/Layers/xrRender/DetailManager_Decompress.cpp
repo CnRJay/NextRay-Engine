@@ -82,10 +82,10 @@ static inline u32 hash2(u32 x, u32 y)
 void CDetailManager::cache_Decompress(Slot* S)
 {
 #ifndef _EDITOR
-	cache_Decompress(S, xrc, false);
+	cache_Decompress(S, xrc, false, false);
 }
 
-void CDetailManager::cache_Decompress(Slot* S, xrXRC& collider, bool lock_pool)
+void CDetailManager::cache_Decompress(Slot* S, xrXRC& collider, bool lock_pool, bool defer_gpu_upload)
 {
 #endif
 	VERIFY(S);
@@ -426,7 +426,11 @@ RDEVICE.Statistic->TEST0.End		();
 	}
 
 #if defined(USE_DX11) || defined(USE_DX12)
-	if (hw_instancing && m_gpu_resident_enabled)
+	if (hw_instancing && m_gpu_resident_enabled
+#ifndef _EDITOR
+		&& !defer_gpu_upload
+#endif
+	)
 		gpu_SlotUploadDecompressed(D);
 #endif
 }

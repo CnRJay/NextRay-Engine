@@ -369,7 +369,7 @@ public:
 	xr_vector<u8> hw_obj_smap_ok; // 1 if E[2] passes all decode dt_instance_base with hw_InstanceStride
 
 	// GPU-resident 64-instance block pool (eliminates per-frame hw_Fill_Instances PCIe uploads)
-	enum { kResidentBlockSize = 64, kMaxResidentBlocks = 32768 };
+	enum { kResidentBlockSize = 64, kMaxResidentBlocks = 131072 };
 	struct SResidentBlockUpload
 	{
 		u32 poolBlockId = 0;
@@ -398,6 +398,9 @@ public:
 	xrCriticalSection m_gpu_pool_lock;
 	u32 m_gpu_pool_block_next = 0;
 	bool m_gpu_pool_overflow_logged = false;
+	std::atomic<bool> m_gpu_pool_had_skipped{ false };
+	std::atomic<bool> m_gpu_resident_oom{ false };
+	u32 m_gpu_upload_fail_streak = 0;
 	bool m_gpu_pool_reset_pending = false;
 	xr_vector<u32> m_gpu_free_blocks;
 	xr_vector<SResidentRetiredBlock> m_gpu_retired_blocks;
@@ -423,6 +426,7 @@ public:
 	void gpu_PoolReset();
 	void gpu_SlotFreeBlocks(Slot& S);
 	void gpu_SlotUploadDecompressed(Slot& S);
+	void gpu_RefillSkippedSlots(const Fvector& view);
 	void gpu_PoolRetireUpTo(u32 completedFrame);
 
 	u32 hw_frame_filled;
@@ -490,7 +494,7 @@ public:
 	Slot* cache_Query(int sx, int sz);
 	void cache_Decompress(Slot* D);
 #ifndef _EDITOR
-	void cache_Decompress(Slot* D, xrXRC& collider, bool lock_pool);
+	void cache_Decompress(Slot* D, xrXRC& collider, bool lock_pool, bool defer_gpu_upload = false);
 #endif
 	BOOL cache_Validate();
 	// cache grid to world

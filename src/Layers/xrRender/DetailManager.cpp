@@ -356,21 +356,63 @@ extern float ps_r__ssaDISCARD_fade_k;
 extern int ps_r__mt_details;
 
 #if defined(USE_DX11) || defined(USE_DX12)
+static ICF bool dm_slot_has_items(const CDetailManager::Slot& S)
+{
+	for (u32 sp_id = 0; sp_id < dm_obj_in_slot; ++sp_id)
+	{
+		if (S.G[sp_id].id != DetailSlot::ID_Empty && !S.G[sp_id].items.empty())
+			return true;
+	}
+	return false;
+}
+
+static ICF float dm_slot_dist_sq_xz(const CDetailManager::Slot& S, const Fvector& view)
+{
+	const float cx = 0.5f * (S.vis.box.min.x + S.vis.box.max.x) - view.x;
+	const float cz = 0.5f * (S.vis.box.min.z + S.vis.box.max.z) - view.z;
+	return cx * cx + cz * cz;
+}
+
+static ICF u32 dm_slot_needed_blocks(const CDetailManager::Slot& S)
+{
+	u32 slotItems = 0;
+	for (u32 sp_id = 0; sp_id < dm_obj_in_slot; ++sp_id)
+		if (S.G[sp_id].id != DetailSlot::ID_Empty)
+			slotItems += u32(S.G[sp_id].items.size());
+	return std::max<u32>(1u, (slotItems + CDetailManager::kResidentBlockSize - 1u) / CDetailManager::kResidentBlockSize);
+}
+
 void CDetailManager::gpu_SyncResidentMode()
 {
-	const bool wantResident = (hw_instancing && ps_r4_gpu_grass_cull && ps_r4_gpu_grass_resident && !objects.empty());
+	if (!ps_r4_gpu_grass_resident)
+	{
+		m_gpu_resident_oom.store(false, std::memory_order_release);
+		m_gpu_upload_fail_streak = 0;
+	}
+	const bool wantResident = (hw_instancing && ps_r4_gpu_grass_cull && ps_r4_gpu_grass_resident &&
+		!objects.empty() && !m_gpu_resident_oom.load(std::memory_order_acquire));
 	if (wantResident == m_gpu_resident_enabled)
 		return;
 
 	if (wantResident)
 	{
 		m_gpu_resident_enabled = true;
+		const Fvector& view = RDEVICE.vCameraPosition_saved;
+		xr_vector<Slot*> readySlots;
+		readySlots.reserve(dm_cache_size);
 		for (u32 i = 0; i < dm_cache_size; ++i)
 		{
 			Slot& S = cache_pool[i];
 			if (!S.empty && S.type == stReady && S.gpu_blocks.empty())
-				gpu_SlotUploadDecompressed(S);
+				readySlots.push_back(&S);
 		}
+		std::sort(readySlots.begin(), readySlots.end(),
+			[&view](const Slot* a, const Slot* b)
+			{
+				return dm_slot_dist_sq_xz(*a, view) < dm_slot_dist_sq_xz(*b, view);
+			});
+		for (Slot* S : readySlots)
+			gpu_SlotUploadDecompressed(*S);
 	}
 	else
 	{
@@ -395,6 +437,7 @@ void CDetailManager::gpu_PoolReset()
 	xrCriticalSectionGuard guard(&m_gpu_pool_lock);
 	m_gpu_pool_block_next = 0;
 	m_gpu_pool_overflow_logged = false;
+	m_gpu_pool_had_skipped.store(false, std::memory_order_release);
 	m_gpu_pool_reset_pending = true;
 	m_gpu_free_blocks.clear();
 	m_gpu_retired_blocks.clear();
@@ -515,33 +558,161 @@ void CDetailManager::gpu_SlotUploadDecompressed(Slot& S)
 	S.gpu_blocks.reserve(staged.size());
 	S.gpu_block_cnt.reserve(staged.size());
 
-	xrCriticalSectionGuard guard(&m_gpu_pool_lock);
-	for (SResidentBlockUpload& blk : staged)
+	bool allocatedAll = false;
 	{
-		u32 poolId = u32(-1);
-		if (!m_gpu_free_blocks.empty())
+		xrCriticalSectionGuard guard(&m_gpu_pool_lock);
+		const u32 avail = u32(m_gpu_free_blocks.size()) +
+			(m_gpu_pool_block_next < kMaxResidentBlocks ? (kMaxResidentBlocks - m_gpu_pool_block_next) : 0u);
+		if (avail >= staged.size())
 		{
-			poolId = m_gpu_free_blocks.back();
-			m_gpu_free_blocks.pop_back();
-		}
-		else if (m_gpu_pool_block_next < kMaxResidentBlocks)
-		{
-			poolId = m_gpu_pool_block_next++;
+			for (SResidentBlockUpload& blk : staged)
+			{
+				u32 poolId = u32(-1);
+				if (!m_gpu_free_blocks.empty())
+				{
+					poolId = m_gpu_free_blocks.back();
+					m_gpu_free_blocks.pop_back();
+				}
+				else
+				{
+					poolId = m_gpu_pool_block_next++;
+				}
+				blk.poolBlockId = poolId;
+				S.gpu_blocks.push_back(poolId);
+				S.gpu_block_cnt.push_back(u16(blk.count));
+				m_gpu_pending_uploads.push_back(blk);
+			}
+			allocatedAll = true;
 		}
 		else
 		{
+			m_gpu_pool_had_skipped.store(true, std::memory_order_release);
 			if (!m_gpu_pool_overflow_logged)
 			{
 				m_gpu_pool_overflow_logged = true;
 				Msg("! [DETAILS] Resident GPU grass pool cap (%u blocks / %u instances) reached",
 					u32(kMaxResidentBlocks), u32(kMaxResidentBlocks * kResidentBlockSize));
 			}
-			break;
 		}
-		blk.poolBlockId = poolId;
-		S.gpu_blocks.push_back(poolId);
-		S.gpu_block_cnt.push_back(u16(blk.count));
-		m_gpu_pending_uploads.push_back(blk);
+	}
+
+	if (!allocatedAll)
+	{
+		ZeroMemory(S.gpu_part_counts, sizeof(S.gpu_part_counts));
+		ZeroMemory(S.gpu_part_min_scale, sizeof(S.gpu_part_min_scale));
+		ZeroMemory(S.gpu_part_max_scale, sizeof(S.gpu_part_max_scale));
+		return;
+	}
+}
+
+void CDetailManager::gpu_RefillSkippedSlots(const Fvector& view)
+{
+	xr_vector<Slot*> skipped;
+	skipped.reserve(256);
+	for (u32 i = 0; i < dm_cache_size; ++i)
+	{
+		Slot& S = cache_pool[i];
+		if (!S.empty && S.type == stReady && S.gpu_blocks.empty() && dm_slot_has_items(S))
+			skipped.push_back(&S);
+	}
+	if (skipped.empty())
+	{
+		m_gpu_pool_had_skipped.store(false, std::memory_order_release);
+		return;
+	}
+
+	std::sort(skipped.begin(), skipped.end(),
+		[&view](const Slot* a, const Slot* b)
+		{
+			return dm_slot_dist_sq_xz(*a, view) < dm_slot_dist_sq_xz(*b, view);
+		});
+
+	u32 avail = 0;
+	size_t retiredCount = 0;
+	{
+		xrCriticalSectionGuard guard(&m_gpu_pool_lock);
+		avail = u32(m_gpu_free_blocks.size()) +
+			(m_gpu_pool_block_next < kMaxResidentBlocks ? (kMaxResidentBlocks - m_gpu_pool_block_next) : 0u);
+		retiredCount = m_gpu_retired_blocks.size();
+	}
+
+	size_t nextSkipped = 0;
+	if (avail > 0)
+	{
+		constexpr u32 kMaxRefillSlotsPerFrame = 256u;
+		u32 uploadedSlots = 0;
+		while (nextSkipped < skipped.size() && uploadedSlots < kMaxRefillSlotsPerFrame)
+		{
+			Slot* S = skipped[nextSkipped];
+			gpu_SlotUploadDecompressed(*S);
+			if (S->gpu_blocks.empty())
+				break;
+			++nextSkipped;
+			++uploadedSlots;
+		}
+		if (nextSkipped >= skipped.size())
+		{
+			m_gpu_pool_had_skipped.store(false, std::memory_order_release);
+			return;
+		}
+		xrCriticalSectionGuard guard(&m_gpu_pool_lock);
+		avail = u32(m_gpu_free_blocks.size()) +
+			(m_gpu_pool_block_next < kMaxResidentBlocks ? (kMaxResidentBlocks - m_gpu_pool_block_next) : 0u);
+		retiredCount = m_gpu_retired_blocks.size();
+	}
+
+	if (nextSkipped < skipped.size())
+	{
+		const u32 nearestNeededBlocks = dm_slot_needed_blocks(*skipped[nextSkipped]);
+		const size_t maxRetiredGuard = std::max<size_t>(512u, size_t(nearestNeededBlocks));
+		if (avail < nearestNeededBlocks && retiredCount < maxRetiredGuard)
+		{
+			const float nearDist = _sqrt(dm_slot_dist_sq_xz(*skipped[nextSkipped], view));
+			const float evictThresholdSq = (nearDist + 6.0f) * (nearDist + 6.0f);
+
+			struct SOccupiedCand { Slot* slot; float distSq; };
+			xr_vector<SOccupiedCand> occupied;
+			occupied.reserve(512);
+			for (u32 i = 0; i < dm_cache_size; ++i)
+			{
+				Slot& S = cache_pool[i];
+				if (!S.empty && S.type == stReady && !S.gpu_blocks.empty())
+				{
+					const float dSq = dm_slot_dist_sq_xz(S, view);
+					if (dSq > evictThresholdSq)
+						occupied.push_back({ &S, dSq });
+				}
+			}
+			if (!occupied.empty())
+			{
+				std::sort(occupied.begin(), occupied.end(),
+					[](const SOccupiedCand& a, const SOccupiedCand& b)
+					{
+						return a.distSq > b.distSq;
+					});
+
+				const u32 maxRetireBlocks = std::max<u32>(256u, nearestNeededBlocks);
+				u32 neededBlocks = 0;
+				for (size_t k = nextSkipped; k < skipped.size() && neededBlocks < maxRetireBlocks; ++k)
+					neededBlocks += dm_slot_needed_blocks(*skipped[k]);
+
+				const u32 minNeed = nearestNeededBlocks - avail;
+				const u32 deficit = (neededBlocks > avail) ? (neededBlocks - avail) : minNeed;
+				const u32 blockBudget = std::min<u32>(deficit, maxRetireBlocks);
+				constexpr u32 kMaxEvictSlotsPerFrame = 64u;
+				u32 freedBlocks = 0;
+				u32 evictedSlots = 0;
+				for (const auto& cand : occupied)
+				{
+					if ((evictedSlots >= kMaxEvictSlotsPerFrame && freedBlocks >= minNeed) ||
+						freedBlocks >= blockBudget)
+						break;
+					freedBlocks += u32(cand.slot->gpu_blocks.size());
+					gpu_SlotFreeBlocks(*cand.slot);
+					++evictedSlots;
+				}
+			}
+		}
 	}
 }
 #endif

@@ -137,30 +137,55 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 		m_instanceCap = 0;
 
 		const u32 newCap = std::max(instanceCap, 65536u);
+		const u64 culledBytes = u64(newCap) * u64(CDetailManager::hw_InstanceStride);
+		if (culledBytes > 0x7FFFFFFFull)
+		{
+			Msg("! [GpuGrassCull] Culled instance buffer request exceeds 2GB limit (%u instances, %.1f MB)",
+				newCap, double(culledBytes) / (1024.0 * 1024.0));
+			return false;
+		}
 		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = newCap * CDetailManager::hw_InstanceStride;
+		bd.ByteWidth = u32(culledBytes);
 		bd.Usage = D3D11_USAGE_DEFAULT;
 		bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		bd.StructureByteStride = CDetailManager::hw_InstanceStride;
-		if (FAILED(HW.pDevice->CreateBuffer(&bd, nullptr, &m_culledBuf)))
+		HRESULT hr = HW.pDevice->CreateBuffer(&bd, nullptr, &m_culledBuf);
+		if (FAILED(hr))
+		{
+			Msg("! [GpuGrassCull] Failed to create culled instance buffer (%u instances, %.1f MB, hr=0x%08X)",
+				newCap, double(culledBytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
 		srvd.Format = DXGI_FORMAT_UNKNOWN;
 		srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		srvd.Buffer.FirstElement = 0;
 		srvd.Buffer.NumElements = newCap;
-		if (FAILED(HW.pDevice->CreateShaderResourceView(m_culledBuf, &srvd, &m_culledSrv)))
+		hr = HW.pDevice->CreateShaderResourceView(m_culledBuf, &srvd, &m_culledSrv);
+		if (FAILED(hr))
+		{
+			SafeReleaseGrass(m_culledBuf);
+			Msg("! [GpuGrassCull] Failed to create culled instance SRV (%u instances, %.1f MB, hr=0x%08X)",
+				newCap, double(culledBytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavd{};
 		uavd.Format = DXGI_FORMAT_UNKNOWN;
 		uavd.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
 		uavd.Buffer.FirstElement = 0;
 		uavd.Buffer.NumElements = newCap;
-		if (FAILED(HW.pDevice->CreateUnorderedAccessView(m_culledBuf, &uavd, &m_culledUav)))
+		hr = HW.pDevice->CreateUnorderedAccessView(m_culledBuf, &uavd, &m_culledUav);
+		if (FAILED(hr))
+		{
+			SafeReleaseGrass(m_culledSrv);
+			SafeReleaseGrass(m_culledBuf);
+			Msg("! [GpuGrassCull] Failed to create culled instance UAV (%u instances, %.1f MB, hr=0x%08X)",
+				newCap, double(culledBytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 
 		m_instanceCap = newCap;
 	}
@@ -174,15 +199,27 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 		m_bucketCap = 0;
 
 		const u32 newBuckets = std::max(bucketCount, 128u);
+		const u64 argBytes = u64(newBuckets) * 20ull;
+		const u64 metaBytes = u64(newBuckets) * u64(sizeof(SGrassBucketMetaGPU));
+		if (argBytes > 0x7FFFFFFFull || metaBytes > 0x7FFFFFFFull)
+		{
+			Msg("! [GpuGrassCull] Bucket buffer request exceeds 2GB limit (%u buckets)", newBuckets);
+			return false;
+		}
 
 		// DrawIndexedInstancedIndirect args buffer: 5 uints = 20 bytes per bucket
 		D3D11_BUFFER_DESC argDesc{};
-		argDesc.ByteWidth = newBuckets * 20u;
+		argDesc.ByteWidth = u32(argBytes);
 		argDesc.Usage = D3D11_USAGE_DEFAULT;
 		argDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
 		argDesc.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-		if (FAILED(HW.pDevice->CreateBuffer(&argDesc, nullptr, &m_indirectArgsBuf)))
+		HRESULT hr = HW.pDevice->CreateBuffer(&argDesc, nullptr, &m_indirectArgsBuf);
+		if (FAILED(hr))
+		{
+			Msg("! [GpuGrassCull] Failed to create indirect args buffer (%u buckets, %.2f MB, hr=0x%08X)",
+				newBuckets, double(argBytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 
 		D3D11_UNORDERED_ACCESS_VIEW_DESC argUav{};
 		argUav.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -190,27 +227,46 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 		argUav.Buffer.FirstElement = 0;
 		argUav.Buffer.NumElements = newBuckets * 5u;
 		argUav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-		if (FAILED(HW.pDevice->CreateUnorderedAccessView(m_indirectArgsBuf, &argUav, &m_indirectArgsUav)))
+		hr = HW.pDevice->CreateUnorderedAccessView(m_indirectArgsBuf, &argUav, &m_indirectArgsUav);
+		if (FAILED(hr))
+		{
+			SafeReleaseGrass(m_indirectArgsBuf);
+			Msg("! [GpuGrassCull] Failed to create indirect args UAV (%u buckets, hr=0x%08X)", newBuckets, u32(hr));
 			return false;
+		}
 
 		// Dynamic bucket metadata table uploaded per pass
 		D3D11_BUFFER_DESC metaDesc{};
-		metaDesc.ByteWidth = newBuckets * sizeof(SGrassBucketMetaGPU);
+		metaDesc.ByteWidth = u32(metaBytes);
 		metaDesc.Usage = D3D11_USAGE_DYNAMIC;
 		metaDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		metaDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		metaDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		metaDesc.StructureByteStride = sizeof(SGrassBucketMetaGPU);
-		if (FAILED(HW.pDevice->CreateBuffer(&metaDesc, nullptr, &m_bucketMetaBuf)))
+		hr = HW.pDevice->CreateBuffer(&metaDesc, nullptr, &m_bucketMetaBuf);
+		if (FAILED(hr))
+		{
+			SafeReleaseGrass(m_indirectArgsUav);
+			SafeReleaseGrass(m_indirectArgsBuf);
+			Msg("! [GpuGrassCull] Failed to create bucket meta buffer (%u buckets, %.2f MB, hr=0x%08X)",
+				newBuckets, double(metaBytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC metaSrv{};
 		metaSrv.Format = DXGI_FORMAT_UNKNOWN;
 		metaSrv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		metaSrv.Buffer.FirstElement = 0;
 		metaSrv.Buffer.NumElements = newBuckets;
-		if (FAILED(HW.pDevice->CreateShaderResourceView(m_bucketMetaBuf, &metaSrv, &m_bucketMetaSrv)))
+		hr = HW.pDevice->CreateShaderResourceView(m_bucketMetaBuf, &metaSrv, &m_bucketMetaSrv);
+		if (FAILED(hr))
+		{
+			SafeReleaseGrass(m_bucketMetaBuf);
+			SafeReleaseGrass(m_indirectArgsUav);
+			SafeReleaseGrass(m_indirectArgsBuf);
+			Msg("! [GpuGrassCull] Failed to create bucket meta SRV (%u buckets, hr=0x%08X)", newBuckets, u32(hr));
 			return false;
+		}
 
 		m_bucketCap = newBuckets;
 	}
@@ -274,6 +330,15 @@ bool CGpuGrassCuller::Dispatch(
 	if (!ctx || !srcInstanceSrv || totalInstances == 0 || !buckets || bucketCount == 0 || primaryBucketCount == 0)
 		return false;
 
+	const u32 clearGroups = (bucketCount + 63u) / 64u;
+	const u32 cullGroups = (totalInstances + 63u) / 64u;
+	if (clearGroups > 65535u || cullGroups > 65535u)
+	{
+		Msg("! [GpuGrassCull] Dispatch group count exceeds D3D11 65535 limit (instances=%u, buckets=%u)",
+			totalInstances, bucketCount);
+		return false;
+	}
+
 	if (!EnsureShaders() || !EnsureBuffers(instanceCap, bucketCount))
 		return false;
 
@@ -320,11 +385,11 @@ bool CGpuGrassCuller::Dispatch(
 
 	// Pass 1: Clear indirect args (sets IndexCount, StartIndex, BaseVertex, InstanceCount = 0)
 	ctx->CSSetShader(m_csClearArgs, nullptr, 0);
-	ctx->Dispatch((bucketCount + 63u) / 64u, 1u, 1u);
+	ctx->Dispatch(clearGroups, 1u, 1u);
 
 	// Pass 2: Parallel per-instance frustum + distance + dither + Hi-Z cull & compact
 	ctx->CSSetShader(m_csCullGrass, nullptr, 0);
-	ctx->Dispatch((totalInstances + 63u) / 64u, 1u, 1u);
+	ctx->Dispatch(cullGroups, 1u, 1u);
 
 	// Cleanly unbind compute UAVs/SRVs so graphics VS can immediately read m_culledSrv!
 	ID3D11UnorderedAccessView* nullUavs[2] = {};
@@ -353,7 +418,16 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D11DeviceContext* ctx, u32 re
 	if (requiredBlockCount > newBlockCap)
 		return false;
 
-	const u32 elemCount = newBlockCap * CDetailManager::kResidentBlockSize;
+	const u64 elemCount64 = u64(newBlockCap) * u64(CDetailManager::kResidentBlockSize);
+	const u64 instBytes = elemCount64 * u64(CDetailManager::hw_InstanceStride);
+	const u64 metaBytes = elemCount64 * u64(sizeof(u32));
+	if (instBytes > 0x7FFFFFFFull || metaBytes > 0x7FFFFFFFull)
+	{
+		Msg("! [GpuGrassCull] Resident pool request exceeds 2GB limit (%u blocks, %.1f MB)",
+			newBlockCap, double(instBytes + metaBytes) / (1024.0 * 1024.0));
+		return false;
+	}
+	const u32 elemCount = u32(elemCount64);
 
 	ID3D11Buffer* newInstBuf = nullptr;
 	ID3D11ShaderResourceView* newInstSrv = nullptr;
@@ -361,35 +435,45 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D11DeviceContext* ctx, u32 re
 	ID3D11ShaderResourceView* newMetaSrv = nullptr;
 
 	D3D11_BUFFER_DESC ibd{};
-	ibd.ByteWidth = elemCount * CDetailManager::hw_InstanceStride;
+	ibd.ByteWidth = u32(instBytes);
 	ibd.Usage = D3D11_USAGE_DEFAULT;
 	ibd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 	ibd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 	ibd.StructureByteStride = CDetailManager::hw_InstanceStride;
-	if (FAILED(HW.pDevice->CreateBuffer(&ibd, nullptr, &newInstBuf)))
+	HRESULT hr = HW.pDevice->CreateBuffer(&ibd, nullptr, &newInstBuf);
+	if (FAILED(hr))
+	{
+		Msg("! [GpuGrassCull] Failed to create resident pool instance buffer (%u blocks / %u instances, %.1f MB, hr=0x%08X)",
+			newBlockCap, elemCount, double(instBytes) / (1024.0 * 1024.0), u32(hr));
 		return false;
+	}
 
 	D3D11_SHADER_RESOURCE_VIEW_DESC isrvd{};
 	isrvd.Format = DXGI_FORMAT_UNKNOWN;
 	isrvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 	isrvd.Buffer.FirstElement = 0;
 	isrvd.Buffer.NumElements = elemCount;
-	if (FAILED(HW.pDevice->CreateShaderResourceView(newInstBuf, &isrvd, &newInstSrv)))
+	hr = HW.pDevice->CreateShaderResourceView(newInstBuf, &isrvd, &newInstSrv);
+	if (FAILED(hr))
 	{
 		SafeReleaseGrass(newInstBuf);
+		Msg("! [GpuGrassCull] Failed to create resident pool instance SRV (%u instances, hr=0x%08X)", elemCount, u32(hr));
 		return false;
 	}
 
 	D3D11_BUFFER_DESC mbd{};
-	mbd.ByteWidth = elemCount * sizeof(u32);
+	mbd.ByteWidth = u32(metaBytes);
 	mbd.Usage = D3D11_USAGE_DEFAULT;
 	mbd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 	mbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 	mbd.StructureByteStride = sizeof(u32);
-	if (FAILED(HW.pDevice->CreateBuffer(&mbd, nullptr, &newMetaBuf)))
+	hr = HW.pDevice->CreateBuffer(&mbd, nullptr, &newMetaBuf);
+	if (FAILED(hr))
 	{
 		SafeReleaseGrass(newInstSrv);
 		SafeReleaseGrass(newInstBuf);
+		Msg("! [GpuGrassCull] Failed to create resident pool meta buffer (%u blocks / %u instances, %.1f MB, hr=0x%08X)",
+			newBlockCap, elemCount, double(metaBytes) / (1024.0 * 1024.0), u32(hr));
 		return false;
 	}
 
@@ -398,11 +482,13 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D11DeviceContext* ctx, u32 re
 	msrvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 	msrvd.Buffer.FirstElement = 0;
 	msrvd.Buffer.NumElements = elemCount;
-	if (FAILED(HW.pDevice->CreateShaderResourceView(newMetaBuf, &msrvd, &newMetaSrv)))
+	hr = HW.pDevice->CreateShaderResourceView(newMetaBuf, &msrvd, &newMetaSrv);
+	if (FAILED(hr))
 	{
 		SafeReleaseGrass(newMetaBuf);
 		SafeReleaseGrass(newInstSrv);
 		SafeReleaseGrass(newInstBuf);
+		Msg("! [GpuGrassCull] Failed to create resident pool meta SRV (%u instances, hr=0x%08X)", elemCount, u32(hr));
 		return false;
 	}
 
@@ -427,7 +513,7 @@ bool CGpuGrassCuller::EnsureResidentPoolBuffers(ID3D11DeviceContext* ctx, u32 re
 	m_poolMetaSrv = newMetaSrv;
 	m_poolBlockCap = newBlockCap;
 	Msg("* [GpuGrassCull] Resident GPU pool grown to %u blocks (%u instances, %.1f MB)",
-		m_poolBlockCap, elemCount, double(elemCount * (CDetailManager::hw_InstanceStride + sizeof(u32))) / (1024.0 * 1024.0));
+		m_poolBlockCap, elemCount, double(instBytes + metaBytes) / (1024.0 * 1024.0));
 	return true;
 }
 
@@ -531,52 +617,80 @@ bool CGpuGrassCuller::EnsureResidentDynamicBuffers(u32 activeBlockCount, u32 nOb
 		SafeReleaseGrass(m_activeBlocksBuf);
 		m_activeBlockCap = 0;
 		const u32 newCap = std::max(activeBlockCount, 2048u);
+		const u64 bytes = u64(newCap) * u64(sizeof(CDetailManager::SResidentActiveBlock));
+		if (bytes > 0x7FFFFFFFull)
+		{
+			Msg("! [GpuGrassCull] Active blocks buffer request exceeds 2GB limit (%u blocks, %.1f MB)",
+				newCap, double(bytes) / (1024.0 * 1024.0));
+			return false;
+		}
 		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = newCap * sizeof(CDetailManager::SResidentActiveBlock);
+		bd.ByteWidth = u32(bytes);
 		bd.Usage = D3D11_USAGE_DYNAMIC;
 		bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		bd.StructureByteStride = sizeof(CDetailManager::SResidentActiveBlock);
-		if (FAILED(HW.pDevice->CreateBuffer(&bd, nullptr, &m_activeBlocksBuf)))
+		HRESULT hr = HW.pDevice->CreateBuffer(&bd, nullptr, &m_activeBlocksBuf);
+		if (FAILED(hr))
+		{
+			Msg("! [GpuGrassCull] Failed to create active blocks buffer (%u blocks, %.2f MB, hr=0x%08X)",
+				newCap, double(bytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
 		srvd.Format = DXGI_FORMAT_UNKNOWN;
 		srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		srvd.Buffer.FirstElement = 0;
 		srvd.Buffer.NumElements = newCap;
-		if (FAILED(HW.pDevice->CreateShaderResourceView(m_activeBlocksBuf, &srvd, &m_activeBlocksSrv)))
+		hr = HW.pDevice->CreateShaderResourceView(m_activeBlocksBuf, &srvd, &m_activeBlocksSrv);
+		if (FAILED(hr))
 		{
 			SafeReleaseGrass(m_activeBlocksBuf);
+			Msg("! [GpuGrassCull] Failed to create active blocks SRV (%u blocks, hr=0x%08X)", newCap, u32(hr));
 			return false;
 		}
 		m_activeBlockCap = newCap;
 	}
 
-	const u32 lookupNeeded = 3u * nObj;
+	const u64 lookupNeeded64 = u64(3u) * u64(nObj);
+	if (lookupNeeded64 * u64(sizeof(u32)) > 0x7FFFFFFFull)
+	{
+		Msg("! [GpuGrassCull] Bucket lookup buffer request exceeds 2GB limit (%u objects)", nObj);
+		return false;
+	}
+	const u32 lookupNeeded = u32(lookupNeeded64);
 	if (lookupNeeded > m_lookupCap || !m_bucketLookupBuf || !m_bucketLookupSrv)
 	{
 		SafeReleaseGrass(m_bucketLookupSrv);
 		SafeReleaseGrass(m_bucketLookupBuf);
 		m_lookupCap = 0;
 		const u32 newCap = std::max(lookupNeeded, 256u);
+		const u64 bytes = u64(newCap) * u64(sizeof(u32));
 		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = newCap * sizeof(u32);
+		bd.ByteWidth = u32(bytes);
 		bd.Usage = D3D11_USAGE_DYNAMIC;
 		bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		bd.StructureByteStride = sizeof(u32);
-		if (FAILED(HW.pDevice->CreateBuffer(&bd, nullptr, &m_bucketLookupBuf)))
+		HRESULT hr = HW.pDevice->CreateBuffer(&bd, nullptr, &m_bucketLookupBuf);
+		if (FAILED(hr))
+		{
+			Msg("! [GpuGrassCull] Failed to create bucket lookup buffer (%u entries, %.2f MB, hr=0x%08X)",
+				newCap, double(bytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
 		srvd.Format = DXGI_FORMAT_UNKNOWN;
 		srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		srvd.Buffer.FirstElement = 0;
 		srvd.Buffer.NumElements = newCap;
-		if (FAILED(HW.pDevice->CreateShaderResourceView(m_bucketLookupBuf, &srvd, &m_bucketLookupSrv)))
+		hr = HW.pDevice->CreateShaderResourceView(m_bucketLookupBuf, &srvd, &m_bucketLookupSrv);
+		if (FAILED(hr))
 		{
 			SafeReleaseGrass(m_bucketLookupBuf);
+			Msg("! [GpuGrassCull] Failed to create bucket lookup SRV (%u entries, hr=0x%08X)", newCap, u32(hr));
 			return false;
 		}
 		m_lookupCap = newCap;
@@ -588,23 +702,36 @@ bool CGpuGrassCuller::EnsureResidentDynamicBuffers(u32 activeBlockCount, u32 nOb
 		SafeReleaseGrass(m_objRadiiBuf);
 		m_objRadiiCap = 0;
 		const u32 newCap = std::max(nObj, 64u);
+		const u64 bytes = u64(newCap) * u64(sizeof(float));
+		if (bytes > 0x7FFFFFFFull)
+		{
+			Msg("! [GpuGrassCull] Object radii buffer request exceeds 2GB limit (%u objects)", newCap);
+			return false;
+		}
 		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = newCap * sizeof(float);
+		bd.ByteWidth = u32(bytes);
 		bd.Usage = D3D11_USAGE_DYNAMIC;
 		bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		bd.StructureByteStride = sizeof(float);
-		if (FAILED(HW.pDevice->CreateBuffer(&bd, nullptr, &m_objRadiiBuf)))
+		HRESULT hr = HW.pDevice->CreateBuffer(&bd, nullptr, &m_objRadiiBuf);
+		if (FAILED(hr))
+		{
+			Msg("! [GpuGrassCull] Failed to create object radii buffer (%u entries, %.2f MB, hr=0x%08X)",
+				newCap, double(bytes) / (1024.0 * 1024.0), u32(hr));
 			return false;
+		}
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
 		srvd.Format = DXGI_FORMAT_UNKNOWN;
 		srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		srvd.Buffer.FirstElement = 0;
 		srvd.Buffer.NumElements = newCap;
-		if (FAILED(HW.pDevice->CreateShaderResourceView(m_objRadiiBuf, &srvd, &m_objRadiiSrv)))
+		hr = HW.pDevice->CreateShaderResourceView(m_objRadiiBuf, &srvd, &m_objRadiiSrv);
+		if (FAILED(hr))
 		{
 			SafeReleaseGrass(m_objRadiiBuf);
+			Msg("! [GpuGrassCull] Failed to create object radii SRV (%u entries, hr=0x%08X)", newCap, u32(hr));
 			return false;
 		}
 		m_objRadiiCap = newCap;
@@ -644,6 +771,17 @@ bool CGpuGrassCuller::DispatchResident(
 	if (!ctx || !m_poolInstSrv || !m_poolMetaSrv || !activeBlocks || activeBlockCount == 0 ||
 		!bucketLookup || !objRadii || nObj == 0 || !buckets || bucketCount == 0 || primaryBucketCount == 0)
 		return false;
+
+	constexpr u32 kMaxDispatchX = 4096u;
+	const u32 clearGroups = (bucketCount + 63u) / 64u;
+	const u32 dispatchX = std::min(activeBlockCount, kMaxDispatchX);
+	const u32 dispatchY = (activeBlockCount + dispatchX - 1u) / dispatchX;
+	if (clearGroups > 65535u || dispatchY > 65535u)
+	{
+		Msg("! [GpuGrassCull] Resident dispatch exceeds D3D11 65535 limit (blocks=%u, buckets=%u)",
+			activeBlockCount, bucketCount);
+		return false;
+	}
 
 	if (!EnsureShaders() || !EnsureBuffers(dstInstanceCap, bucketCount) || !EnsureResidentDynamicBuffers(activeBlockCount, nObj))
 		return false;
@@ -689,7 +827,7 @@ bool CGpuGrassCuller::DispatchResident(
 	cb.vResidentParams[0] = nObj;
 	cb.vResidentParams[1] = activeBlockCount;
 	cb.vResidentParams[2] = noScale ? 1u : 0u;
-	cb.vResidentParams[3] = 0u;
+	cb.vResidentParams[3] = dispatchX;
 
 	if (FAILED(ctx->Map(m_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 		return false;
@@ -716,10 +854,10 @@ bool CGpuGrassCuller::DispatchResident(
 	ctx->CSSetUnorderedAccessViews(0, 2, csUavs, nullptr);
 
 	ctx->CSSetShader(m_csClearArgs, nullptr, 0);
-	ctx->Dispatch((bucketCount + 63u) / 64u, 1u, 1u);
+	ctx->Dispatch(clearGroups, 1u, 1u);
 
 	ctx->CSSetShader(m_csCullGrassResident, nullptr, 0);
-	ctx->Dispatch(activeBlockCount, 1u, 1u);
+	ctx->Dispatch(dispatchX, dispatchY, 1u);
 
 	ID3D11UnorderedAccessView* nullUavs[2] = {};
 	ID3D11ShaderResourceView* nullSrvs[8] = {};

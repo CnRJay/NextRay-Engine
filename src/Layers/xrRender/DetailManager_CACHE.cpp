@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "DetailManager.h"
+#include <algorithm>
 #ifndef _EDITOR
 #include <tbb/parallel_for.h>
 #include <tbb/blocked_range.h>
@@ -207,13 +208,33 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 		const u64 t_start = CPU::QPC();
 		const u32 total = cache_task.size();
 		Slot** tasks = cache_task.begin();
+		std::sort(tasks, tasks + total,
+			[&view](const Slot* a, const Slot* b)
+			{
+				const float ax = 0.5f * (a->vis.box.min.x + a->vis.box.max.x) - view.x;
+				const float az = 0.5f * (a->vis.box.min.z + a->vis.box.max.z) - view.z;
+				const float bx = 0.5f * (b->vis.box.min.x + b->vis.box.max.x) - view.x;
+				const float bz = 0.5f * (b->vis.box.min.z + b->vis.box.max.z) - view.z;
+				return (ax * ax + az * az) < (bx * bx + bz * bz);
+			});
 		tbb::parallel_for(tbb::blocked_range<u32>(0, total, 4),
 			[this, tasks](const tbb::blocked_range<u32>& r)
 			{
 				xrXRC local_xrc;
 				for (u32 i = r.begin(); i < r.end(); ++i)
-					cache_Decompress(tasks[i], local_xrc, true);
+					cache_Decompress(tasks[i], local_xrc, true, true);
 			});
+#if defined(USE_DX11) || defined(USE_DX12)
+		if (hw_instancing && m_gpu_resident_enabled)
+		{
+			for (u32 i = 0; i < total; ++i)
+			{
+				Slot* S = tasks[i];
+				if (!S->empty && S->type == stReady)
+					gpu_SlotUploadDecompressed(*S);
+			}
+		}
+#endif
 		if (total > 1024)
 			Msg("* [DETAILS] %u slots decompressed in parallel in %.1f ms", total,
 				double(CPU::QPC() - t_start) * 1000.0 / double(CPU::qpc_freq));
@@ -275,6 +296,11 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 			cache_task.erase(best_id);
 		}
 	}
+
+#if defined(USE_DX11) || defined(USE_DX12)
+	if (hw_instancing && m_gpu_resident_enabled && m_gpu_pool_had_skipped.load(std::memory_order_acquire))
+		gpu_RefillSkippedSlots(view);
+#endif
 
 	if (bNeedMegaUpdate)
 	{

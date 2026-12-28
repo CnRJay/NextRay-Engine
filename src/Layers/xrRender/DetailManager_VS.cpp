@@ -475,6 +475,8 @@ void CDetailManager::hw_Unload()
 	hw_obj_smap_ok.clear();
 	m_res_obj_radii.clear();
 	m_gpu_resident_enabled = false;
+	m_gpu_resident_oom.store(false, std::memory_order_release);
+	m_gpu_upload_fail_streak = 0;
 	m_res_frame_active = false;
 	m_gpu_cull_frame_active = false;
 	gpu_PoolReset();
