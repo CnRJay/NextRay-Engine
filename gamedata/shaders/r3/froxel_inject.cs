@@ -70,7 +70,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // Localized 3D Volumetric Smoke Plumes (campfires / burners) & Anomaly Mist Pockets
     uint numLights = min((uint)(vCascadeAndLights.z + 0.5f), 32u);
-    if (numLights > 0u && camDist < 85.0f)
+    if (numLights > 0u && camDist < 85.0f && vFogColor.w > 1e-4f)
     {
         float localExt = 0.0f;
         float3 localTint = float3(0.0f, 0.0f, 0.0f);
@@ -111,7 +111,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     float billow = Fbm3D(worldPos * 0.75f - float3(vWindAndJitter.x * 0.4f, tSec * 0.85f, vWindAndJitter.y * 0.4f));
                     float vertEnv = smoothstep(0.0f, 0.24f, hNorm) * (1.0f - smoothstep(0.42f, 1.0f, hNorm));
                     float plume = radial * radial * vertEnv * smoothstep(0.32f, 0.84f, billow);
-                    float addE = plume * 0.013f * clamp(vFogColor.w, 0.5f, 1.8f);
+                    float addE = plume * 0.013f * min(vFogColor.w, 1.8f);
                     localExt += addE;
                     localTint += float3(0.86f, 0.87f, 0.90f) * addE;
                     tintWeight += addE;
@@ -127,7 +127,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     float falloff = 1.0f - saturate(dist / anomRad);
                     float swirl = Fbm3D(worldPos * 0.65f + float3(tSec * 0.25f, -tSec * 0.35f, -tSec * 0.20f));
                     float pocket = falloff * falloff * smoothstep(0.25f, 0.85f, swirl);
-                    float addE = pocket * 0.028f * clamp(vFogColor.w, 0.5f, 1.8f);
+                    float addE = pocket * 0.028f * min(vFogColor.w, 1.8f);
                     float3 normTint = saturate(lc / max(maxC, 0.01f) * 0.75f + 0.25f);
                     localExt += addE;
                     localTint += normTint * addE;

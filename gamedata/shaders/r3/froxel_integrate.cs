@@ -31,7 +31,10 @@ void main(uint3 id : SV_DispatchThreadID)
 
         // Energy-conserving analytical Beer-Lambert integration (Hillaire, Frostbite 2015)
         float sliceTrans = exp(-extinction * sliceThickness);
-        float3 sliceInt = (inScatter - inScatter * sliceTrans) / max(extinction, 1e-5f);
+        float expTerm = (extinction > 1e-4f)
+            ? ((1.0f - sliceTrans) / extinction)
+            : (sliceThickness * (1.0f - 0.5f * extinction * sliceThickness));
+        float3 sliceInt = inScatter * expTerm;
 
         accumScatter = clamp(accumScatter + accumTrans * sliceInt, 0.0f, 64.0f);
         accumTrans = saturate(accumTrans * sliceTrans);

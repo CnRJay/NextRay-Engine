@@ -155,10 +155,10 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 		if (lum > 0.002f)
 		{
 			sunActive = 1.0f;
-			if (lum > 1.6f)
+			if (lum > 0.60f)
 			{
-				const float excess = lum - 1.6f;
-				const float compLum = 1.6f + excess / (1.0f + excess * 0.65f);
+				const float excess = lum - 0.60f;
+				const float compLum = 0.60f + excess / (1.0f + excess * 1.6f);
 				sunCol.mul(compLum / lum);
 			}
 		}
@@ -167,29 +167,39 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 	m_cbData.vSunColor.set(sunCol.x, sunCol.y, sunCol.z, clampr(ps_r4_volumetric_anisotropy, -0.5f, 0.92f));
 
 	Fvector3 fogCol = vc.vFogColor;
-	float fogDens = 0.2f, fogNear = vc.fFogNear, fogFar = vc.fFogFar, rainDens = vc.fRainDensity;
+	float fogDens = 0.2f, fogNear = vc.fFogNear, fogFar = vc.fFogFar, rainDens = vc.fRainDensity, sunShaftsInt = 0.f;
 	Fvector3 ambCol = vc.vAmbientColor;
 	Fvector3 hemiCol = vc.vHemiColor;
 	float windDir = vc.fWindDirection, windVel = vc.fWindStrength * 1000.0f;
-	if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+	const auto& RE = Device.m_rt_env;
+	if (RE.valid)
+	{
+		fogDens = RE.fog_density;
+		windVel = RE.wind_velocity;
+		sunShaftsInt = RE.sun_shafts_intensity;
+	}
+	else if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
 	{
 		const CEnvDescriptorMixer& desc = *g_pGamePersistent->Environment().CurrentEnv;
 		fogDens = desc.fog_density;
 		windVel = desc.wind_velocity;
+		sunShaftsInt = desc.m_fSunShaftsIntensity;
 	}
+
+	const float sunShaftMod = clampr(0.65f + clampr(sunShaftsInt, 0.0f, 1.5f) * 0.65f, 0.65f, 1.30f);
 
 	m_cbData.vFogColor.set(fogCol.x, fogCol.y, fogCol.z, clampr(ps_r4_volumetric_density, 0.0f, 4.0f));
 	m_cbData.vFogParams.set(fogDens, fogNear, fogFar, rainDens);
 	m_cbData.vAmbientColor.set(ambCol.x, ambCol.y, ambCol.z, vc.fTimeSec);
 	m_cbData.vHemiColor.set(hemiCol.x, hemiCol.y, hemiCol.z, windVel);
-	m_cbData.vWindAndJitter.set(_sin(windDir), _cos(windDir), 0.5f, float(m_frameCounter & 63u));
+	m_cbData.vWindAndJitter.set(_sin(windDir), _cos(windDir), sunShaftMod, float(m_frameCounter & 63u));
 	m_cbData.vCascadeAndLights.set(0.f, zFar, 0.f, 0.f);
 	m_cbData.vScreenParams.set(float(vc.width), float(vc.height),
 		vc.width ? 1.0f / float(vc.width) : 0.f, vc.height ? 1.0f / float(vc.height) : 0.f);
 	const float skyFogRate = clampr(fogDens / _max(fogFar, 50.0f), 0.0f, 0.015f);
 	const float skyVolScale = clampr(0.08f + skyFogRate * 14.0f + clampr(rainDens, 0.0f, 1.0f) * 0.14f, 0.08f, 0.26f);
 	m_cbData.vSunCascadeUVClip.set(1.0f / float(_max(RImplementation.o.smapsize, 512)), 0.0008f, 0.f, skyVolScale);
-	const float ssfxVolMult = (ps_ssfx_volumetric.x > 0.01f) ? clampr(ps_ssfx_volumetric.x, 0.35f, 2.5f) : 1.0f;
+	const float ssfxVolMult = (ps_ssfx_volumetric.y > 0.01f) ? clampr(ps_ssfx_volumetric.y, 0.35f, 2.5f) : 1.0f;
 	const float ssfxFogMult = (ps_ssfx_fog_scattering > 0.01f) ? clampr(ps_ssfx_fog_scattering, 0.35f, 2.5f) : 1.0f;
 	m_cbData.vFroxelV2.set(
 		clampr(ps_r4_volumetric_multiscatter, 0.0f, 2.0f),
@@ -223,7 +233,8 @@ void CVolumetricFroxels::EvaluateSunCascade(u32 cascadeIdx, xrDX12::CDx12RenderT
 	m_cbData.vCascadeAndLights.x = zMin;
 	m_cbData.vCascadeAndLights.y = zMax;
 	m_cbData.vSunCascadeUVClip.x = 1.0f / _max(smapSize, 256.0f);
-	m_cbData.vSunCascadeUVClip.y = _max(depthBias, 0.0006f);
+	const float minBias = (cascadeIdx == 0u) ? 0.00025f : 0.0006f;
+	m_cbData.vSunCascadeUVClip.y = _max(depthBias, minBias);
 	m_cbData.vSunCascadeUVClip.z = float(cascadeIdx);
 
 	using namespace xrDX12::NativePass;

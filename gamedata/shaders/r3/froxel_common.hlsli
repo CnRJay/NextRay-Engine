@@ -20,7 +20,7 @@ cbuffer FroxelFrameCB : register(b0)
 
     float4 vAmbientColor;     // rgb = ambient, w = timeGlobal
     float4 vHemiColor;        // rgb = hemi sky color, w = windVelocity
-    float4 vWindAndJitter;    // x = windDirX, y = windDirZ, z = jitterSliceOffset, w = frameIndexMod64
+    float4 vWindAndJitter;    // x = windDirX, y = windDirZ, z = sunShaftMod, w = frameIndexMod64
     float4 vCascadeAndLights; // x = cascadeZMin, y = cascadeZMax, z = numDynamicLights, w = numShadowSpots
     float4 vScreenParams;     // x = screenW, y = screenH, z = 1/screenW, w = 1/screenH
     float4 vSunCascadeUVClip; // x = 1/smapSize, y = depthBias, z = cascadeIndex, w = skyFactor
@@ -101,6 +101,14 @@ float PhaseHG(float cosTheta, float g)
 float PhaseDualHG(float cosTheta, float g)
 {
     return lerp(PhaseHG(cosTheta, g), PhaseHG(cosTheta, -0.25f), 0.18f);
+}
+
+// Dual-direction spotlight phase: strong forward peak when looking into oncoming NPC beams
+// (cosFwd = dot(-viewDir, lightToFroxel) -> +1) plus visible backscatter cone for the player's own headlamp.
+float PhaseSpotDual(float3 viewDir, float3 lightToFroxel, float g)
+{
+    float cosFwd = dot(-viewDir, lightToFroxel);
+    return lerp(PhaseDualHG(cosFwd, g * 0.85f), PhaseDualHG(-cosFwd, g * 0.55f), 0.32f);
 }
 
 // Fast 3D hash value noise for drifting mist/fog banks

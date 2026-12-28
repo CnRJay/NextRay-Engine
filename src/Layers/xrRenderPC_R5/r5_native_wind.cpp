@@ -49,7 +49,21 @@ void SR5ViewContext::Capture(u32 w, u32 h, bool svp, bool sunEnabled)
 	}
 
 	isUnderground = false;
-	if (g_pGamePersistent)
+	const auto& RE = Device.m_rt_env;
+	if (RE.valid)
+	{
+		fWindDirection = RE.wind_direction;
+		fWindStrength  = RE.wind_velocity * 0.001f;
+		fRainDensity   = RE.rain_density;
+		fWetness       = clampr(RE.wetness_factor, 0.0f, 1.0f);
+		vHemiColor.set(RE.hemi_color.x, RE.hemi_color.y, RE.hemi_color.z);
+		vAmbientColor.set(RE.ambient.x, RE.ambient.y, RE.ambient.z);
+		vFogColor.set(RE.fog_color.x, RE.fog_color.y, RE.fog_color.z);
+		fFogNear = RE.fog_near;
+		fFogFar  = _max(RE.fog_far, 20.0f);
+		isUnderground = (vHemiColor.x + vHemiColor.y + vHemiColor.z < 0.02f) && (fRainDensity < 0.001f);
+	}
+	else if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
 	{
 		const CEnvDescriptorMixer& env = *g_pGamePersistent->Environment().CurrentEnv;
 		fWindDirection = env.wind_direction;

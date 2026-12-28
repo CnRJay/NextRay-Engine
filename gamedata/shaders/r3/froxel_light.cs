@@ -25,7 +25,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 viewDir = normalize(worldPos - vCameraPos.xyz);
     float g = vSunColor.w;
 
-    float3 totalLight = float3(0.0f, 0.0f, 0.0f);
+    float3 sunLight = float3(0.0f, 0.0f, 0.0f);
+    float3 dynLight = float3(0.0f, 0.0f, 0.0f);
 
     // 1. Multi-cascade shadowed Sun scattering (god-rays + Oz/Wrenninge dual-octave multi-scattering)
     if (vSunDir.w > 0.5f)
@@ -34,17 +35,18 @@ void main(uint3 id : SV_DispatchThreadID)
         // vSunDir.xyz points from sun toward scene (same direction as photon travel),
         // so forward scatter peaks when viewDir aligns with -vSunDir (looking toward sun)
         float cosTheta = dot(viewDir, -vSunDir.xyz);
-        float phase1 = min(PhaseDualHG(cosTheta, g), 1.35f);
+        float phase1 = min(PhaseDualHG(cosTheta, g), 2.15f);
         // Second softer scattering octave keeps dense Zone fog & sun shafts rich instead of flat grey
-        float phase2 = min(PhaseHG(cosTheta, g * 0.45f), 0.75f);
-        float msWeight = vFroxelV2.x * 0.38f;
-        float msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), 0.45f);
+        float phase2 = min(PhaseHG(cosTheta, g * 0.45f), 1.0f);
+        float msWeight = vFroxelV2.x * 0.42f;
+        float msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), 0.35f);
         float volMult = lerp(1.0f, vFroxelV2.z, 0.5f);
-        totalLight += vSunColor.rgb * (sunVis * phase1 * 1.15f + msSunVis * phase2 * msWeight) * volMult;
+        float sunShaftMod = max(vWindAndJitter.z, 0.5f);
+        sunLight = vSunColor.rgb * (sunVis * phase1 * 2.8f + msSunVis * phase2 * msWeight) * (volMult * sunShaftMod);
     }
 
-    // 2. Shadowed spotlights accumulated from the live DX11 shadow atlas
-    totalLight += g_SpotAccum[id].rgb * 1.6f;
+    // 2. Shadowed spotlights accumulated from the live shadow atlas
+    dynLight += g_SpotAccum[id].rgb * 2.1f;
 
     // 3. Dynamic point lights and unshadowed spotlights (campfires, anomalies, lamps, flashes)
     //    Also injects subtle localized volumetric haze around bright point emitters (campfires/anomalies)
@@ -83,10 +85,10 @@ void main(uint3 id : SV_DispatchThreadID)
         float window = saturate(1.0f - normDistSq * normDistSq);
         float distAtten = (window * window) / (1.0f + distSq * 0.45f);
         float phase = (L.spotParams.z > 0.5f)
-            ? PhaseDualHG(dot(viewDir, lightToFroxel), g * 0.8f)
+            ? PhaseSpotDual(viewDir, lightToFroxel, g)
             : (1.0f / (4.0f * FROXEL_PI));
 
-        totalLight += L.colorVol.rgb * (spotAtten * distAtten * phase * L.spotParams.y * 1.6f);
+        dynLight += L.colorVol.rgb * (spotAtten * distAtten * phase * L.spotParams.y * 2.0f);
     }
 
     // 4. Hemisphere / sky / weather-fog equilibrium scattering.
@@ -96,10 +98,22 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 hemiLin = pow(max(vHemiColor.rgb, 0.0f), 1.40f);
     float3 ambLin  = pow(max(vAmbientColor.rgb, 0.0f), 1.40f);
     float3 ambientScatter = fogLin * 0.34f + hemiLin * 0.14f + ambLin * 0.08f;
-    totalLight += ambientScatter * (1.0f + vFroxelV2.x * 0.14f);
+    float3 ambLight = ambientScatter * (1.0f + vFroxelV2.x * 0.14f);
 
+    localDensityBoost *= saturate(vFogColor.w);
     float totalExtinction = extinction + localDensityBoost;
-    float3 inScatter = totalLight * albedo * totalExtinction;
+
+    // Decouple direct sunbeam and 3D dynamic light aerosol scattering from background fog extinction
+    // so clear skies stay haze-free while god-rays and flashlight/campfire beams remain visible.
+    float camDist = length(worldPos - vCameraPos.xyz);
+    float sunNearFade = smoothstep(0.6f, 4.5f, camDist);
+    float sunHeightFade = clamp(exp(-max(worldPos.y - (vCameraPos.y - 1.6f), -4.0f) * 0.025f), 0.35f, 1.15f);
+    float sunBeamExt = max(totalExtinction, 0.0034f * vFogColor.w * sunHeightFade * sunNearFade);
+
+    float dynNearFade = smoothstep(0.35f, 2.2f, camDist);
+    float dynBeamExt = max(totalExtinction, 0.0042f * vFogColor.w * dynNearFade);
+
+    float3 inScatter = (ambLight * totalExtinction + sunLight * sunBeamExt + dynLight * dynBeamExt) * albedo;
     float4 currentVal = float4(inScatter, totalExtinction);
     if (any(isnan(currentVal)) || any(isinf(currentVal)))
         currentVal = float4(0.0f, 0.0f, 0.0f, 0.0f);
