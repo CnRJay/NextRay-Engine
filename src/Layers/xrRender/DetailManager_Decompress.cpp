@@ -277,7 +277,7 @@ RDEVICE.Statistic->TEST0.End		();
 			Item.scale	= (Dobj->m_fMinScale*0.5f+Dobj->m_fMaxScale*0.9f)/2;
 			//Item.scale	= 0.1f;
 #endif
-			Item.scale *= ps_current_detail_height;
+			Item.scale *= ps_r__Detail_height;
 			// X-Form BBox
 			Fmatrix mScale, mXform;
 			Fbox ItemBB;

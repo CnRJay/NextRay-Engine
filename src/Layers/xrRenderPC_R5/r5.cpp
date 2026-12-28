@@ -432,6 +432,20 @@ void CRender::reset_begin()
 	smap_cache_invalidate();
 	svp_stats::release();
 	CDX11ShaderCache::Instance().OnDeviceReset();
+
+	m_reset_reload_details = b_loaded && Details &&
+		((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) ||
+		 (ps_r__Detail_height != ps_current_detail_height));
+	if (m_reset_reload_details)
+	{
+		Details->Unload();
+		xr_delete(Details);
+	}
+	else if (b_loaded && Details)
+	{
+		Details->gpu_OnResidentPoolDestroyed();
+	}
+
 	CGpuGrassCuller::Instance().Destroy();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
@@ -446,6 +460,12 @@ void CRender::reset_end()
 	RCache.Index.reset_end();
 	HWOCC.occq_create(occq_size);
 	initializeTargets();
+	if (m_reset_reload_details)
+	{
+		m_reset_reload_details = false;
+		Details = xr_new<CDetailManager>();
+		Details->Load();
+	}
 	FluidManager.SetScreenSize(Device.dwWidth, Device.dwHeight);
 	m_bFirstFrameAfterReset = true;
 }

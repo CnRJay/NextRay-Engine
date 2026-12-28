@@ -199,6 +199,7 @@ public:
 
 	bool m_bMakeAsyncSS;
 	bool m_bFirstFrameAfterReset; // Determines weather the frame is the first after resetting device.
+	bool m_reset_reload_details = false;
 	xr_vector<sun::cascade> m_sun_cascades;
 	struct CascadeCache
 	{

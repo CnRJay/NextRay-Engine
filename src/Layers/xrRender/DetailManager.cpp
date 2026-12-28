@@ -447,6 +447,29 @@ void CDetailManager::gpu_PoolReset()
 	m_res_snapshot_valid = false;
 }
 
+void CDetailManager::gpu_OnResidentPoolDestroyed()
+{
+	for (u32 i = 0; i < dm_cache_size; ++i)
+	{
+		Slot& S = cache_pool[i];
+		S.gpu_blocks.clear_not_free();
+		S.gpu_block_cnt.clear_not_free();
+		ZeroMemory(S.gpu_part_counts, sizeof(S.gpu_part_counts));
+		ZeroMemory(S.gpu_part_min_scale, sizeof(S.gpu_part_min_scale));
+		ZeroMemory(S.gpu_part_max_scale, sizeof(S.gpu_part_max_scale));
+		S.gpu_spawn_alpha = 0.f;
+		S.frame = 0;
+	}
+	gpu_PoolReset();
+	m_gpu_resident_enabled = false;
+	m_gpu_resident_oom.store(false, std::memory_order_release);
+	m_gpu_upload_fail_streak = 0;
+	m_res_frame_active = false;
+	m_gpu_cull_frame_active = false;
+	hw_frame_filled = u32(-1);
+	m_frame_calc = u32(-1);
+}
+
 void CDetailManager::gpu_SlotFreeBlocks(Slot& S)
 {
 	ZeroMemory(S.gpu_part_counts, sizeof(S.gpu_part_counts));
