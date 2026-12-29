@@ -2607,8 +2607,10 @@ void CRenderTarget::phase_combine()
 
 	// 4e. Deferred legacy 3DSS reticle pass (r__svpscope 0 + DLSS/FSR/Native TAA) at full display resolution
 	bool displayDepthCopied = false;
+	bool drewDeferredScope = false;
 	if (isMain && defer_legacy_3dss && !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
 	{
+		drewDeferredScope = true;
 		if (isScaledMain && rt_scene_aa && rt_scene_final && rt_upscaled_pos && m_native_gfx)
 		{
 			static const shared_str s_rtNameGenericTemp("$user$generic_temp");
@@ -2702,6 +2704,8 @@ void CRenderTarget::phase_combine()
 		m_post_display_res = isScaledMain;
 		phase_3DSSReticle();
 		m_post_display_res = false;
+		if (Device.IsRenderSVPActive() || !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
+			drewDeferredScope = true;
 	}
 
 	// 4e2. Post-upscaling / post-TAA eye-side overlays (gasmask, raindrops, NVG, heatvision, fakescope)
@@ -2732,6 +2736,10 @@ void CRenderTarget::phase_combine()
 					clear_dsv(HW.secret_pBaseZB, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0);
 				}
 			}
+			// Refresh the blur pyramid after deferred scope compositing so Beef's NVG near-blur
+			// samples the freshly rendered scope image and stamped scope depth instead of the unscoped scene.
+			if (drewDeferredScope && s_blur && rt_blur_2 && rt_blur_4 && rt_blur_8)
+				phase_blur();
 			if (!svp_nvg_pass())
 				phase_nightvision();
 		}

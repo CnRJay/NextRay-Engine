@@ -17,8 +17,10 @@ void CRenderTarget::phase_blur()
 	u32 C = color_rgba(0, 0, 0, 255);
 
 	//Full resolution
-	float w = float(Device.m_rt_view.dwWidth);
-	float h = float(Device.m_rt_view.dwHeight);
+	const float full_w = float(Device.m_rt_view.dwWidth);
+	const float full_h = float(Device.m_rt_view.dwHeight);
+	float w = full_w;
+	float h = full_h;
 
 	Fvector2 p0, p1;
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
@@ -32,11 +34,21 @@ void CRenderTarget::phase_blur()
 	///////////////////////////////////////////////////////////////////////////////////
 	////Horizontal blur
 	///////////////////////////////////////////////////////////////////////////////////
-	w = float(Device.m_rt_view.dwWidth) * 0.5f;
-	h = float(Device.m_rt_view.dwHeight) * 0.5f;
+	w = full_w * 0.5f;
+	h = full_h * 0.5f;
+#if defined(USE_DX11) || defined(USE_DX12)
+	float qw = full_w;
+	float qh = full_h;
+#else
+	float qw = w;
+	float qh = h;
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	u_setrt(rt_blur_h_2, 0, 0, 0);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, rt_blur_h_2 ? float(rt_blur_h_2->dwWidth) : w, rt_blur_h_2 ? float(rt_blur_h_2->dwHeight) : h);
+#endif
 #else
 	u_setrt(rt_blur_h_2, 0, 0, rt_blur_2_zb);
 #endif
@@ -45,10 +57,10 @@ void CRenderTarget::phase_blur()
 
 	// Fill vertex buffer
 	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, float(h), d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, qh, d_Z, d_W, C, p0.x, p1.y); pv++;
 	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(float(w), float(h), d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(float(w), 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	pv->set(qw, qh, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(qw, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
 	RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
 	// Draw COLOR
@@ -61,6 +73,9 @@ void CRenderTarget::phase_blur()
 	///////////////////////////////////////////////////////////////////////////////////
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	u_setrt(rt_blur_2, 0, 0, 0);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, rt_blur_2 ? float(rt_blur_2->dwWidth) : w, rt_blur_2 ? float(rt_blur_2->dwHeight) : h);
+#endif
 #else
 	u_setrt(rt_blur_2, 0, 0, rt_blur_2_zb);
 #endif
@@ -69,10 +84,10 @@ void CRenderTarget::phase_blur()
 
 	// Fill vertex buffer
 	pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, float(h), d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, qh, d_Z, d_W, C, p0.x, p1.y); pv++;
 	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(float(w), float(h), d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(float(w), 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	pv->set(qw, qh, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(qw, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
 	RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
 	// Draw COLOR
@@ -83,11 +98,18 @@ void CRenderTarget::phase_blur()
 	///////////////////////////////////////////////////////////////////////////////////
 	////Horizontal blur / Half res
 	///////////////////////////////////////////////////////////////////////////////////
-	w = float(Device.m_rt_view.dwWidth) * 0.25f;
-	h = float(Device.m_rt_view.dwHeight) * 0.25f;
+	w = full_w * 0.25f;
+	h = full_h * 0.25f;
+#if !defined(USE_DX11) && !defined(USE_DX12)
+	qw = w;
+	qh = h;
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	u_setrt(rt_blur_h_4, 0, 0, 0);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, rt_blur_h_4 ? float(rt_blur_h_4->dwWidth) : w, rt_blur_h_4 ? float(rt_blur_h_4->dwHeight) : h);
+#endif
 #else
 	u_setrt(rt_blur_h_4, 0, 0, rt_blur_4_zb);
 #endif
@@ -96,10 +118,10 @@ void CRenderTarget::phase_blur()
 
 	// Fill vertex buffer
 	pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, float(h), d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, qh, d_Z, d_W, C, p0.x, p1.y); pv++;
 	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(float(w), float(h), d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(float(w), 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	pv->set(qw, qh, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(qw, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
 	RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
 	// Draw COLOR
@@ -112,6 +134,9 @@ void CRenderTarget::phase_blur()
 	///////////////////////////////////////////////////////////////////////////////////
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	u_setrt(rt_blur_4, 0, 0, 0);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, rt_blur_4 ? float(rt_blur_4->dwWidth) : w, rt_blur_4 ? float(rt_blur_4->dwHeight) : h);
+#endif
 #else
 	u_setrt(rt_blur_4, 0, 0, rt_blur_4_zb);
 #endif
@@ -120,10 +145,10 @@ void CRenderTarget::phase_blur()
 
 	// Fill vertex buffer
 	pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, float(h), d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, qh, d_Z, d_W, C, p0.x, p1.y); pv++;
 	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(float(w), float(h), d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(float(w), 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	pv->set(qw, qh, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(qw, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
 	RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
 	// Draw COLOR
@@ -134,11 +159,18 @@ void CRenderTarget::phase_blur()
 	///////////////////////////////////////////////////////////////////////////////////
 	////Horizontal blur
 	///////////////////////////////////////////////////////////////////////////////////
-	w = float(Device.m_rt_view.dwWidth) * 0.125f;
-	h = float(Device.m_rt_view.dwHeight) * 0.125f;
+	w = full_w * 0.125f;
+	h = full_h * 0.125f;
+#if !defined(USE_DX11) && !defined(USE_DX12)
+	qw = w;
+	qh = h;
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	u_setrt(rt_blur_h_8, 0, 0, 0);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, rt_blur_h_8 ? float(rt_blur_h_8->dwWidth) : w, rt_blur_h_8 ? float(rt_blur_h_8->dwHeight) : h);
+#endif
 #else
 	u_setrt(rt_blur_h_8, 0, 0, rt_blur_8_zb);
 #endif
@@ -147,10 +179,10 @@ void CRenderTarget::phase_blur()
 
 	// Fill vertex buffer
 	pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, float(h), d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, qh, d_Z, d_W, C, p0.x, p1.y); pv++;
 	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(float(w), float(h), d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(float(w), 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	pv->set(qw, qh, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(qw, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
 	RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
 	// Draw COLOR
@@ -163,6 +195,9 @@ void CRenderTarget::phase_blur()
 	///////////////////////////////////////////////////////////////////////////////////
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	u_setrt(rt_blur_8, 0, 0, 0);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, rt_blur_8 ? float(rt_blur_8->dwWidth) : w, rt_blur_8 ? float(rt_blur_8->dwHeight) : h);
+#endif
 #else
 	u_setrt(rt_blur_8, 0, 0, rt_blur_8_zb);
 #endif
@@ -171,10 +206,10 @@ void CRenderTarget::phase_blur()
 
 	// Fill vertex buffer
 	pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, float(h), d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, qh, d_Z, d_W, C, p0.x, p1.y); pv++;
 	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(float(w), float(h), d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(float(w), 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	pv->set(qw, qh, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(qw, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
 	RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
 	// Draw COLOR
@@ -182,6 +217,9 @@ void CRenderTarget::phase_blur()
 	RCache.set_c("blur_params", 0.0, 1.0, w, h);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+#if defined(USE_DX11) || defined(USE_DX12)
+	set_viewport_size(HW.pContext, full_w, full_h);
+#endif
 	///////////////////////////////////////////////////////////////////////////////////
 };
 
