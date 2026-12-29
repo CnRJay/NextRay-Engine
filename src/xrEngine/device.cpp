@@ -2108,6 +2108,23 @@ static void StopDiscordThread()
 	}
 }
 
+void CRenderDevice::EnsureCursorVisible()
+{
+	int cnt = ShowCursor(TRUE);
+	for (int g = 0; cnt < 0 && g < 32; ++g) cnt = ShowCursor(TRUE);
+	for (int g = 0; cnt > 0 && g < 32; ++g) cnt = ShowCursor(FALSE);
+}
+
+void CRenderDevice::EnsureCursorHidden()
+{
+	int cnt = ShowCursor(FALSE);
+	for (int g = 0; cnt >= 0 && g < 32; ++g) cnt = ShowCursor(FALSE);
+	for (int g = 0; cnt < -1 && g < 32; ++g) cnt = ShowCursor(TRUE);
+}
+
+u32 app_inactive_time = 0;
+u32 app_inactive_time_start = 0;
+
 void CRenderDevice::Run()
 {
 	// DUMP_PHASE;
@@ -2137,9 +2154,48 @@ void CRenderDevice::Run()
 	// Message cycle
 	seqAppStart.Process(rp_AppStart);
 
+	m_bStartupComplete = true;
+
+#ifndef DEDICATED_SERVER
+	// If no other application holds focus (e.g. splash just closed), bring our window to foreground.
+	// If the user Alt-Tabbed away during startup, do not steal focus or trap their cursor.
+	if (m_hWnd && GetForegroundWindow() == nullptr)
+		SetForegroundWindow(m_hWnd);
+
+	const bool isFocused = (m_hWnd && GetForegroundWindow() == m_hWnd && !IsIconic(m_hWnd));
+	const bool alwaysActive = (psDeviceFlags2.test(rsAlwaysActive) && g_screenmode != 2);
+	b_is_Active = (isFocused || alwaysActive) ? TRUE : FALSE;
+
+	if (isFocused)
+	{
+		Device.seqAppActivate.Process(rp_AppActivate);
+		b_hide_cursor = TRUE;
+		EnsureCursorHidden();
+		RECT winRect;
+		GetClientRect(m_hWnd, &winRect);
+		clientWidth = winRect.right;
+		clientHeight = winRect.bottom;
+		MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
+		ClipCursor(&winRect);
+	}
+	else
+	{
+		b_hide_cursor = FALSE;
+		EnsureCursorVisible();
+		ClipCursor(NULL);
+		if (pInput)
+			pInput->OnAppDeactivate();
+		if (!b_is_Active)
+			app_inactive_time_start = TimerMM.GetElapsed_ms();
+	}
+#else
+	b_is_Active = TRUE;
+#endif
+
 	//m_pRender->ClearTarget();
-	SetForegroundWindow(m_hWnd);
 	message_loop();
+
+	m_bStartupComplete = false;
 
 	FlushRenderThread();
 	m_render_thread.Stop();
@@ -2157,9 +2213,6 @@ void CRenderDevice::Run()
 		precache_light._set(NULL);
 	}
 }
-
-u32 app_inactive_time = 0;
-u32 app_inactive_time_start = 0;
 
 void CRenderDevice::FrameMove(bool bLatchShaderBus)
 {
@@ -2308,6 +2361,61 @@ bool CRenderDevice::Paused()
 	return g_pauseMngr().Paused();
 }
 
+void CRenderDevice::PumpStartupMessages()
+{
+#ifdef DEDICATED_SERVER
+	return;
+#else
+	if (g_dedicated_server)
+		return;
+
+	if (m_hWnd && GetWindowThreadProcessId(m_hWnd, nullptr) != GetCurrentThreadId())
+		return;
+
+	MSG msg{};
+	for (u32 count = 0; count < 64 && PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE); ++count)
+	{
+		if (msg.message == WM_QUIT)
+		{
+			PostQuitMessage(static_cast<int>(msg.wParam));
+			break;
+		}
+
+		// Dispatch only safe window-management, focus, and paint messages while startup or
+		// shader pre-warming is running; discard raw input/char/close messages after PeekMessage
+		// has already signaled to Windows that this thread's message queue is responsive.
+		switch (msg.message)
+		{
+		case WM_PAINT:
+		case WM_NCPAINT:
+		case WM_ERASEBKGND:
+		case WM_SYNCPAINT:
+		case WM_ACTIVATE:
+		case WM_ACTIVATEAPP:
+		case WM_NCACTIVATE:
+		case WM_SETFOCUS:
+		case WM_KILLFOCUS:
+		case WM_SIZE:
+		case WM_MOVE:
+		case WM_WINDOWPOSCHANGING:
+		case WM_WINDOWPOSCHANGED:
+		case WM_SETCURSOR:
+		case WM_GETMINMAXINFO:
+		case WM_SHOWWINDOW:
+		case WM_DISPLAYCHANGE:
+		case WM_DPICHANGED:
+		case WM_DWMCOMPOSITIONCHANGED:
+		case WM_THEMECHANGED:
+			TranslateMessage(&msg);
+			DispatchMessage(&msg);
+			break;
+		default:
+			break;
+		}
+	}
+#endif
+}
+
 void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 {
 	// Drain decoupled Render Thread before mutating b_is_Active or firing seqAppActivate/Deactivate
@@ -2318,7 +2426,36 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 	BOOL fMinimized = (BOOL)HIWORD(wParam);
 	BOOL bActive = ((fActive != WA_INACTIVE) && (!fMinimized)) ? TRUE : FALSE;
 
-	if (psDeviceFlags2.test(rsAlwaysActive) && g_screenmode != 2)
+	const bool alwaysActive = (psDeviceFlags2.test(rsAlwaysActive) && g_screenmode != 2);
+
+	// During startup (before message_loop starts), update b_is_Active and release cursor
+	// without dispatching seqAppActivate / seqAppDeactivate into half-initialized subsystems.
+	if (!Device.b_is_Ready || !m_bStartupComplete)
+	{
+		Device.b_is_Active = alwaysActive ? TRUE : bActive;
+		if (!bActive)
+		{
+			ClipCursor(NULL);
+			EnsureCursorVisible();
+			Device.b_hide_cursor = FALSE;
+		}
+		return;
+	}
+
+	// During CRenderDevice::Reset(), leave Device.b_is_Active untouched so Reset() can
+	// cleanly reconcile activation, input, and inactive-time accounting against its pre-reset state.
+	if (m_bInDeviceReset)
+	{
+		if (!bActive)
+		{
+			ClipCursor(NULL);
+			EnsureCursorVisible();
+			Device.b_hide_cursor = FALSE;
+		}
+		return;
+	}
+
+	if (alwaysActive)
 	{
 		Device.b_is_Active = TRUE;
 
@@ -2328,7 +2465,7 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 
 			if (Device.b_hide_cursor)
 			{
-				ShowCursor(FALSE);
+				EnsureCursorHidden();
 				if (m_hWnd)
 				{
 					RECT winRect;
@@ -2336,13 +2473,15 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 					MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
 					ClipCursor(&winRect);
 				}
-				pInput->OnAppActivate();
+				if (pInput)
+					pInput->OnAppActivate();
 			}
 			else
 			{
-				ShowCursor(TRUE);
+				EnsureCursorVisible();
 				ClipCursor(NULL);
-				pInput->OnAppDeactivate();
+				if (pInput)
+					pInput->OnAppDeactivate();
 			}
 		}
 
@@ -2352,6 +2491,7 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 	if (bActive != Device.b_is_Active)
 	{
 		Device.b_is_Active = bActive;
+		Device.b_hide_cursor = bActive;
 
 		if (Device.b_is_Active)
 		{
@@ -2362,7 +2502,7 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 # ifdef INGAME_EDITOR
             if (!editor())
 # endif // #ifdef INGAME_EDITOR
-			ShowCursor(FALSE);
+			EnsureCursorHidden();
 			if (m_hWnd)
 			{
 				RECT winRect;
@@ -2376,7 +2516,7 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 		{
 			app_inactive_time_start = TimerMM.GetElapsed_ms();
 			Device.seqAppDeactivate.Process(rp_AppDeactivate);
-			ShowCursor(TRUE);
+			EnsureCursorVisible();
 			ClipCursor(NULL);
 		}
 	}

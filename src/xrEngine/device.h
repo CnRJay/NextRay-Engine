@@ -347,6 +347,9 @@ public:
 	// BOOL b_is_Ready;
 	// BOOL b_is_Active;
 	void OnWM_Activate(WPARAM wParam, LPARAM lParam);
+	void PumpStartupMessages();
+	void EnsureCursorVisible();
+	void EnsureCursorHidden();
 public:
 	//ref_shader m_WireShader;
 	//ref_shader m_SelectionShader;
@@ -949,6 +952,8 @@ public:
 	bool m_decoupled_ui_recording = false;
 	bool m_decoupled_pda_pending = false;
 	bool m_pda_3d_active = false;
+	bool m_bStartupComplete = false;
+	bool m_bInDeviceReset = false;
 	double m_vrr_monitor_hz = 0.0;
 	std::atomic<bool> m_rt_needs_reset{ false };
 

@@ -1736,8 +1736,15 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 	u32 alreadyCached = 0;
 
 	// Preload all source files + #include trees on main thread to avoid USVFS thread contention
+	auto lastPump = std::chrono::steady_clock::now();
 	for (const SNativeJobDesc& d : kNativeList)
 	{
+		const auto now = std::chrono::steady_clock::now();
+		if (std::chrono::duration<double, std::milli>(now - lastPump).count() >= 20.0)
+		{
+			Device.PumpStartupMessages();
+			lastPump = now;
+		}
 #if defined(USE_DX12)
 		if (d.macroName && (strcmp(d.macroName, "USE_MSAA") == 0 || strcmp(d.macroName, "MSAA_SAMPLES") == 0))
 			continue;
@@ -1828,70 +1835,88 @@ void CDX11ShaderCache::PrewarmNativeShaders()
 
 	std::atomic<u32> compiledOk{ 0 };
 	std::atomic<u32> compiledFail{ 0 };
+	std::atomic<bool> workerDone{ false };
 
-	tbb::parallel_for(tbb::blocked_range<size_t>(0, jobs.size(), 1),
-		[&](const tbb::blocked_range<size_t>& r)
+	std::thread worker([&]()
+	{
+		struct SDoneGuard
 		{
-			for (size_t i = r.begin(); i != r.end(); ++i)
+			std::atomic<bool>& flag;
+			~SDoneGuard() { flag.store(true, std::memory_order_release); }
+		} doneGuard{ workerDone };
+
+		tbb::parallel_for(tbb::blocked_range<size_t>(0, jobs.size(), 1),
+			[&](const tbb::blocked_range<size_t>& r)
 			{
-				const SCompiledJob& job = jobs[i];
-#if defined(USE_DX12)
-				if (job.isDxil)
+				for (size_t i = r.begin(); i != r.end(); ++i)
 				{
-					D3D_SHADER_MACRO baseMacros[3]{};
-					u32 mIdx = 0;
-					if (job.desc.macroName)
-						baseMacros[mIdx++] = { job.desc.macroName, job.desc.macroVal };
-					baseMacros[mIdx++] = { "USE_DX12_BINDLESS", "1" };
-					baseMacros[mIdx] = { nullptr, nullptr };
-					std::vector<u8> dxilOut;
-					if (CompileOrLoadFileDXIL(
-						job.desc.file, job.desc.entryPoint, "cs_6_6", baseMacros,
-						dx12Enable16Bit, dxilOut, "DXILPrewarm"))
+					const SCompiledJob& job = jobs[i];
+#if defined(USE_DX12)
+					if (job.isDxil)
 					{
+						D3D_SHADER_MACRO baseMacros[3]{};
+						u32 mIdx = 0;
+						if (job.desc.macroName)
+							baseMacros[mIdx++] = { job.desc.macroName, job.desc.macroVal };
+						baseMacros[mIdx++] = { "USE_DX12_BINDLESS", "1" };
+						baseMacros[mIdx] = { nullptr, nullptr };
+						std::vector<u8> dxilOut;
+						if (CompileOrLoadFileDXIL(
+							job.desc.file, job.desc.entryPoint, "cs_6_6", baseMacros,
+							dx12Enable16Bit, dxilOut, "DXILPrewarm"))
+						{
+							compiledOk.fetch_add(1, std::memory_order_relaxed);
+						}
+						else
+						{
+							compiledFail.fetch_add(1, std::memory_order_relaxed);
+						}
+						continue;
+					}
+#endif
+					D3D_SHADER_MACRO baseMacros[2] = { { job.desc.macroName, job.desc.macroVal }, { nullptr, nullptr } };
+					std::vector<D3D_SHADER_MACRO> mergedMacros;
+					BuildNativeMacros(job.desc.macroName ? baseMacros : nullptr, mergedMacros);
+					const D3D_SHADER_MACRO* pDefs = (mergedMacros.size() > 1) ? mergedMacros.data() : nullptr;
+
+					CCachedShaderInclude includer(*this, job.parentDir);
+					ID3DBlob* blob = nullptr;
+					ID3DBlob* err = nullptr;
+					HRESULT hr = D3DCompile(
+						job.file->bytes.data(),
+						job.file->dataSize,
+						job.desc.file,
+						pDefs,
+						&includer,
+						job.desc.entryPoint,
+						job.desc.target,
+						job.desc.flags,
+						0,
+						&blob,
+						&err);
+
+					if (SUCCEEDED(hr) && blob)
+					{
+						StoreBytecode(job.key, blob->GetBufferPointer(), blob->GetBufferSize());
 						compiledOk.fetch_add(1, std::memory_order_relaxed);
 					}
 					else
 					{
 						compiledFail.fetch_add(1, std::memory_order_relaxed);
 					}
-					continue;
+					_RELEASE(blob);
+					_RELEASE(err);
 				}
-#endif
-				D3D_SHADER_MACRO baseMacros[2] = { { job.desc.macroName, job.desc.macroVal }, { nullptr, nullptr } };
-				std::vector<D3D_SHADER_MACRO> mergedMacros;
-				BuildNativeMacros(job.desc.macroName ? baseMacros : nullptr, mergedMacros);
-				const D3D_SHADER_MACRO* pDefs = (mergedMacros.size() > 1) ? mergedMacros.data() : nullptr;
+			});
+	});
 
-				CCachedShaderInclude includer(*this, job.parentDir);
-				ID3DBlob* blob = nullptr;
-				ID3DBlob* err = nullptr;
-				HRESULT hr = D3DCompile(
-					job.file->bytes.data(),
-					job.file->dataSize,
-					job.desc.file,
-					pDefs,
-					&includer,
-					job.desc.entryPoint,
-					job.desc.target,
-					job.desc.flags,
-					0,
-					&blob,
-					&err);
-
-				if (SUCCEEDED(hr) && blob)
-				{
-					StoreBytecode(job.key, blob->GetBufferPointer(), blob->GetBufferSize());
-					compiledOk.fetch_add(1, std::memory_order_relaxed);
-				}
-				else
-				{
-					compiledFail.fetch_add(1, std::memory_order_relaxed);
-				}
-				_RELEASE(blob);
-				_RELEASE(err);
-			}
-		});
+	while (!workerDone.load(std::memory_order_acquire))
+	{
+		Device.PumpStartupMessages();
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	worker.join();
+	Device.PumpStartupMessages();
 
 	FlushIfDirty();
 
