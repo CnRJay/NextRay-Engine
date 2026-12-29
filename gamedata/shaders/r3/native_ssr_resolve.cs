@@ -55,7 +55,7 @@ void main(uint3 id : SV_DispatchThreadID)
     int stride = (!isHud && roughness > 0.28f) ? 2 : 1;
     float spatialMix = isMirrorPuddle ? 0.0f : smoothstep(0.06f, 0.26f, roughness);
     if (isHud)
-        spatialMix = max(spatialMix, 0.80f);
+        spatialMix = max(spatialMix, 0.35f);
     float invDepthSigma = 1.0f / max(centerZ * 0.035f, 0.025f);
 
     float3 sumRgb = centerRaw.rgb * 1.5f;
@@ -85,15 +85,17 @@ void main(uint3 id : SV_DispatchThreadID)
 
 #ifdef USE_MSAA
         float4 sPos = g_Position.Load(sp, 0);
+        float sHud = g_MotionVectors.Load(sp, 0).b;
 #else
         float4 sPos = g_Position.Load(int3(sp, 0));
+        float sHud = g_MotionVectors.Load(int3(sp, 0)).b;
 #endif
-        if (sPos.z <= 0.001f)
+        if (sPos.z <= 0.001f || IsAtmosHudTag(sHud) != isHud)
             continue;
 
         float3 sN = UnpackGBufNormal(sPos.xy);
         float wDepth = exp(-abs(sPos.z - centerZ) * invDepthSigma);
-        float wNorm = pow(saturate(dot(centerN, sN)), isHud ? 4.0f : 12.0f);
+        float wNorm = pow(saturate(dot(centerN, sN)), isHud ? 8.0f : 12.0f);
         float wRough = exp(-abs(sMeta.g - roughness) * 6.0f);
         float w = kBase[i] * wDepth * wNorm * wRough;
 

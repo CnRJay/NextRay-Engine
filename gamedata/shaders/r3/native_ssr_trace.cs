@@ -326,7 +326,9 @@ void main(uint3 id : SV_DispatchThreadID)
             roughness = lerp(roughness, 0.015f, smoothstep(0.04f, 0.35f, puddleMask));
         }
     }
-    float3 viewDir = normalize(viewPos);
+    float hs = isHud ? max(vSsrExtra.w, 0.15f) : 1.0f;
+    float3 viewPosTrue = float3(viewPos.xy * hs, viewPos.z);
+    float3 viewDir = normalize(viewPosTrue);
     float3 toCam = -viewDir;
 
     float nDotV = saturate(dot(viewN, toCam));
@@ -361,7 +363,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float reflGloss = gloss * wetFresnel * (isFlora ? 0.16f : 1.0f);
         float worldMask = clamp(reflGloss * worldSmoothGate * vSsrParams.x * 1.05f, 0.0f, 0.84f);
         float wpnCap = vSsrParams.w + vSsrEnv.w * 0.12f;
-        float wpnSmoothMask = smoothstep(0.58f, 0.22f, roughness);
+        float wpnSmoothMask = smoothstep(0.50f, 0.20f, roughness) * smoothstep(0.32f, 0.55f, gloss);
         float wpnMask = clamp(gloss * schlick * vSsrParams.z * wpnSmoothMask, 0.0f, wpnCap);
 
         reflectWeight = (isHud ? wpnMask : worldMask) * fogFade * distFade;
