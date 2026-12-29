@@ -150,6 +150,14 @@ static void smooth_damp_angle(
 	const float orig_current = angle_normalize_signed(current);
 	const float orig_target = angle_normalize_signed(target);
 	const float orig_change = angle_normalize_signed(orig_current - orig_target);
+	constexpr float kSnapAngle = 0.003f; // ~0.17 deg: settles cleanly for is_body_turning() (EPS) & path_direction_angle() (EPS_L)
+	if (_abs(orig_change) <= kSnapAngle)
+	{
+		current = orig_target;
+		velocity = 0.f;
+		return;
+	}
+
 	const float orig_unwrapped_target = orig_current - orig_change;
 
 	const float max_change = max_speed * smooth_time;
@@ -164,13 +172,14 @@ static void smooth_damp_angle(
 	velocity = (velocity - omega * temp) * exp_factor;
 	float output = eff_target + (change + temp) * exp_factor;
 
-	// Check overshoot in the unwrapped angle frame around orig_current so reversing near +-PI never snaps 180 deg
+	// Check overshoot or convergence in the unwrapped angle frame around orig_current so reversing near +-PI never snaps 180 deg
 	const float orig_delta = -orig_change;
 	const float out_delta = output - orig_unwrapped_target;
-	if ((orig_delta > 0.f && out_delta > 0.f) || (orig_delta < 0.f && out_delta < 0.f))
+	if ((orig_delta > 0.f && out_delta > 0.f) || (orig_delta < 0.f && out_delta < 0.f) || _abs(out_delta) <= kSnapAngle)
 	{
-		output = orig_unwrapped_target;
+		current = orig_target;
 		velocity = 0.f;
+		return;
 	}
 
 	current = angle_normalize_signed(output);
@@ -191,6 +200,12 @@ static void slerp_matrix_exp(Fmatrix& current, Fmatrix const& target, float cons
 	Fquaternion q_cur, q_tgt, q_res;
 	q_cur.set(current);
 	q_tgt.set(target);
+	const float dot = q_cur.x * q_tgt.x + q_cur.y * q_tgt.y + q_cur.z * q_tgt.z + q_cur.w * q_tgt.w;
+	if (_abs(dot) >= 0.99999f)
+	{
+		current = target;
+		return;
+	}
 	q_res.slerp(q_cur, q_tgt, clampr(alpha, 0.f, 1.f));
 	current.rotation(q_res);
 }
@@ -1048,12 +1063,19 @@ static void slerp_rotations(float const time_delta, float const angular_speed, F
 
 	Fquaternion difference;
 	difference.mul(right, left_inversed);
+	if (difference.w < 0.f)
+	{
+		difference.x = -difference.x;
+		difference.y = -difference.y;
+		difference.z = -difference.z;
+		difference.w = -difference.w;
+	}
 
 	Fvector axe;
 	float angle;
 	difference.get_axis_angle(axe, angle);
 
-	if (fis_zero(angle))
+	if (_abs(angle) <= 0.003f)
 	{
 		current = target;
 		return;
@@ -1087,7 +1109,7 @@ static void slerp_rotations(float const time_delta, float const angular_speed, F
 		factor = clampr(time_delta / (angle / speed), 0.f, 1.f);
 	}
 
-	if (fsimilar(1.f, factor))
+	if (fsimilar(1.f, factor) || factor >= 0.99f || _abs(angle) * (1.f - factor) <= 0.003f)
 	{
 		current = target;
 		return;
