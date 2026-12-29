@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed blurry dark smudges appearing on first-person gun metal and hands in NextRay ambient occlusion and reflections (especially when Screen Space Shaders and Atmospherics are disabled)
 - Fixed the game immediately going Not Responding or crashing if you Alt-Tab or click while starting up from Mod Organizer 2
 - Fixed sun rays and 3D flashlight or campfire volumetric beams being nearly invisible in clear weather when NextRay Volumetric Fog & Lighting is enabled
 - Fixed leftover `00_modded_exes_gamedata.db0` archives in `db/mods` from manual modded EXEs installs breaking grass and spawning it at the center of the map
