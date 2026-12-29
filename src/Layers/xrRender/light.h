@@ -78,6 +78,7 @@ public:
 
 	float virtual_size;
 	float m_spatial_range = 0.f;	// last range written to SpatialComponent->spatial.sphere.R
+	float m_smap_range = 0.f;		// hysteresis-stabilized far plane for shadow projection/cache reuse
 
 #if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_R5)
 	float			falloff;			// precalc to make light equal to zero at light range
