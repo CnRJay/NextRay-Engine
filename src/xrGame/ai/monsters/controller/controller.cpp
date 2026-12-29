@@ -520,12 +520,12 @@ void CController::Die(CObject* who)
 
 void CController::net_Destroy()
 {
-	inherited::net_Destroy();
-
 	FreeFromControl();
 
 	if (m_psy_hit)
 		m_psy_hit->on_death();
+
+	inherited::net_Destroy();
 }
 
 void CController::net_Relcase(CObject* O)
