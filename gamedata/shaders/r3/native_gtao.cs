@@ -62,8 +62,12 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    bool isHud = IsAtmosHudTag(hudMask);
+    float hs = isHud ? max(vSsrExtra.w, 0.15f) : 1.0f;
+
     float2 uv = (float2(fullPix) + 0.5f) * vScreenParams.zw;
     float3 viewPos = ReconstructViewPos(uv, viewZ);
+    viewPos.xy *= hs;
     hfloat3 viewNormal = hfloat3(UnpackGBufNormal(gpos.xy));
     float3 viewVecF = normalize(-viewPos);
     hfloat3 viewVec = hfloat3(viewVecF);
@@ -73,21 +77,20 @@ void main(uint3 id : SV_DispatchThreadID)
     if (nDotV < hfloat(0.0))
         viewNormal = normalize(viewNormal - viewVec * (nDotV - hfloat(0.05)));
 
-    bool isHud = IsAtmosHudTag(hudMask);
     float mtl = UnpackGBufMtl(gpos.w);
     bool isFlora = !isHud && (IsFloraMtl(mtl) || IsAtmosFloraTag(hudMask));
 
     // World-space radius adapts tightly on HUD weapons/hands and keeps grounded self-occlusion on grass/bushes
-    float worldRadius = isHud ? min(vGtaoParams.x * 0.14f, 0.16f) : (isFlora ? vGtaoParams.x * 0.78f : vGtaoParams.x);
-    float projScale = 0.5f * abs(vProjParams.y) * vScreenParams.y;
+    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.78f : vGtaoParams.x);
+    float projScale = 0.5f * (abs(vProjParams.y) / hs) * vScreenParams.y;
     float screenRadiusPx = (worldRadius * projScale) / max(viewZ, 0.15f);
 
     // Clamp screen radius so distant geometry remains crisp and close surfaces stay cache-friendly
-    screenRadiusPx = clamp(screenRadiusPx, 3.0f, isHud ? 42.0f : 96.0f);
+    screenRadiusPx = clamp(screenRadiusPx, 3.0f, isHud ? 24.0f : 96.0f);
     float effWorldRadius = (screenRadiusPx * max(viewZ, 0.15f)) / max(projScale, 1.0f);
     float invFalloffRange = 1.0f / max(effWorldRadius * 0.72f, 1e-4f);
 
-    float4 noise = SampleSTBN(g_STBN, id.xy, uint(vGtaoExtra.w));
+    float4 noise = SampleSTBN(g_STBN, id.xy, isHud ? 0u : uint(vGtaoExtra.w));
 
     uint sliceCount = uint(clamp(vGtaoParams.z, 1.0f, 4.0f));
     uint stepsPerSlice = uint(clamp(vGtaoParams.w, 1.0f, 5.0f));
@@ -166,6 +169,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 if (sampleZ0 < HIZ_SKY_DEPTH - 1.0f)
                 {
                     float3 samplePos0 = ReconstructViewPos(uv0, sampleZ0);
+                    samplePos0.xy *= hs;
                     float3 delta0 = samplePos0 - viewPos;
                     float dist0 = length(delta0);
                     if (dist0 > 1e-4f)
@@ -204,6 +208,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 if (sampleZ1 < HIZ_SKY_DEPTH - 1.0f)
                 {
                     float3 samplePos1 = ReconstructViewPos(uv1, sampleZ1);
+                    samplePos1.xy *= hs;
                     float3 delta1 = samplePos1 - viewPos;
                     float dist1 = length(delta1);
                     if (dist1 > 1e-4f)
@@ -249,10 +254,10 @@ void main(uint3 id : SV_DispatchThreadID)
     // Smooth distance fadeout near maxDist so AO never pops out
     hfloat distFade = hfloat(1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ));
     // Physically grounded AO depth matching SSS/Atmospherics contrast without crushing shaded walls or foliage to black.
-    hfloat intensity = hfloat(vGtaoParams.y) * (isHud ? (hfloat(vGtaoExtra.y) * hfloat(0.85)) : (isFlora ? hfloat(0.85) : hfloat(1.00)));
+    hfloat intensity = hfloat(vGtaoParams.y) * (isHud ? (hfloat(vGtaoExtra.y) * hfloat(0.65)) : (isFlora ? hfloat(0.85) : hfloat(1.00)));
     visibility = lerp(hfloat(1.0), pow(max(visibility, hfloat(1e-4)), max(intensity, hfloat(0.01))), distFade);
     hfloat minOcc = clamp(hfloat(vMisc.w), hfloat(0.14), hfloat(0.45));
-    hfloat occFloor = isHud ? max(minOcc, hfloat(0.30)) : (isFlora ? max(minOcc, hfloat(0.26)) : minOcc);
+    hfloat occFloor = isHud ? max(minOcc, hfloat(0.42)) : (isFlora ? max(minOcc, hfloat(0.26)) : minOcc);
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = float(saturate(visibility));
