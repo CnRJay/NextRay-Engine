@@ -1650,12 +1650,18 @@ void CNativeGraphics::DispatchSSR(ID3D11ShaderResourceView* posSrv, ID3D11Shader
 	const float skyInt = (ps_ssfx_ssr_2.y > 0.05f ? clampr(ps_ssfx_ssr_2.y, 0.2f, 2.5f) : 1.0f) * userInt;
 	const float wpnInt = (ps_ssfx_ssr_2.z > 0.01f ? clampr(ps_ssfx_ssr_2.z, 0.0f, 1.5f) : 0.7f) * userInt;
 	// Keep weapon SSR blend subtle so direct fire/sun specular highlights on gun metal are never overwritten
-	const float maxWpn = (ps_ssfx_ssr_2.w > 0.001f ? clampr(ps_ssfx_ssr_2.w * 0.22f, 0.02f, 0.22f) : 0.04f) * clampr(userInt, 0.0f, 1.25f);
+	const float maxWpn = (ps_ssfx_ssr_2.w > 0.001f ? clampr(ps_ssfx_ssr_2.w * 0.22f, 0.02f, 0.22f) : 0.0f) * clampr(userInt, 0.0f, 1.25f);
 
 	const float maxRough = clampr(ps_r4_native_ssr_max_roughness, 0.1f, 0.95f);
 	const float temporal = (m_ssrHistoryValid && !isSVP) ? 0.82f : 0.0f;
 	const bool underground = (ps_ssfx_is_underground != 0);
 	const float sunLuma = clampr(sunCol.x * 0.2126f + sunCol.y * 0.7152f + sunCol.z * 0.0722f, 0.0f, 2.0f);
+
+	const auto& RV = Device.m_rt_view;
+	const float worldProj11 = _abs(RV.mProject._11);
+	const float hudProj11 = _abs(RV.mProjectHud._11);
+	const float hudViewScale = (worldProj11 > 1e-4f && hudProj11 > 1e-4f)
+		? clampr(worldProj11 / hudProj11, 0.15f, 4.0f) : 1.0f;
 
 	m_cbData.vGtaoExtra.w = float(m_frameCounter & 63u);
 	m_cbData.vSsrParams.set(worldInt, skyInt, wpnInt, maxWpn);
@@ -1664,7 +1670,7 @@ void CNativeGraphics::DispatchSSR(ID3D11ShaderResourceView* posSrv, ID3D11Shader
 	m_cbData.vSsrFog.set(fogNear, 1.0f / _max(fogFar - fogNear, 1.0f), 140.0f, underground ? 1.0f : 0.0f);
 	m_cbData.vSkyColor.set(skyCol.x, skyCol.y, skyCol.z, 1.0f);
 	m_cbData.vFogColorWorld.set(fogCol.x, fogCol.y, fogCol.z, fogFar);
-	m_cbData.vSsrExtra.set(sunLuma, skyRot, 0.0f, 0.0f);
+	m_cbData.vSsrExtra.set(sunLuma, skyRot, 0.0f, hudViewScale);
 	m_cbData.vMisc.set(float(m_hizMipCount), isSVP ? 1.0f : 0.0f, 0.0f, 1.0f);
 	UploadFrameCB();
 
