@@ -36,23 +36,26 @@ float4 main(PSIn i) : SV_Target
         int2 pix = int2(i.pos.xy);
 #ifdef USE_MSAA
         float viewZ = g_Position.Load(pix, 0).z;
-        float3 albedo = g_Diffuse.Load(pix, 0).rgb;
+        float4 gcol = g_Diffuse.Load(pix, 0);
         float3 accum = g_Accumulator.Load(pix, 0).rgb;
 #else
         float viewZ = g_Position.Load(int3(pix, 0)).z;
-        float3 albedo = g_Diffuse.Load(int3(pix, 0)).rgb;
+        float4 gcol = g_Diffuse.Load(int3(pix, 0));
         float3 accum = g_Accumulator.Load(int3(pix, 0)).rgb;
 #endif
         if (viewZ <= 0.001f)
             return float4(1.0f, 1.0f, 1.0f, 1.0f);
 
         float ao = saturate(g_SourceTex.SampleLevel(g_SmpLinear, i.uv, 0.0f).a);
-        float3 coloredAO = MultiBounceAO(ao, albedo);
+        float3 albedoLin = pow(saturate(gcol.rgb), 2.2f);
+        float3 coloredAO = MultiBounceAO(ao, albedoLin);
+        float3 coloredAOSrgb = pow(saturate(coloredAO), 1.0f / 2.2f);
 
-        // Attenuate primarily ambient-lit regions so direct sunlight & bright lamps are not over-darkened
+        // Attenuate primarily diffuse ambient-lit regions so direct lighting & metallic specular highlights stay clean
         float directLum = dot(max(accum, 0.0f), float3(0.3f, 0.59f, 0.11f));
         float ambientWeight = 1.0f / (1.0f + directLum * 0.95f);
-        float3 finalMul = lerp(float3(1.0f, 1.0f, 1.0f), coloredAO, ambientWeight);
+        float specProtect = 1.0f - smoothstep(0.30f, 0.85f, gcol.a) * 0.50f;
+        float3 finalMul = lerp(float3(1.0f, 1.0f, 1.0f), coloredAOSrgb, ambientWeight * specProtect);
         return float4(saturate(finalMul), 1.0f);
     }
 

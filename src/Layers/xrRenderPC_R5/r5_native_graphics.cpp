@@ -963,9 +963,16 @@ void CNativeGraphics::DispatchGTAO(CDx12RenderTarget* posRt, CDx12RenderTarget* 
 	const float minOcc = (ps_ssfx_ao_setup1.w > 0.01f) ? clampr(ps_ssfx_ao_setup1.w, 0.14f, 0.45f) : 0.22f;
 	const float temporal = (m_historyValid && !isSVP) ? 0.52f : 0.0f;
 
+	const auto& RV = Device.m_rt_view;
+	const float worldProj11 = _abs(RV.mProject._11);
+	const float hudProj11 = _abs(RV.mProjectHud._11);
+	const float hudViewScale = (worldProj11 > 1e-4f && hudProj11 > 1e-4f)
+		? clampr(worldProj11 / hudProj11, 0.15f, 4.0f) : 1.0f;
+
 	m_cbData.vHalfScreenParams.set(float(m_halfWidth), float(m_halfHeight), 1.0f / float(m_halfWidth), 1.0f / float(m_halfHeight));
 	m_cbData.vGtaoParams.set(radius, intensity, kSlices[q], kSteps[q]);
 	m_cbData.vGtaoExtra.set(maxDist, hudInt > 0.01f ? hudInt : 0.85f, temporal, float(m_frameCounter & 63u));
+	m_cbData.vSsrExtra.w = hudViewScale;
 	m_cbData.vMisc.set(float(m_hizMipCount), isSVP ? 1.0f : 0.0f, 0.0f, minOcc);
 	const SCbvSlice cb = UploadFrameCB();
 
