@@ -107,7 +107,7 @@ extern ENGINE_API HMONITOR GetStartupMonitor();
 
 namespace
 {
-	void UpdateWindowGeometryR5(HWND hWnd, u32& dwWidth, u32& dwHeight, bool moveWindow)
+	void UpdateWindowGeometryR5(HWND hWnd, u32& dwWidth, u32& dwHeight, bool moveWindow, bool showWindow = true)
 	{
 		HMONITOR mon = GetStartupMonitor();
 		MONITORINFO mi{};
@@ -131,7 +131,7 @@ namespace
 		{
 			dwWidth = psCurrentVidMode[0];
 			dwHeight = psCurrentVidMode[1];
-			if (hWnd && moveWindow)
+			if (hWnd && moveWindow && showWindow)
 			{
 				LONG_PTR exStyle = GetWindowLongPtrA(hWnd, GWL_EXSTYLE);
 				SetWindowLongPtrA(hWnd, GWL_EXSTYLE, (exStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW);
@@ -145,7 +145,8 @@ namespace
 				const int posY = monY + std::max(0, (monH - winH) / 2);
 				SetWindowPos(hWnd, HWND_NOTOPMOST, posX, posY, winW, winH, SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_FRAMECHANGED);
 				ShowWindow(hWnd, SW_SHOWNORMAL);
-				SetForegroundWindow(hWnd);
+				if (Device.b_is_Ready)
+					SetForegroundWindow(hWnd);
 				UpdateWindow(hWnd);
 			}
 		}
@@ -153,7 +154,7 @@ namespace
 		{
 			dwWidth = (g_screenmode == 1) ? static_cast<u32>(monW) : psCurrentVidMode[0];
 			dwHeight = (g_screenmode == 1) ? static_cast<u32>(monH) : psCurrentVidMode[1];
-			if (hWnd && moveWindow)
+			if (hWnd && moveWindow && showWindow)
 			{
 				LONG_PTR exStyle = GetWindowLongPtrA(hWnd, GWL_EXSTYLE);
 				SetWindowLongPtrA(hWnd, GWL_EXSTYLE, (exStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW);
@@ -162,7 +163,8 @@ namespace
 				SetWindowLongPtrA(hWnd, GWL_STYLE, WS_POPUP);
 				SetWindowPos(hWnd, HWND_NOTOPMOST, monX, monY, monW, monH, SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_FRAMECHANGED);
 				ShowWindow(hWnd, SW_SHOWNORMAL);
-				SetForegroundWindow(hWnd);
+				if (Device.b_is_Ready)
+					SetForegroundWindow(hWnd);
 				UpdateWindow(hWnd);
 			}
 		}
@@ -215,7 +217,9 @@ u32 dxRenderDeviceRender::GetCacheStatPolys() { return RCache.stat.polys; }
 
 void dxRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight, float& fWidth_2, float& fHeight_2, bool move_window)
 {
-	UpdateWindowGeometryR5(hWnd, dwWidth, dwHeight, move_window);
+	// Compute backbuffer dimensions without showing the window or stealing focus
+	// while DX12 device, allocator, PSO cache, DXC, and FSR3 initialize.
+	UpdateWindowGeometryR5(hWnd, dwWidth, dwHeight, move_window, false);
 
 	const bool enableDebug = (strstr(Core.Params, "-dx12debug") != nullptr) || (ps_r5_debug_layer != 0);
 	const bool windowed = true;
@@ -242,6 +246,9 @@ void dxRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight, float&
 	CFsr3Manager::Instance().Init(dev.GetDevice());
 
 	HW.CreateDevice(hWnd, move_window);
+
+	// Show and position the window once DX12 initialization has succeeded.
+	UpdateWindowGeometryR5(hWnd, dwWidth, dwHeight, move_window, true);
 
 	dwWidth = dev.GetWidth();
 	dwHeight = dev.GetHeight();

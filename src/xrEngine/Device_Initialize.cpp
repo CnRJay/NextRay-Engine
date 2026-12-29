@@ -69,8 +69,8 @@ PROTECT_API void CRenderDevice::Initialize()
 		SetRect(&rc, 0, 0, 640, 480);
 		AdjustWindowRect(&rc, m_dwWindowStyle, FALSE);
 
-		// Create the render window
-		m_hWnd = CreateWindowEx(WS_EX_TOPMOST,
+		// Create the render window without WS_EX_TOPMOST (Z-order and style are applied later by the renderer)
+		m_hWnd = CreateWindowEx(0,
 		                        wndclass, "S.T.A.L.K.E.R.: Anomaly", m_dwWindowStyle,
 		                        /*rc.left, rc.top, */CW_USEDEFAULT, CW_USEDEFAULT,
 		                        (rc.right - rc.left), (rc.bottom - rc.top), 0L,

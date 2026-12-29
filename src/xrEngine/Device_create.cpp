@@ -234,15 +234,18 @@ PROTECT_API void CRenderDevice::Create()
 	m_rt_view.fHeight_2 = fHeight_2;
 	m_rt_view.fASPECT = float(dwHeight) / float(_max(dwWidth, 1u));
 
-	DisableProcessWindowsGhosting();
+	// DisableProcessWindowsGhosting() is called early in WinMain_impl before creating any windows.
 
 	RECT winRect;
 	GetClientRect(m_hWnd, &winRect);
 	clientWidth = winRect.right;
 	clientHeight = winRect.bottom;
-	MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-	ClipCursor(&winRect);
-	SetActiveWindow(m_hWnd);
+	if (GetForegroundWindow() == m_hWnd)
+	{
+		MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
+		ClipCursor(&winRect);
+		SetActiveWindow(m_hWnd);
+	}
 
 	string_path fname;
 	FS.update_path(fname, "$game_data$", "shaders.xr");

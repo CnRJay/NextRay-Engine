@@ -302,10 +302,22 @@ void CHW::DestroyD3D()
     //	FreeLibrary(hD3D);
 }
 
+namespace
+{
+    struct ResetGuard
+    {
+        bool& f;
+        bool prev;
+        explicit ResetGuard(bool& flag) : f(flag), prev(flag) { f = true; }
+        ~ResetGuard() { f = prev; }
+    };
+}
+
 extern u32 g_screenmode;
 
 void CHW::CreateDevice(HWND hwnd, bool move_window)
 {
+    ResetGuard resetGuard(m_in_reset);
 #if defined(USE_DX10) || defined(USE_DX11)
     m_hWnd = hwnd;
 #endif
@@ -612,6 +624,9 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     }
     R_CHK(hrSC);
 
+    if (m_pFactory && m_hWnd)
+        m_pFactory->MakeWindowAssociation(m_hWnd, DXGI_MWA_NO_ALT_ENTER);
+
     if (sd.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
     {
         IDXGISwapChain2* sc2 = nullptr;
@@ -678,6 +693,15 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 	{
         D3DX10GetFeatureLevel1(pDevice, &pDevice1);
         FeatureLevel = D3D_FEATURE_LEVEL_10_1;
+        if (m_pSwapChain && m_hWnd)
+        {
+            IDXGIFactory* pScFactory = nullptr;
+            if (SUCCEEDED(m_pSwapChain->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&pScFactory))) && pScFactory)
+            {
+                pScFactory->MakeWindowAssociation(m_hWnd, DXGI_MWA_NO_ALT_ENTER);
+                _RELEASE(pScFactory);
+            }
+        }
     }
     pContext1 = pDevice1;
 #endif
@@ -923,6 +947,7 @@ void CHW::NotifySwapChainPresented()
 //////////////////////////////////////////////////////////////////////
 void CHW::Reset(HWND hwnd)
 {
+    ResetGuard resetGuard(m_in_reset);
 #if defined(USE_DX11)
     DXGI_SWAP_CHAIN_DESC1&           cd    = m_ChainDesc;
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC& cd_fs = m_ChainDescFullscreen;
@@ -1239,6 +1264,11 @@ extern void unregister_reshade();
 
 void CHW::OnAppActivate()
 {
+    if (m_in_reset || !Device.b_is_Ready)
+        return;
+
+    ResetGuard resetGuard(m_in_reset);
+
 #if defined(USE_DX11)
     BOOL is_windowed = m_ChainDescFullscreen.Windowed;
 #elif defined(USE_DX10)
@@ -1247,6 +1277,13 @@ void CHW::OnAppActivate()
 
 	if (m_pSwapChain && !is_windowed)
 	{
+        BOOL isCurrentlyFullscreen = FALSE;
+        if (SUCCEEDED(m_pSwapChain->GetFullscreenState(&isCurrentlyFullscreen, nullptr)) && isCurrentlyFullscreen)
+            return;
+
+        if (use_reshade)
+            unregister_reshade();
+
         ShowWindow(m_hWnd, SW_RESTORE);
         m_pSwapChain->SetFullscreenState(TRUE, m_pOutput);
 
@@ -1291,6 +1328,11 @@ void CHW::OnAppActivate()
 
 void CHW::OnAppDeactivate()
 {
+    if (m_in_reset || !Device.b_is_Ready)
+        return;
+
+    ResetGuard resetGuard(m_in_reset);
+
 #if defined(USE_DX11)
     BOOL is_windowed = m_ChainDescFullscreen.Windowed;
 #elif defined(USE_DX10)
@@ -1421,12 +1463,18 @@ void CHW::updateWindowProps(HWND m_hWnd)
         SetWindowLong(m_hWnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
     }
 
-    ShowCursor(FALSE);
-    SetForegroundWindow(m_hWnd);
-    RECT winRect;
-    GetClientRect(m_hWnd, &winRect);
-    MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-    ClipCursor(&winRect);
+    if (Device.b_is_Ready)
+    {
+        SetForegroundWindow(m_hWnd);
+        if (!Device.m_bInDeviceReset && GetForegroundWindow() == m_hWnd)
+        {
+            ShowCursor(FALSE);
+            RECT winRect;
+            GetClientRect(m_hWnd, &winRect);
+            MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
+            ClipCursor(&winRect);
+        }
+    }
 }
 
 

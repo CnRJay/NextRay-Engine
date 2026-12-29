@@ -902,8 +902,11 @@ void Startup()
 #endif
 
 	InitSound1();
+	Device.PumpStartupMessages();
 	execUserScript();
+	Device.PumpStartupMessages();
 	InitSound2();
+	Device.PumpStartupMessages();
 
 #ifndef DEDICATED_SERVER
 	{
@@ -955,6 +958,7 @@ void Startup()
 
 	// Initialize APP
 	Device.Create();
+	Device.PumpStartupMessages();
 
 	LALib.OnCreate();
 	pApp = xr_new<CApplication>();
@@ -962,16 +966,22 @@ void Startup()
 	g_SpatialSpace = xr_new<ISpatial_DB>();
 	g_SpatialSpacePhysic = xr_new<ISpatial_DB>();
 	g_SpatialSpaceLights = xr_new<ISpatial_DB>();
+	Device.PumpStartupMessages();
 
-	// Destroy LOGO
+	// Destroy LOGO (transfer focus to the render window if the splash itself was focused)
+	const bool splashHadFocus = (logoWindow && GetForegroundWindow() == logoWindow);
 	DestroyWindow(logoWindow);
 	logoWindow = NULL;
+	if (splashHadFocus && Device.m_hWnd)
+		SetForegroundWindow(Device.m_hWnd);
 
 	//Discord Rich Presence - Rezy
 	Init_Discord();
+	Device.PumpStartupMessages();
 
 	//Reshade
 	use_reshade = init_reshade();
+	Device.PumpStartupMessages();
 	if (use_reshade)
 		Msg("[ReShade]: Loaded compatibility addon");
 	else
@@ -1355,6 +1365,12 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
     g_dedicated_server = true;
 #endif // DEDICATED_SERVER
 
+#ifndef DEDICATED_SERVER
+	// Prevent Windows DWM from turning the splash or render window into a white
+	// "Not Responding" ghost window during slow MO2 USVFS startup or shader compilation.
+	DisableProcessWindowsGhosting();
+#endif
+
 	// Title window
     logoWindow = CreateDialog(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_STARTUP), 0, logDlgProc);
    
@@ -1440,8 +1456,10 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		Msg("NextRay Engine %s (%s%s, built %s %s)", NEXTRAY_ENGINE_VERSION, buildRenderer, buildProfile, __DATE__, __TIME__);
 	}
 	renderdoc_initialize();
+	Device.PumpStartupMessages();
 
 	InitSettings();
+	Device.PumpStartupMessages();
 	Msg(XRAY_MONOLITH_VERSION);
 
 	{
@@ -1490,6 +1508,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		InitConsole();
 
 		Engine.External.CreateRendererList();
+		Device.PumpStartupMessages();
 
 		LPCSTR benchName = "-batch_benchmark ";
 		if (LPCSTR pBench = strstr(Core.Params, benchName))
@@ -1551,6 +1570,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 #endif
 		//. InitInput ( );
 		Engine.External.Initialize();
+		Device.PumpStartupMessages();
 		Console->Execute("stat_memory_async");
 
 		Startup();

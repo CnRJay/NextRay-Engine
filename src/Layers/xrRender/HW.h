@@ -188,6 +188,7 @@ private:
 	void SelectAdapterAndOutput(HMONITOR hTargetMonitor);
 #endif
 	bool m_move_window;
+	bool m_in_reset = false;
 };
 
 extern ECORE_API CHW HW;
