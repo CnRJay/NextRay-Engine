@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed night grass shifting from dark to bright when looking down at it with NextRay graphics enabled
+- Fixed Wearable Devices watches and wrist PDAs staying unblurred and ignoring night vision when DLSS or FSR scaling is enabled
 - Fixed blurry dark smudges appearing on first-person gun metal and hands in NextRay ambient occlusion and reflections (especially when Screen Space Shaders and Atmospherics are disabled)
 - Fixed the game immediately going Not Responding or crashing if you Alt-Tab or click while starting up from Mod Organizer 2
 - Fixed sun rays and 3D flashlight or campfire volumetric beams being nearly invisible in clear weather when NextRay Volumetric Fog & Lighting is enabled
