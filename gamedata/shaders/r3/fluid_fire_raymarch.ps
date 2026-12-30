@@ -139,8 +139,9 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
     float3 surfPos      = float3(0.0f, 0.0f, 0.0f);
     float3 surfGas      = float3(0.0f, 0.0f, 0.0f);
     float  surfWeight   = 0.0f;
-    float  frontVis     = 1.0f;                     // how much of the nearest flame sheet is still see-through
-    float3 frontShape   = float3(0.0f, 0.0f, 0.0f); // edge-on amount, depth, weight
+    float  skin         = 0.0f;                     // flame skins crossed by this ray, in face-on thicknesses
+    float3 skinPrev     = float3(0.0f, 0.0f, 0.0f);
+    int    skinStep     = -2;
     float3 scrollDir    = isJet ? (jetDir * 4.5f) : float3(0.0f, 2.0f, 0.0f);
 
     bool inEmpty = true;
@@ -196,7 +197,15 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             // Sub-voxel turbulence: ragged tongues finer than the grid, rising with the flame
             float3 np = float3(worldPos.x, worldPos.y - 1.9f * vSimParams.y, worldPos.z) * float3(20.0f, 8.0f, 20.0f);
             float2 warp = float2(FluidNoise3D(np), FluidNoise3D(np + 41.7f)) - 0.5f;
-            uvw.xz = saturate(uvw.xz + warp * vInvGridDim.xz * (2.0f * 2.0f * smoothstep(0.08f, 0.22f, uvw.y)));
+            if (isBarrel)
+            {
+                // Second, finer octave wrinkles the flame skins below grid size
+                float3 np2 = np * 2.3f + 7.3f;
+                warp = warp * 1.8f + (float2(FluidNoise3D(np2), FluidNoise3D(np2 + 23.1f)) - 0.5f) * 0.55f;
+                uvw.xz = saturate(uvw.xz + warp * vInvGridDim.xz * 2.0f);
+            }
+            else
+                uvw.xz = saturate(uvw.xz + warp * vInvGridDim.xz * (2.0f * 2.0f * smoothstep(0.08f, 0.22f, uvw.y)));
         }
         float3 hs = isBarrel ? vInvGridDim.xyz * 0.3f : ho;
         float4 s0 = g_Scalars.SampleLevel(g_SmpLinear, uvw + hs, 0.0f);
@@ -245,6 +254,31 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
         float hx = saturate((tempK - 1030.0f) / (isBarrel ? 560.0f : 430.0f));
         float3 bbColor = float3(1.0f, lerp(0.02f, isBarrel ? 0.42f : 0.52f, pow(hx, 1.15f)), lerp(0.002f, 0.022f, hx * hx * hx))
                        * (lerp(3.2f, 1.7f, hx * hx) * smoothstep(970.0f, 1090.0f, tempK));
+
+        if (isBarrel)
+        {
+            // Distance to the flame's real surfaces: cooling gas, hot core, and where fuel meets air.
+            // Integrating a thin skin along the ray makes edges and folds glow by geometry alone.
+            float4 mixS = float4(s0.y - s0.z * 0.8f, s1.y - s1.z * 0.8f, s2.y - s2.z * 0.8f, s3.y - s3.z * 0.8f);
+            float3 mixG = float3(mixS.x + mixS.y - mixS.z - mixS.w, mixS.x - mixS.y + mixS.z - mixS.w, mixS.x - mixS.y - mixS.z + mixS.w);
+            float invH = 1.0f / (1.2f * voxelSize);
+            float tg = max(length(grad) * invH, 5.0f);
+            float mg = max(length(mixG) * invH, 5.0f);
+            float3 d = float3((tempNorm - 1.0f) / tg, (tempNorm - 1.5f) / tg, dot(mixS, 0.25f) / mg);
+            // Only real, steep surfaces count; faint warm haze does not
+            float2 steep = smoothstep(7.0f, 18.0f, float2(length(grad), length(mixG)) * invH);
+            if (skinStep == s - 1)
+            {
+                float3 e0 = tanh(skinPrev / 0.0048f), e1 = tanh(d / 0.0048f);
+                float3 dd = abs(d - skinPrev);
+                float3 thin = lerp((1.0f - e1 * e1) / 0.0048f, abs(e1 - e0) / max(dd, 1e-6f), step(0.00024f, dd));
+                float hot = smoothstep(0.35f, 0.8f, tempNorm);
+                float add = dot(thin, float3(1.1f * steep.x, 0.3f * steep.x, 1.1f * hot * steep.y)) * 0.5f * ds * cellWeight / max(distanceFade, 0.05f);
+                skin += add * exp(-skin * 0.2f);
+            }
+            skinPrev = d;
+            skinStep = s;
+        }
 
         float sheet = saturate(4.0f * fuel * oxy);
         float sootEmis = 1.2f * soot;
@@ -306,14 +340,6 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
         surfPos    += worldPos * sw;
         surfGas    += float3(fuel, tempNorm, oxy) * sw;
         surfWeight += sw;
-        if (isBarrel)
-        {
-            // Nearer sheets hide farther ones, so folds and overlapping tongues stay readable
-            float fw = frontVis * (1.0f - exp(-emisOptical * ds * 25.0f));
-            float facing = abs(dot(grad, rd)) / max(length(grad), 1e-4f);
-            frontShape += float3(1.0f - facing, tCur, 1.0f) * fw;
-            frontVis   -= fw;
-        }
         transmittance *= stepTrans;
 
         if (transmittance < 0.005f)
@@ -349,7 +375,6 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             {
                 // Curl the strands in both directions so they wander instead of hanging straight
                 float curl = FluidNoise3D(float3(q * float2(6.0f, 8.0f) + 31.0f, vSimParams.y * 1.5f)) - 0.5f;
-                sp.z += frontShape.y / max(frontShape.z, 1e-4f); // each sheet carries its own pattern
                 sp.xy = float2((q.x + bend * 0.14f) * 21.0f, (q.y + curl * 0.04f) * 9.0f);
             }
         }
@@ -376,37 +401,14 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             fireRadiance.g *= 1.0f + 0.9f * outline;
             if (isBarrel)
             {
-                // Even out the body: coral-orange all the way up, with yellow left to the thin strands
-                float hue = fireRadiance.g / max(fireRadiance.r, 1e-4f);
-                hue = 0.09f + (hue - 0.09f) * 0.15f;
-                hue *= lerp(0.65f, 1.35f, strand) * lerp(0.7f, 1.2f, hotPatch);
-                // Broken mid-size tones keep large flames from looking flat; cool tips and thin edges go deep red
-                float mottle = smoothstep(0.42f, 0.58f, FluidFbm3D(sp * float3(0.9f, 1.2f, 1.0f) + 41.0f));
-                float cool = 1.0f - smoothstep(1.0f, 1.45f, surfGas.y / surfWeight);
-                float thin = 1.0f - smoothstep(0.25f, 0.75f, body);
-                // Thin sheets glow where they turn edge-on or fold, and are dim, red and see-through face-on
-                float shape = smoothstep(0.08f, 0.7f, frontShape.x / max(frontShape.z, 1e-4f));
-                hue *= lerp(0.5f, 1.55f, shape);
-                // Broad form: tongues are round, so they fall off to deep red at the sides, and farther ones sit darker
-                float frontT = frontShape.y / max(frontShape.z, 1e-4f);
-                float3 fp = (ro + rd * frontT - vBoxMin.xyz) * invBoxSize;
-                float3 fo = vInvGridDim.xyz * 4.0f;
-                float f0 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo, 0.0f).x;
-                float f1 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo * float3(1.0f, -1.0f, -1.0f), 0.0f).x;
-                float f2 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo * float3(-1.0f, 1.0f, -1.0f), 0.0f).x;
-                float f3 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo * float3(-1.0f, -1.0f, 1.0f), 0.0f).x;
-                float3 fn = float3(f0 + f1 - f2 - f3, f0 - f1 + f2 - f3, f0 - f1 - f2 + f3);
-                float round3D = smoothstep(-0.4f, 0.9f, dot(fn, rd) / (length(fn) + 0.45f));
-                float nearer = saturate(0.5f + (dot(fireBaseWorld - ro, rd) - frontT) * 2.5f);
-                float formLight = round3D * lerp(0.5f, 1.0f, nearer);
-                hue *= lerp(0.25f, 1.5f, formLight);
-                hue *= lerp(0.95f, 1.05f, mottle) * (1.0f - 0.35f * cool) * (1.0f - 0.3f * thin);
-                hue = min(hue, 0.23f);
-                float level = fireRadiance.r * lerp(1.9f, 3.0f, strand);
-                level = lerp(level, smoothstep(0.09f, 0.4f, body) * distanceFade * lerp(1.61f, 2.46f, strand), 0.6f);
-                level *= lerp(0.88f, 1.0f, mottle) * lerp(0.45f, 1.1f, formLight) * lerp(0.65f, 1.15f, shape);
-                flameCover *= lerp(0.75f, 1.0f, max(shape, smoothstep(0.9f, 0.99f, body)));
-                fireRadiance = level * float3(1.0f, hue, 0.006f + 0.06f * hue * hue);
+                // Colour follows how much flame the ray crosses: one skin is a red-orange veil,
+                // edges, folds and overlaps go through orange and yellow towards white
+                float heat = saturate((log2(skin + 1e-3f) - 1.1f) * 0.44f);
+                float hue = 0.068f + 0.56f * pow(max(heat, 1e-4f), 1.5f);
+                hue *= lerp(0.6f, 1.0f, smoothstep(0.95f, 1.4f, surfGas.y / surfWeight)); // cooler tips burn redder
+                float cover = smoothstep(0.3f, 1.0f, skin);
+                fireRadiance = cover * lerp(1.8f, 3.1f, heat) * distanceFade * float3(1.0f, hue, 0.005f + 0.17f * hue * hue);
+                flameCover = cover * 0.95f * distanceFade;
             }
             else
             {
