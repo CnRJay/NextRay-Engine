@@ -37,7 +37,7 @@ void CALifeScheduleRegistry::remove(CSE_ALifeDynamicObject* object, bool no_asse
 	m_smart_runtime.erase(object->ID);
 }
 
-void CALifeScheduleRegistry::update()
+void CALifeScheduleRegistry::update(bool force)
 {
 	if (empty())
 		return;
@@ -52,12 +52,17 @@ void CALifeScheduleRegistry::update()
 	constexpr u32 kHardDeferMs = 500u;
 
 	const u32 total_objects = static_cast<u32>(m_objects.size());
-	const u32 update_limit = _max(m_objects_per_update, u32(1));
-	const float effective_time_limit = (m_objects_per_update < total_objects && m_time_limit > 0.f) ? m_time_limit : 0.f;
+	// Explicit alife():force_update() or full-registry sweeps (e.g. Warfare new-game presim setting
+	// objects_per_update to 65534) must update every scheduled smart terrain and squad without
+	// real-time smart cooldowns or slow-smart early breaks starving offline squads.
+	const bool full_sweep = force || (m_objects_per_update >= total_objects);
+	const u32 update_limit = full_sweep ? _max(m_objects_per_update, total_objects) : _max(m_objects_per_update, u32(1));
+	const u32 scan_limit = full_sweep ? _max(total_objects * 2u + 64u, update_limit) : total_objects;
+	const float effective_time_limit = (!full_sweep && m_time_limit > 0.f) ? m_time_limit : 0.f;
 	u32 scanned = 0;
 	u32 updated = 0;
 
-	while (!m_objects.empty() && scanned < total_objects && updated < update_limit)
+	while (!m_objects.empty() && scanned < scan_limit && updated < update_limit)
 	{
 		if (updated && effective_time_limit > 0.f && m_timer.GetElapsed_sec() >= effective_time_limit)
 			break;
@@ -68,15 +73,21 @@ void CALifeScheduleRegistry::update()
 		++scanned;
 
 		CSE_ALifeSchedulable* const scheduled_object = current->second;
-		if (!scheduled_object || scheduled_object->m_schedule_counter == m_cycle_count)
+		if (!scheduled_object)
 			continue;
+		if (scheduled_object->m_schedule_counter == m_cycle_count)
+		{
+			if (full_sweep)
+				break;
+			continue;
+		}
 
 		scheduled_object->m_schedule_counter = m_cycle_count;
 		CSE_Abstract* const base = scheduled_object->base();
 		const ALife::_OBJECT_ID object_id = base ? base->ID : ALife::_OBJECT_ID(-1);
 		const bool smart_object = base && base->cast_smart_zone();
 
-		if (smart_object)
+		if (smart_object && !full_sweep)
 		{
 			auto runtime = m_smart_runtime.find(object_id);
 			if (runtime != m_smart_runtime.end())
@@ -107,7 +118,7 @@ void CALifeScheduleRegistry::update()
 			}
 		}
 
-		const u64 started_ticks = (smart_object && CPU::qpc_freq) ? CPU::QPC() : 0ull;
+		const u64 started_ticks = (smart_object && !full_sweep && CPU::qpc_freq) ? CPU::QPC() : 0ull;
 		START_PROFILE("ALife/scheduled/update", PROF_CAT(AI))
 			scheduled_object->update();
 		STOP_PROFILE

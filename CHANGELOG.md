@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed Warfare new-game life simulation piling up way too many NPCs on smart terrains by letting forced A-Life updates run every smart terrain and squad without cooldown throttling
 - Fixed night grass shifting from dark to bright when looking down at it with NextRay graphics enabled
 - Fixed Wearable Devices watches and wrist PDAs staying unblurred and ignoring night vision when DLSS or FSR scaling is enabled
 - Fixed blurry dark smudges appearing on first-person gun metal and hands in NextRay ambient occlusion and reflections (especially when Screen Space Shaders and Atmospherics are disabled)

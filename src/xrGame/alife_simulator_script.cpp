@@ -543,7 +543,7 @@ void set_process_time(CALifeSimulator* self, int micro)
 
 void force_update(CALifeSimulator* self)
 {
-	self->update_scheduled(true);
+	self->update_scheduled(true, true);
 }
 
 // demonized: iterate alife objects, functor style

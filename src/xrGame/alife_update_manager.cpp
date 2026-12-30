@@ -102,14 +102,14 @@ void CALifeUpdateManager::update_switch()
 	STOP_PROFILE
 }
 
-void CALifeUpdateManager::update_scheduled(bool init_ef)
+void CALifeUpdateManager::update_scheduled(bool init_ef, bool force)
 {
 	if (init_ef)
 		init_ef_storage();
 
 	START_PROFILE("ALife/scheduled", PROF_CAT(AI))
 		;
-		scheduled().update();
+		scheduled().update(force);
 	STOP_PROFILE
 }
 
