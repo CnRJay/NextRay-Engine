@@ -1165,30 +1165,6 @@ void CRender::RenderSubmit()
 	if (Details)
 		Details->details_clear();
 
-	// 7. 3D Active Item & Cam-Attached HUD UI (3D PDA, detectors, wearable devices, backpack UI)
-	if (CRenderThread::IsOnRenderThread())
-	{
-		{
-			CHudInitializer initializer(true);
-			rmNear();
-			UIRender->Replay(2);
-			rmNormal();
-		}
-		{
-			CHudInitializer initializer(2);
-			rmNear();
-			UIRender->Replay(3);
-			rmNormal();
-		}
-	}
-	else if (g_hud)
-	{
-		if (g_hud->RenderActiveItemUIQuery())
-			GMBase.r_dsgraph_render_hud_ui();
-		if (g_hud->RenderCamAttachedUIQuery())
-			GMBase.r_dsgraph_render_cam_ui();
-	}
-
 	// Restore backbuffer binding for 2D UI/Console/ImGui (keep RCache + CDx12Backend in sync)
 	if (TargetMain)
 	{
@@ -1944,6 +1920,34 @@ void CRender::render_forward()
 		GMBase.r_dsgraph_render_bus_forward();
 
 	// Rain & weather effects are rendered before forward in phase_combine (matches R4 & SSS rain refraction)
+	// Item and camera attachment UI (e.g. Wearable Devices watch & wrist PDA) draws before sorted HUD glass
+	// and the post-processing chain (DoF, LUT, NVG, gasmask) on both native and DLSS/FSR-scaled frames.
+	if (TargetMain && Target == TargetMain)
+	{
+		if (CRenderThread::IsOnRenderThread())
+		{
+			{
+				CHudInitializer initializer(true);
+				rmNear();
+				UIRender->Replay(2);
+				rmNormal();
+			}
+			{
+				CHudInitializer initializer(2);
+				rmNear();
+				UIRender->Replay(3);
+				rmNormal();
+			}
+		}
+		else if (g_hud)
+		{
+			if (g_hud->RenderActiveItemUIQuery())
+				GMBase.r_dsgraph_render_hud_ui();
+			if (g_hud->RenderCamAttachedUIQuery())
+				GMBase.r_dsgraph_render_cam_ui();
+		}
+	}
+
 	// HUD sorted translucents
 	GMBase.r_dsgraph_render_sorted_hud();
 

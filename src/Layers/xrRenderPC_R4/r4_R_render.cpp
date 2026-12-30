@@ -1780,51 +1780,17 @@ void CRender::renderSceneLighting(BOOL bSUN, bool svp, bool preExtracted)
 	if (Details)
 		Details->details_clear();
 
-	const bool scaledHudUi = (TargetMain && Target == TargetMain && TargetMain->IsScaled());
-	static const shared_str s_rtNamePosHudUi(r2_RT_P);
-	if (scaledHudUi)
+	// On dynamically scaled frames (DLSS/FSR), keep display-res backbuffer + rt_upscaled_pos bound
+	// through 2D UI so post-combine display-res shaders (e.g. 3DSS s3ds_scope_late) read stashed marks
+	// at native display resolution; TargetMain->SetActive() restores rt_Position next frame.
+	if (TargetMain && Target == TargetMain && TargetMain->IsScaled())
 	{
-		// On dynamically scaled frames (DLSS/FSR Quality..UltraPerf), the 3D scene rendered into m_scaledDepthDsv
-		// and left display-res HW.secret_pBaseZB uncleared/stale. Clear HW.secret_pBaseZB, ensure display-res
-		// backbuffer + DSV are bound, and bind display-res rt_upscaled_pos to $user$position so 3D HUD/attachment
-		// screens (e.g. Wearable Devices Promin & Vektor wd_ui.s / wd_crt*.s + wd_occlude) pass hardware Z-test,
-		// depth-sort their own layers, and occlude accurately at full native display resolution.
+		static const shared_str s_rtNamePosHudUi(r2_RT_P);
 		const u32 dw = TargetMain->DisplayWidth > 0 ? TargetMain->DisplayWidth : Device.m_rt_view.dwWidth;
 		const u32 dh = TargetMain->DisplayHeight > 0 ? TargetMain->DisplayHeight : Device.m_rt_view.dwHeight;
 		Target->u_setrt(dw, dh, HW.secret_pBaseRT, nullptr, nullptr, HW.secret_pBaseZB);
-		if (HW.secret_pBaseZB)
-			HW.pContext->ClearDepthStencilView(HW.secret_pBaseZB, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
 		if (TargetMain->rt_upscaled_pos && TargetMain->rt_upscaled_pos->pTexture)
 			RCache.override_Texture(s_rtNamePosHudUi, TargetMain->rt_upscaled_pos->pTexture);
-
-		if (preExtracted)
-		{
-			PROF_EVENT("render_hud_replay");
-			{
-				CHudInitializer initializer(true);
-				rmNear();
-				UIRender->Replay(2);
-				rmNormal();
-			}
-			{
-				CHudInitializer initializer(2);
-				rmNear();
-				UIRender->Replay(3);
-				rmNormal();
-			}
-		}
-		else if (g_hud)
-		{
-			PROF_EVENT("render_hud");
-			if (g_hud->RenderActiveItemUIQuery())
-				GMBase.r_dsgraph_render_hud_ui();
-			if (g_hud->RenderCamAttachedUIQuery())
-				GMBase.r_dsgraph_render_cam_ui();
-		}
-
-		// Keep $user$position bound to display-res rt_upscaled_pos through 2D UI so post-combine
-		// display-res shaders (e.g. 3DSS s3ds_scope_late) read stashed marks at display resolution;
-		// TargetMain->SetActive() restores $user$position to rt_Position at the start of the next frame.
 	}
 }
 namespace
@@ -2054,9 +2020,10 @@ void CRender::render_forward()
 		if (busFwd) GMBase.r_dsgraph_render_bus_forward();
 		//g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts (already drawn before render_forward in phase_combine)
 
-		// Item and camera attachment UI draws before the sorted HUD so nearer glass and the post chain cover it
-		// (When DLSS/FSR scales the scene, draw after phase_combine at 100% display resolution instead.)
-		if (TargetMain && Target == TargetMain && !TargetMain->IsScaled())
+		// Item and camera attachment UI (e.g. Wearable Devices watch & wrist PDA) draws in render_forward
+		// before sorted HUD glass and the full post-processing chain (DoF, LUT, NVG, gasmask, upscaler)
+		// even when DLSS/FSR dynamically scales the scene, so DoF blur and NVG filtering apply identically.
+		if (TargetMain && Target == TargetMain)
 		{
 			if (CRenderThread::IsOnRenderThread())
 			{
