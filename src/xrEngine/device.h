@@ -247,6 +247,9 @@ public:
 	CRegistrator<pureFrame> seqFrameMT;
 	CRegistrator<pureDeviceReset> seqDeviceReset;
 	xr_vector<xr_delegate<void()>> seqParallel;
+	// Budgeted FIFO queue for heavy AI level-path A* builds so sudden squad-aggro bursts
+	// spread smoothly across frames instead of stalling a single frame for 100+ ms.
+	xr_deque<xr_delegate<void()>> seqPathBuild;
 
 	// ForserX: Pre-Render sequence
 	xr_vector<xr_delegate<void()>> seqParallelRender;
@@ -688,13 +691,18 @@ public:
 
 	ICF void remove_from_seq_parallel(const xr_delegate<void()>& delegate)
 	{
-		xr_vector<xr_delegate<void()>>::iterator I = std::find(
-			seqParallel.begin(),
-			seqParallel.end(),
-			delegate
+		seqParallel.erase(
+			std::remove(seqParallel.begin(), seqParallel.end(), delegate),
+			seqParallel.end()
 		);
-		if (I != seqParallel.end())
-			seqParallel.erase(I);
+	}
+
+	ICF void remove_from_seq_path_build(const xr_delegate<void()>& delegate)
+	{
+		seqPathBuild.erase(
+			std::remove(seqPathBuild.begin(), seqPathBuild.end(), delegate),
+			seqPathBuild.end()
+		);
 	}
 
 	//AVO: elapsed famed counter (by alpet)
