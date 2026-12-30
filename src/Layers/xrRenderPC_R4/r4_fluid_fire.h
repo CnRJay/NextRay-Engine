@@ -58,7 +58,11 @@ public:
 		const Fmatrix& invViewProj,
 		const Fmatrix& viewProj,
 		const Fvector& camPos,
-		const Fvector& camDir);
+		const Fvector& camDir,
+		bool writeFlameMask);
+
+	// Flame coverage written by the last RenderToScene(writeFlameMask), null if nothing was drawn.
+	ID3D11ShaderResourceView* GetFlameMaskSrv() const { return m_flameMaskValid ? m_flameMaskSrv : nullptr; }
 
 private:
 	// Layout MUST match gamedata/shaders/r3/fluid_fire_common.hlsli (cbuffer FluidFireCB : register(b0)) 1:1
@@ -158,12 +162,12 @@ private:
 		float   skyExposure = 1.0f;
 		float   windShelter = 1.0f;
 		float   envProbeTimer = 0.0f;
+		float   barrelWallRadius = 0.0f; // inner radius of a detected drum, 0 = open fire
+		bool    barrelProbed = false;
 		u32     flags = 0;
 		u32     velCur = 0;
 		u32     scalarCur = 0;
 		bool    active = false;
-		float   barrelWallRadius = 0.0f; // inner radius of a detected drum, 0 = open fire
-		bool    barrelProbed = false;
 		bool    needsClear = true;
 		bool    needsVoxelize = true;
 		bool    resourcesAllocated = false;
@@ -190,6 +194,8 @@ private:
 	bool EnsureShaders();
 	bool EnsureQualityResources(int quality);
 	bool EnsureSlotTextures(u32 slotIdx);
+	bool EnsureFlameMask(u32 width, u32 height);
+	void ReleaseFlameMask();
 	void ReleaseVolumeResources();
 	void ClearSlotTextures(SFluidSlot& slot);
 	void UploadSlotSolidVoxels(SFluidSlot& slot);
@@ -225,6 +231,13 @@ private:
 	STex3D m_phiHat2Tex;
 	STex3D m_curlTex;
 	STex3D m_divergenceTex;
+
+	// Screen-space flame coverage for TAA (R8_UNORM)
+	ID3D11Texture2D*          m_flameMaskTex = nullptr;
+	ID3D11RenderTargetView*   m_flameMaskRtv = nullptr;
+	ID3D11ShaderResourceView* m_flameMaskSrv = nullptr;
+	u32  m_flameMaskW = 0, m_flameMaskH = 0;
+	bool m_flameMaskValid = false;
 
 	// D3D11 Shaders & Pipeline States
 	ID3D11ComputeShader*     m_csSources = nullptr;

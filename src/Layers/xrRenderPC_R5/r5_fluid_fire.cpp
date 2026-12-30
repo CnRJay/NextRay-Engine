@@ -1298,7 +1298,8 @@ void CNativeFluidFire::RenderToScene(
 	const Fmatrix& invViewProj,
 	const Fmatrix& viewProj,
 	const Fvector& camPos,
-	const Fvector& camDir)
+	const Fvector& camDir,
+	xrDX12::CDx12RenderTarget* flameMaskRt)
 {
 	if (!ps_r4_native_graphics || !ps_r4_fluid_fire || m_activeSlotCount == 0 ||
 		!targetRt || !posRt || !tonemapRt || !m_vsRaymarch || !m_psRaymarch)
@@ -1345,7 +1346,8 @@ void CNativeFluidFire::RenderToScene(
 
 	using namespace xrDX12::NativePass;
 	const xrDX12::SDescriptorIndex smp[1] = { SmpLinearClamp() };
-	xrDX12::CDx12RenderTarget* rts[1] = { targetRt };
+	xrDX12::CDx12RenderTarget* rts[2] = { targetRt, flameMaskRt };
+	const u32 rtCount = flameMaskRt ? 2u : 1u;
 
 	const DXGI_FORMAT rtFmt = targetRt->GetFormat();
 	const bool isFp16Target = (rtFmt == DXGI_FORMAT_R16G16B16A16_FLOAT || rtFmt == DXGI_FORMAT_R11G11B10_FLOAT);
@@ -1386,7 +1388,7 @@ void CNativeFluidFire::RenderToScene(
 			SSrvBind::FromRT(tonemapRt),
 			SSrvBind::FromTex3D(slot.solidTex)
 		};
-		DrawFullscreenPS(m_vsRaymarch.get(), m_psRaymarch.get(), cbSlice, {}, rts, 1, nullptr,
+		DrawFullscreenPS(m_vsRaymarch.get(), m_psRaymarch.get(), cbSlice, {}, rts, rtCount, nullptr,
 			width, height, srvs, 4, smp, 1, EBlendMode::BeerLambert);
 	}
 }

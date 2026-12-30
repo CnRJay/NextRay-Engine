@@ -111,6 +111,9 @@ public:
 	void DispatchAndApplyTAA(xrDX12::CDx12RenderTarget* sceneRt, xrDX12::CDx12RenderTarget* posRt,
 		xrDX12::CDx12RenderTarget* mvRt, u32 width, u32 height, bool isSVP, bool seedHistory);
 
+	// Fluid fire coverage for this frame's TAA; borrowed, and dropped once TAA has run.
+	void SetTaaFlameMask(xrDX12::CDx12RenderTarget* rt) { m_taaFlameMaskRt = rt; }
+
 	// Tier 4: Hardware Upscaler Helpers (DLSS 4.5 / FSR 3.1.2 DX12 — works even when r4_native_graphics == 0)
 	void AccumulateUpscalerReactiveDelta(xrDX12::CDx12RenderTarget* preRt, xrDX12::CDx12RenderTarget* postRt,
 		u32 renderW, u32 renderH, float threshold, float scale, float maxCap, bool accumulate);
@@ -234,6 +237,7 @@ private:
 	bool m_contactHistoryValid = false;
 	bool m_ssrHistoryValid = false;
 	bool m_taaHistoryValid = false;
+	xrDX12::CDx12RenderTarget* m_taaFlameMaskRt = nullptr;
 	bool m_cameraCutThisFrame = false;
 
 	u32 m_width = 0;

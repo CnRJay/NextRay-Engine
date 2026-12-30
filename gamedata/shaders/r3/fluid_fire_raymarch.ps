@@ -52,8 +52,11 @@ float3 TonemapAndEncodeFireSDR(float3 c)
     return LinearToSRGB_Fire(1.0f - exp(-c));
 }
 
-float4 main(PSIn i) : SV_Target
+// flameMask: where flame covers the pixel, so TAA keeps the current frame there instead of smearing
+// it. Uses the same blend as the color target, so overlapping fires accumulate.
+float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
 {
+    flameMask = float4(0.0f, 0.0f, 0.0f, 1.0f);
     float distanceFade = saturate(vCameraPos.w);
     if (distanceFade <= 1e-3f)
         discard;
@@ -379,6 +382,8 @@ float4 main(PSIn i) : SV_Target
         }
     }
     accumRadiance += fireRadiance;
+    float flame = smoothstep(0.03f, 0.25f, fireRadiance.r);
+    flameMask = float4(flame, 0.0f, 0.0f, 1.0f - flame);
 
     // Soft warm haze lit by the fire, fading out before the volume border
     if (!isJet && debugView == 0)

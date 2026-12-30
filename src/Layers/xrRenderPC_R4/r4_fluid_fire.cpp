@@ -199,6 +199,7 @@ void CNativeFluidFire::ReleaseVolumeResources()
 	m_phiHat2Tex.Destroy();
 	m_curlTex.Destroy();
 	m_divergenceTex.Destroy();
+	ReleaseFlameMask();
 	m_voxelScratch.clear();
 
 	m_gridW = m_gridH = m_gridD = 0;
@@ -1096,9 +1097,9 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 			sl.simAccum = 0.0f;
 			sl.simTime = 0.0f;
 			sl.envProbeTimer = 0.0f;
-			if (!sl.active || sl.emitterId != em.id)
 			sl.barrelProbed = false;
 			sl.barrelWallRadius = 0.0f;
+			if (!sl.active || sl.emitterId != em.id)
 				sl.fuelMoisture = 0.0f;
 		}
 
@@ -1299,6 +1300,44 @@ void CNativeFluidFire::UpdateSimulation(const Fvector& camPos, float frameDt)
 	m_frameCounter++;
 }
 
+void CNativeFluidFire::ReleaseFlameMask()
+{
+	_RELEASE(m_flameMaskSrv);
+	_RELEASE(m_flameMaskRtv);
+	_RELEASE(m_flameMaskTex);
+	m_flameMaskW = m_flameMaskH = 0;
+	m_flameMaskValid = false;
+}
+
+bool CNativeFluidFire::EnsureFlameMask(u32 width, u32 height)
+{
+	if (m_flameMaskTex && m_flameMaskW == width && m_flameMaskH == height)
+		return true;
+	ReleaseFlameMask();
+	if (!width || !height)
+		return false;
+
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width = width;
+	td.Height = height;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	if (FAILED(HW.pDevice->CreateTexture2D(&td, nullptr, &m_flameMaskTex)) ||
+		FAILED(HW.pDevice->CreateRenderTargetView(m_flameMaskTex, nullptr, &m_flameMaskRtv)) ||
+		FAILED(HW.pDevice->CreateShaderResourceView(m_flameMaskTex, nullptr, &m_flameMaskSrv)))
+	{
+		ReleaseFlameMask();
+		return false;
+	}
+	m_flameMaskW = width;
+	m_flameMaskH = height;
+	return true;
+}
+
 void CNativeFluidFire::RenderToScene(
 	ID3D11RenderTargetView* targetRtv,
 	ID3D11ShaderResourceView* posSrv,
@@ -1309,8 +1348,12 @@ void CNativeFluidFire::RenderToScene(
 	const Fmatrix& invViewProj,
 	const Fmatrix& viewProj,
 	const Fvector& camPos,
-	const Fvector& camDir)
+	const Fvector& camDir,
+	bool writeFlameMask)
 {
+	if (writeFlameMask)
+		m_flameMaskValid = false;
+
 	if (!ps_r4_native_graphics || !ps_r4_fluid_fire || m_activeSlotCount == 0 ||
 		!targetRtv || !posSrv || !tonemapSrv || !m_vsRaymarch || !m_psRaymarch)
 	{
@@ -1365,7 +1408,16 @@ void CNativeFluidFire::RenderToScene(
 	vp.MaxDepth = 1.0f;
 	HW.pContext->RSSetViewports(1, &vp);
 
-	HW.pContext->OMSetRenderTargets(1, &targetRtv, nullptr);
+	// The mask must match the scene target's size and sample count, so MSAA goes without it
+	ID3D11RenderTargetView* rtvs[2] = { targetRtv, nullptr };
+	if (writeFlameMask && !msaa && EnsureFlameMask(width, height))
+	{
+		const FLOAT zero[4] = { 0.f, 0.f, 0.f, 0.f };
+		HW.pContext->ClearRenderTargetView(m_flameMaskRtv, zero);
+		rtvs[1] = m_flameMaskRtv;
+		m_flameMaskValid = true;
+	}
+	HW.pContext->OMSetRenderTargets(rtvs[1] ? 2 : 1, rtvs, nullptr);
 	const FLOAT blendFactor[4] = { 0.f, 0.f, 0.f, 0.f };
 	HW.pContext->OMSetBlendState(m_blendApply, blendFactor, 0xffffffff);
 	HW.pContext->OMSetDepthStencilState(m_dsDisabled, 0);

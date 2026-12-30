@@ -213,6 +213,7 @@ public:
 	ref_rt rt_ssfx_rain_ripples_prev;
 	ref_rt rt_ssfx_pos_special;
 	ref_rt rt_ssfx_prevPos;
+	ref_rt rt_fluid_fire_mask; // flame coverage for TAA (main view only)
 	ref_rt rt_ssfx_terrain_height;
 	ref_rt rt_ssfx_motion_vectors;
 	ref_rt rt_ssfx_taa;

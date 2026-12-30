@@ -1790,11 +1790,12 @@ void CNativeGraphics::DispatchAndApplyTAA(ID3D11ShaderResourceView* sceneSrv, ID
 	{
 		const u32 gx = (m_width + 7u) / 8u;
 		const u32 gy = (m_height + 7u) / 8u;
-		ID3D11ShaderResourceView* srvs[4] = { sceneSrv, m_taaHistorySrv[prevIdx], posSrv, motionVecSrv };
+		ID3D11ShaderResourceView* srvs[5] = { sceneSrv, m_taaHistorySrv[prevIdx], posSrv, motionVecSrv, m_taaFlameMaskSrv };
+		m_taaFlameMaskSrv = nullptr;
 
 		HW.pContext->CSSetShader(msaa ? m_csTaaMsaa : m_csTaa, nullptr, 0);
 		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
-		HW.pContext->CSSetShaderResources(0, 4, srvs);
+		HW.pContext->CSSetShaderResources(0, 5, srvs);
 		HW.pContext->CSSetSamplers(0, 1, &m_smpLinearClamp);
 		HW.pContext->CSSetUnorderedAccessViews(0, 1, &m_taaHistoryUav[curIdx], nullptr);
 		HW.pContext->Dispatch(gx, gy, 1u);

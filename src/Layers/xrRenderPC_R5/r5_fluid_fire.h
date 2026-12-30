@@ -73,7 +73,8 @@ public:
 		const Fmatrix& invViewProj,
 		const Fmatrix& viewProj,
 		const Fvector& camPos,
-		const Fvector& camDir);
+		const Fvector& camDir,
+		xrDX12::CDx12RenderTarget* flameMaskRt);
 
 private:
 	// Layout MUST match gamedata/shaders/r3/fluid_fire_common.hlsli (cbuffer FluidFireCB) 1:1
@@ -145,9 +146,9 @@ private:
 		float   skyExposure = 1.0f;
 		float   windShelter = 1.0f;
 		float   envProbeTimer = 0.0f;
-		u32     flags = 0;
 		float   barrelWallRadius = 0.0f; // inner radius of a detected drum, 0 = open fire
 		bool    barrelProbed = false;
+		u32     flags = 0;
 		u32     velCur = 0;
 		u32     scalarCur = 0;
 		bool    active = false;

@@ -10,6 +10,8 @@ Texture2D<float4>   g_Position      : register(t2);
 Texture2D<float4>   g_MotionVectors : register(t3);
 #endif
 
+Texture2D<float>    g_FlameMask     : register(t4); // fluid fire coverage; unbound (0) when no fire is drawn
+
 SamplerState g_SmpLinear : register(s0);
 
 RWTexture2D<float4> g_TaaOut : register(u0);
@@ -285,6 +287,15 @@ void main(uint3 id : SV_DispatchThreadID)
                 : (0.87f - velDrop)));
 
     float histWeight = saturate(baseWeight - saturate(mvCenter.w * 4.0f));
+
+    // Flames change shape every frame and have no motion vectors, so history only smears them.
+    // Widened by 2 px to also clear pixels a flame edge has just left.
+    float flame = g_FlameMask.Load(int3(pix, 0));
+    flame = max(flame, g_FlameMask.Load(int3(clamp(pix + int2( 2,  0), int2(0, 0), dims - 1), 0)));
+    flame = max(flame, g_FlameMask.Load(int3(clamp(pix + int2(-2,  0), int2(0, 0), dims - 1), 0)));
+    flame = max(flame, g_FlameMask.Load(int3(clamp(pix + int2( 0,  2), int2(0, 0), dims - 1), 0)));
+    flame = max(flame, g_FlameMask.Load(int3(clamp(pix + int2( 0, -2), int2(0, 0), dims - 1), 0)));
+    histWeight *= 1.0f - 0.75f * saturate(flame);
 
     float3 blendedYcc = lerp(yC, clippedYcc, histWeight);
     float3 outRGB = KarisInverse(YCoCgToRGB(blendedYcc));

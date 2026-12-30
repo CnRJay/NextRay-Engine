@@ -109,6 +109,9 @@ public:
 		ID3D11ShaderResourceView* posSrv, ID3D11ShaderResourceView* motionVecSrv,
 		u32 width, u32 height, bool msaa, bool isSVP, bool seedHistory);
 
+	// Fluid fire coverage for this frame's TAA; borrowed, and dropped once TAA has run.
+	void SetTaaFlameMask(ID3D11ShaderResourceView* srv) { m_taaFlameMaskSrv = srv; }
+
 	// Tier 4: Hardware Upscaler Helpers (DLSS 4.5 / FSR 3.1 DX11 — works even when r4_native_graphics == 0)
 	void AccumulateUpscalerReactiveDelta(ID3D11ShaderResourceView* preSrv, ID3D11ShaderResourceView* postSrv,
 		u32 renderW, u32 renderH, float threshold, float scale, float maxCap, bool accumulate);
@@ -191,6 +194,7 @@ private:
 	bool m_contactHistoryValid = false;
 	bool m_ssrHistoryValid = false;
 	bool m_taaHistoryValid = false;
+	ID3D11ShaderResourceView* m_taaFlameMaskSrv = nullptr;
 	bool m_cameraCutThisFrame = false;
 
 	u32 m_width = 0;

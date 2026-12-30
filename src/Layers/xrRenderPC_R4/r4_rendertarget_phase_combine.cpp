@@ -803,6 +803,8 @@ void CRenderTarget::phase_combine()
 		ref_rt& tmRt = (svp_pass && RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
 			? RImplementation.TargetMain->rt_LUM_pool[0]
 			: rt_LUM_pool[0];
+		if (!svp_pass && m_native_gfx)
+			m_native_gfx->SetTaaFlameMask(nullptr);
 		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes() &&
 			rt_Position && tmRt)
 		{
@@ -815,7 +817,9 @@ void CRenderTarget::phase_combine()
 				targetRtv, rt_Position->pTexture->get_SRView(), tmRt->pTexture->get_SRView(),
 				Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight,
 				RImplementation.o.dx10_msaa != 0, RImplementation.o.dx11_hdr10 != 0,
-				invVP, vp, Device.m_rt_view.vCameraPosition, Device.m_rt_view.vCameraDirection);
+				invVP, vp, Device.m_rt_view.vCameraPosition, Device.m_rt_view.vCameraDirection, !svp_pass);
+			if (!svp_pass && m_native_gfx)
+				m_native_gfx->SetTaaFlameMask(fluidFire->GetFlameMaskSrv());
 		}
 	}
 

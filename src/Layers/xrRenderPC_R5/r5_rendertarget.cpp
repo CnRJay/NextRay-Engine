@@ -204,6 +204,8 @@ CRenderTarget::CRenderTarget(u32 w, u32 h, bool mainTarget)
 	createMappedRT(rt_ssfx_volumetric_tmp, r2_RT_ssfx_volumetric_tmp, std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A16B16G16R16F);
 	createMappedRT(rt_ssfx_rain,           r2_RT_ssfx_rain,           std::max(dwWidth / 8, 1u), std::max(dwHeight / 8, 1u), D3DFMT_A8R8G8B8);
 	createMappedRT(rt_ssfx_prevPos,        r2_RT_ssfx_prevPos,        dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
+	if (isMain)
+		createMappedRT(rt_fluid_fire_mask, "$user$fluid_fire_mask",  dwWidth, dwHeight, D3DFMT_L8);
 	if (RImplementation.o.ssfx_special_pos)
 		createMappedRT(rt_ssfx_pos_special, r2_RT_ssfx_pos_special, dwWidth, dwHeight, D3DFMT_A16B16G16R16F);
 

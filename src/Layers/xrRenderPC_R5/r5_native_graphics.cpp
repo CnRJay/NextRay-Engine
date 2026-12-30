@@ -1345,15 +1345,17 @@ void CNativeGraphics::DispatchAndApplyTAA(CDx12RenderTarget* sceneRt, CDx12Rende
 	{
 		const u32 gx = (m_width + 7u) / 8u;
 		const u32 gy = (m_height + 7u) / 8u;
-		SSrvBind srvs[4] = {
+		SSrvBind srvs[5] = {
 			SSrvBind::FromRT(sceneRt),
 			SSrvBind::FromTex2D(m_taaHistoryTex[prevIdx]),
 			SSrvBind::FromRT(posRt),
-			SSrvBind::FromRT(mvRt)
+			SSrvBind::FromRT(mvRt),
+			m_taaFlameMaskRt ? SSrvBind::FromRT(m_taaFlameMaskRt) : SSrvBind::Null()
 		};
+		m_taaFlameMaskRt = nullptr;
 		SUavBind uavs[1] = { SUavBind::FromTex2D(m_taaHistoryTex[curIdx]) };
 		SDescriptorIndex smps[1] = { SmpLinearClamp() };
-		DispatchCS(m_shared->csTaa.get(), cb, {}, srvs, 4, uavs, 1, smps, 1, gx, gy, 1u);
+		DispatchCS(m_shared->csTaa.get(), cb, {}, srvs, 5, uavs, 1, smps, 1, gx, gy, 1u);
 	}
 
 	// Pass 2: AMD FidelityFX RCAS sharpening & write back directly into sceneRt

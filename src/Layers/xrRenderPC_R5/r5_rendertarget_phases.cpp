@@ -2331,6 +2331,8 @@ void CRenderTarget::phase_combine()
 		CNativeFluidFire* fluidFire = !svp_pass
 			? m_fluid_fire
 			: (RImplementation.TargetMain ? RImplementation.TargetMain->m_fluid_fire : nullptr);
+		if (!svp_pass && m_native_gfx)
+			m_native_gfx->SetTaaFlameMask(nullptr);
 		if (!_menu_pp && ps_r4_native_graphics && ps_r4_fluid_fire && fluidFire && fluidFire->HasVisibleVolumes() &&
 			gen0Rt && posRt && lum0Rt)
 		{
@@ -2346,8 +2348,12 @@ void CRenderTarget::phase_combine()
 			if (!svp_pass && m_native_gfx)
 			{
 				const auto& vc = m_native_gfx->GetViewContext();
+				auto* maskRt = rt_fluid_fire_mask ? rtPtr(rt_fluid_fire_mask) : nullptr;
+				if (maskRt)
+					clear_rt_neutral(rt_fluid_fire_mask, 0.0f, 0.0f, 0.0f, 0.0f);
 				fluidFire->RenderToScene(gen0Rt, posRt, lum0Rt, Width, Height,
-					vc.mInvViewProj, vc.mViewProj, vc.vCameraPos, vc.vCameraDir);
+					vc.mInvViewProj, vc.mViewProj, vc.vCameraPos, vc.vCameraDir, maskRt);
+				m_native_gfx->SetTaaFlameMask(maskRt);
 				gen0_dirty = true;
 			}
 			else if (svp_pass)
@@ -2358,7 +2364,7 @@ void CRenderTarget::phase_combine()
 				auto* mainLum0 = (RImplementation.TargetMain && RImplementation.TargetMain->rt_LUM_pool[0])
 					? rtPtr(RImplementation.TargetMain->rt_LUM_pool[0]) : nullptr;
 				fluidFire->RenderToScene(gen0Rt, posRt, mainLum0 ? mainLum0 : lum0Rt, Width, Height,
-					svpInvVP, mFull, GetActiveCamPos(), GetActiveCamDir());
+					svpInvVP, mFull, GetActiveCamPos(), GetActiveCamDir(), nullptr);
 				gen0_dirty = true;
 			}
 		}
