@@ -139,6 +139,8 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
     float3 surfPos      = float3(0.0f, 0.0f, 0.0f);
     float3 surfGas      = float3(0.0f, 0.0f, 0.0f);
     float  surfWeight   = 0.0f;
+    float  frontVis     = 1.0f;                     // how much of the nearest flame sheet is still see-through
+    float3 frontShape   = float3(0.0f, 0.0f, 0.0f); // edge-on amount, depth, weight
     float3 scrollDir    = isJet ? (jetDir * 4.5f) : float3(0.0f, 2.0f, 0.0f);
 
     bool inEmpty = true;
@@ -196,10 +198,14 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             float2 warp = float2(FluidNoise3D(np), FluidNoise3D(np + 41.7f)) - 0.5f;
             uvw.xz = saturate(uvw.xz + warp * vInvGridDim.xz * (2.0f * 2.0f * smoothstep(0.08f, 0.22f, uvw.y)));
         }
-        sc = 0.25f * (g_Scalars.SampleLevel(g_SmpLinear, uvw + ho, 0.0f)
-                    + g_Scalars.SampleLevel(g_SmpLinear, uvw + ho * float3(1.0f, -1.0f, -1.0f), 0.0f)
-                    + g_Scalars.SampleLevel(g_SmpLinear, uvw + ho * float3(-1.0f, 1.0f, -1.0f), 0.0f)
-                    + g_Scalars.SampleLevel(g_SmpLinear, uvw + ho * float3(-1.0f, -1.0f, 1.0f), 0.0f));
+        float3 hs = isBarrel ? vInvGridDim.xyz * 0.3f : ho;
+        float4 s0 = g_Scalars.SampleLevel(g_SmpLinear, uvw + hs, 0.0f);
+        float4 s1 = g_Scalars.SampleLevel(g_SmpLinear, uvw + hs * float3(1.0f, -1.0f, -1.0f), 0.0f);
+        float4 s2 = g_Scalars.SampleLevel(g_SmpLinear, uvw + hs * float3(-1.0f, 1.0f, -1.0f), 0.0f);
+        float4 s3 = g_Scalars.SampleLevel(g_SmpLinear, uvw + hs * float3(-1.0f, -1.0f, 1.0f), 0.0f);
+        // The same taps give the direction the flame surface faces
+        float3 grad = float3(s0.x + s1.x - s2.x - s3.x, s0.x - s1.x + s2.x - s3.x, s0.x - s1.x - s2.x + s3.x);
+        sc = 0.25f * (s0 + s1 + s2 + s3);
         tempNorm = max(sc.x, 0.0f);
         fuel     = max(sc.y, 0.0f);
         oxy      = saturate(sc.z);
@@ -300,6 +306,14 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
         surfPos    += worldPos * sw;
         surfGas    += float3(fuel, tempNorm, oxy) * sw;
         surfWeight += sw;
+        if (isBarrel)
+        {
+            // Nearer sheets hide farther ones, so folds and overlapping tongues stay readable
+            float fw = frontVis * (1.0f - exp(-emisOptical * ds * 25.0f));
+            float facing = abs(dot(grad, rd)) / max(length(grad), 1e-4f);
+            frontShape += float3(1.0f - facing, tCur, 1.0f) * fw;
+            frontVis   -= fw;
+        }
         transmittance *= stepTrans;
 
         if (transmittance < 0.005f)
@@ -335,6 +349,7 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             {
                 // Curl the strands in both directions so they wander instead of hanging straight
                 float curl = FluidNoise3D(float3(q * float2(6.0f, 8.0f) + 31.0f, vSimParams.y * 1.5f)) - 0.5f;
+                sp.z += frontShape.y / max(frontShape.z, 1e-4f); // each sheet carries its own pattern
                 sp.xy = float2((q.x + bend * 0.14f) * 21.0f, (q.y + curl * 0.04f) * 9.0f);
             }
         }
@@ -345,7 +360,7 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
         float strand = pow(max(max(ridgeA, ridgeB * (isBarrel ? 0.65f : 0.9f)), 1e-4f), isBarrel ? 2.4f : 2.0f);
 
         if (isBarrel)
-            strand *= lerp(0.25f, 1.0f, hotPatch) * lerp(0.8f, 1.0f, smoothstep(1.0f, 1.45f, surfGas.y / surfWeight)); // the cooler upper flame is smoother
+            strand *= lerp(0.75f, 1.0f, hotPatch) * lerp(0.8f, 1.0f, smoothstep(1.0f, 1.45f, surfGas.y / surfWeight)); // the cooler upper flame is smoother
 
         if (vPassParams.x < 0.5f && !isJet && debugView == 0)
         {
@@ -365,9 +380,32 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
                 float hue = fireRadiance.g / max(fireRadiance.r, 1e-4f);
                 hue = 0.09f + (hue - 0.09f) * 0.15f;
                 hue *= lerp(0.5f, 1.6f, strand) * lerp(0.7f, 1.2f, hotPatch);
+                // Broken mid-size tones keep large flames from looking flat; cool tips and thin edges go deep red
+                float mottle = smoothstep(0.42f, 0.58f, FluidFbm3D(sp * float3(0.9f, 1.2f, 1.0f) + 41.0f));
+                float cool = 1.0f - smoothstep(1.0f, 1.45f, surfGas.y / surfWeight);
+                float thin = 1.0f - smoothstep(0.25f, 0.75f, body);
+                // Thin sheets glow where they turn edge-on or fold, and are dim, red and see-through face-on
+                float shape = smoothstep(0.08f, 0.7f, frontShape.x / max(frontShape.z, 1e-4f));
+                hue *= lerp(0.4f, 1.8f, shape);
+                // Broad form: tongues are round, so they fall off to deep red at the sides, and farther ones sit darker
+                float frontT = frontShape.y / max(frontShape.z, 1e-4f);
+                float3 fp = (ro + rd * frontT - vBoxMin.xyz) * invBoxSize;
+                float3 fo = vInvGridDim.xyz * 4.0f;
+                float f0 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo, 0.0f).x;
+                float f1 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo * float3(1.0f, -1.0f, -1.0f), 0.0f).x;
+                float f2 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo * float3(-1.0f, 1.0f, -1.0f), 0.0f).x;
+                float f3 = g_Scalars.SampleLevel(g_SmpLinear, fp + fo * float3(-1.0f, -1.0f, 1.0f), 0.0f).x;
+                float3 fn = float3(f0 + f1 - f2 - f3, f0 - f1 + f2 - f3, f0 - f1 - f2 + f3);
+                float round3D = smoothstep(-0.4f, 0.9f, dot(fn, rd) / (length(fn) + 0.45f));
+                float nearer = saturate(0.5f + (dot(fireBaseWorld - ro, rd) - frontT) * 2.5f);
+                float formLight = round3D * lerp(0.5f, 1.0f, nearer);
+                hue *= lerp(0.2f, 1.65f, formLight);
+                hue *= lerp(0.8f, 1.25f, mottle) * (1.0f - 0.35f * cool) * (1.0f - 0.3f * thin);
                 hue = min(hue, 0.27f);
                 float level = fireRadiance.r * lerp(1.9f, 3.0f, strand);
                 level = lerp(level, smoothstep(0.09f, 0.4f, body) * distanceFade * lerp(1.61f, 2.46f, strand), 0.6f);
+                level *= lerp(0.88f, 1.0f, mottle) * lerp(0.4f, 1.12f, formLight) * lerp(0.55f, 1.2f, shape);
+                flameCover *= lerp(0.55f, 1.0f, max(shape, smoothstep(0.9f, 0.99f, body)));
                 fireRadiance = level * float3(1.0f, hue, 0.006f + 0.06f * hue * hue);
             }
             else
