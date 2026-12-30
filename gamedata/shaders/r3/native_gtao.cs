@@ -54,22 +54,25 @@ void main(uint3 id : SV_DispatchThreadID)
     bool isHud = IsAtmosHudTag(hudMask);
     float hs = isHud ? max(vSsrExtra.w, 0.15f) : 1.0f;
 
+    float mtl = UnpackGBufMtl(gpos.w);
+    bool isFlora = !isHud && (IsFloraMtl(mtl) || IsAtmosFloraTag(hudMask));
+
     float2 uv = (float2(fullPix) + 0.5f) * vScreenParams.zw;
     float3 viewPos = ReconstructViewPos(uv, viewZ);
     viewPos.xy *= hs;
-    float3 viewNormal = UnpackGBufNormal(gpos.xy);
     float3 viewVec = normalize(-viewPos);
+    // Align flora AO normal with viewVec (matching Atmospherics atmos_ao_flora.h) because grass blades
+    // store the terrain up-normal: using terrain-up crushes grazing horizon grass dark and pops it bright
+    // whenever the player pitches down to look at the grass.
+    float3 viewNormal = isFlora ? viewVec : UnpackGBufNormal(gpos.xy);
 
-    // Ensure normal faces camera slightly to prevent self-occlusion on grazing/two-sided foliage
+    // Ensure normal faces camera slightly to prevent self-occlusion on grazing/two-sided surfaces
     float nDotV = dot(viewNormal, viewVec);
     if (nDotV < 0.0f)
         viewNormal = normalize(viewNormal - viewVec * (nDotV - 0.05f));
 
-    float mtl = UnpackGBufMtl(gpos.w);
-    bool isFlora = !isHud && (IsFloraMtl(mtl) || IsAtmosFloraTag(hudMask));
-
     // World-space radius adapts tightly on HUD weapons/hands and keeps grounded self-occlusion on grass/bushes
-    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.78f : vGtaoParams.x);
+    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.45f : vGtaoParams.x);
     float projScale = 0.5f * (abs(vProjParams.y) / hs) * vScreenParams.y;
     float screenRadiusPx = (worldRadius * projScale) / max(viewZ, 0.15f);
 
@@ -126,7 +129,8 @@ void main(uint3 id : SV_DispatchThreadID)
             float s = (float(step) + noise.y) / float(stepsPerSlice);
             // Quadratic distribution gives extra precision right in tight contact crevices
             float stepPx = max(s * s * screenRadiusPx, 1.5f);
-            float mip = clamp(floor(log2(max(stepPx, 1.0f))) - 1.0f, 0.0f, min(maxMip, 4.0f));
+            float mipCap = isFlora ? 1.0f : 4.0f;
+            float mip = clamp(floor(log2(max(stepPx, 1.0f))) - 1.0f, 0.0f, min(maxMip, mipCap));
 
             float2 uvOffset = omega * (stepPx * vScreenParams.zw);
 
@@ -154,7 +158,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     sampleZ0 = g_HiZ.SampleLevel(g_SmpPoint, uv0, mip).x;
                 }
 
-                if (sampleZ0 < HIZ_SKY_DEPTH - 1.0f)
+                if (sampleZ0 < HIZ_SKY_THRESHOLD)
                 {
                     float3 samplePos0 = ReconstructViewPos(uv0, sampleZ0);
                     samplePos0.xy *= hs;
@@ -193,7 +197,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     sampleZ1 = g_HiZ.SampleLevel(g_SmpPoint, uv1, mip).x;
                 }
 
-                if (sampleZ1 < HIZ_SKY_DEPTH - 1.0f)
+                if (sampleZ1 < HIZ_SKY_THRESHOLD)
                 {
                     float3 samplePos1 = ReconstructViewPos(uv1, sampleZ1);
                     samplePos1.xy *= hs;
@@ -241,10 +245,10 @@ void main(uint3 id : SV_DispatchThreadID)
     // Smooth distance fadeout near maxDist so AO never pops out
     float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
     // Physically grounded AO depth matching SSS/Atmospherics contrast without crushing shaded walls or foliage to black.
-    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.85f : 1.00f));
+    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.50f : 1.00f));
     visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
     float minOcc = clamp(vMisc.w, 0.14f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.26f) : minOcc);
+    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.42f) : minOcc);
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = saturate(visibility);

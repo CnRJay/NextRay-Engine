@@ -136,7 +136,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // never overwrites adjacent world pixels; avoids LoadMV inside loop for distant world pixels).
     float bestDepth = centerDepth;
     int2 bestPix = pix;
-    int skyCount = (bestDepth >= HIZ_SKY_DEPTH - 1.0f) ? 1 : 0;
+    int skyCount = (bestDepth >= HIZ_SKY_THRESHOLD) ? 1 : 0;
 
     [unroll]
     for (int oy = -1; oy <= 1; ++oy)
@@ -148,7 +148,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 continue;
             int2 np = clamp(pix + int2(ox, oy), int2(0, 0), dims - 1);
             float nz = LoadDepth(np);
-            if (nz >= HIZ_SKY_DEPTH - 1.0f)
+            if (nz >= HIZ_SKY_THRESHOLD)
                 skyCount++;
             if (nz < bestDepth)
             {
@@ -167,13 +167,13 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 vel = mvDilated.xy;
     bool isHud = centerIsHud;
     bool isSkinned = (!isHud) && ((abs(mvCenter.z + 0.7f) < 0.05f) || (abs(mvDilated.z + 0.7f) < 0.05f));
-    bool isPureSky = (!isHud) && (centerDepth >= HIZ_SKY_DEPTH - 1.0f) && (skyCount == 9);
+    bool isPureSky = (!isHud) && (centerDepth >= HIZ_SKY_THRESHOLD) && (skyCount == 9);
     bool skyBorder = (!isHud) && (skyCount > 0 && skyCount < 9);
 
     // Camera-reprojection fallback ONLY when motion vector is empty (e.g. sky / un-MV'd geometry).
     if (!isHud && !isSkinned && dot(vel, vel) < 1e-10f)
     {
-        float reprojectZ = (centerDepth < HIZ_SKY_DEPTH - 1.0f) ? centerDepth : 2000.0f;
+        float reprojectZ = (centerDepth < HIZ_SKY_THRESHOLD) ? centerDepth : 2000.0f;
         float3 viewPos = ReconstructViewPos(uv, reprojectZ);
         float3 worldPos = mul(float4(viewPos, 1.0f), mInvView).xyz;
         float4 prevClip = mul(float4(worldPos, 1.0f), mPrevViewProj);

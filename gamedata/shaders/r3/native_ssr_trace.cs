@@ -258,7 +258,7 @@ void main(uint3 id : SV_DispatchThreadID)
     bool isTerrain = (abs(mtl - 1.311828f) <= 0.030f) || IsSsfxTerrainTag(hudMask);
     bool isAtmosPbrTerrain = (abs(mtl * (31.0f / 1.333333f) - 30.0f) < 0.25f);
     bool isAtmosCloth = (!isTerrain && !isFlora && IsAtmosPbrWorldOrHud(mtl, isHud) && AtmosPbrCloth(gcol));
-    if (isAtmosCloth)
+    if (isFlora || isAtmosCloth)
     {
         g_SsrRaw[id.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         g_SsrMeta[id.xy] = float4(0.0f, 1.0f, 0.0f, 0.0f);
@@ -545,7 +545,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
             float sampleHud = g_MotionVectors.Load(int3(samplePix, 0)).b;
 #endif
-            bool validOccluder = (sampleZ < HIZ_SKY_DEPTH - 1.0f) && !IsAtmosHudTag(sampleHud);
+            bool validOccluder = (sampleZ < HIZ_SKY_THRESHOLD) && !IsAtmosHudTag(sampleHud);
             float prevZ = 1.0f / max(startInvZ + deltaInvZ * prevT, 1e-5f);
             float stepZSpan = abs(curZ - prevZ);
             float thickness = (isPuddle ? 0.20f : 0.16f) + sampleZ * 0.045f + stepZSpan * 0.25f;
@@ -584,7 +584,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
                 float refHud = g_MotionVectors.Load(int3(refPix, 0)).b;
 #endif
-                if (refZ < HIZ_SKY_DEPTH - 1.0f && !IsAtmosHudTag(refHud) && abs(refZRay - refZ) < thickness * 1.4f)
+                if (refZ < HIZ_SKY_THRESHOLD && !IsAtmosHudTag(refHud) && abs(refZRay - refZ) < thickness * 1.4f)
                 {
                     // World-Y plane guard on puddles and wet horizontal roads: reject impossible below-surface self-intersections
                     bool aboveWater = true;

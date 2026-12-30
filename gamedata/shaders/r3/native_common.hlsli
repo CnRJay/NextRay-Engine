@@ -32,7 +32,8 @@ cbuffer NativeFrameCB : register(b0)
 
 static const float NATIVE_PI = 3.14159265359f;
 static const float NATIVE_HALF_PI = 1.57079632679f;
-static const float HIZ_SKY_DEPTH = 65000.0f;
+static const float HIZ_SKY_DEPTH = 64000.0f;     // Exact in IEEE-754 FP16 (2000 * 32)
+static const float HIZ_SKY_THRESHOLD = 60000.0f; // Safe FP16 sky sentinel threshold (far beyond any level zFar)
 
 float3 UnpackGBufNormal(float2 enc)
 {
