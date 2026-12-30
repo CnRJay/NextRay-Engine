@@ -130,16 +130,18 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             // Campfire / Burning Barrel Fuel & Ember Bed Emitter
             float rXZ        = length(localM.xz);
-            float bedRadius  = isBarrel ? (emitRadius * 0.80f) : emitRadius;
+            float bedRadius  = isBarrel ? (emitRadius * 0.7f) : (emitRadius * 1.2f);
             float bedHeight  = isBarrel ? 0.22f : 0.18f;
             float bedCenterY = isBarrel ? 0.16f : 0.10f;
 
             if (intensity > 0.005f && localM.y < bedCenterY + bedHeight * 2.2f && rXZ < bedRadius * 1.45f)
             {
-                float3 nPos = float3(localM.x * 7.5f, localM.y * 5.4f - t * 2.65f, localM.z * 7.5f)
-                            + float3(seed * 17.3f, 0.0f, seed * 31.7f);
+                float3 nPos = float3(localM.x * 15.0f, localM.y * 7.5f - t * 3.0f, localM.z * 15.0f)
+                            + float3(seed * 17.3f, t * 0.6f, seed * 31.7f);
                 float turb = FluidFbm3D(nPos);
-                float filament = pow(max(saturate(turb * 1.18f), 1e-6f), 1.45f);
+                float filament = smoothstep(0.45f, 0.61f, turb);
+                // Whole-fire puffing at ~2.2 Hz
+                float puff = 1.0f + 0.35f * sin(t * 13.8f + seed * 6.28f + sin(t * 3.1f) * 1.3f);
 
                 float angle = atan2(localM.z, localM.x) + seed * 6.28318f;
                 float logLobes = 0.78f + 0.22f * sin(angle * 3.0f + sin(t * 1.4f + seed) * 0.45f)
@@ -147,36 +149,41 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
                 float radialNorm = rXZ / max(bedRadius * logLobes, 0.08f);
                 float radialMask = saturate(1.0f - radialNorm * radialNorm);
-                radialMask = radialMask * radialMask;
+                radialMask = pow(max(radialMask, 1e-5f), 0.6f);
 
                 float dy = (localM.y - bedCenterY) / max(bedHeight, 0.05f);
-                float vertMask = exp(-dy * dy * 2.9f) * smoothstep(0.015f, 0.060f, localM.y);
+                float vertMask = (isBarrel ? 1.1f : 1.0f) * exp(-dy * dy * 2.9f) * smoothstep(0.015f, 0.060f, localM.y);
 
-                float flicker  = 0.60f + 0.82f * filament;
+                float flicker  = (0.06f + 1.25f * filament) * puff;
                 float emitMask = radialMask * vertMask * flicker * intensity * dryFactor;
 
                 if (emitMask > 1e-4f)
                 {
-                    float fuelInject = emitMask * 16.5f * dt;
-                    fuel = min(fuel + fuelInject, 2.4f);
+                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), 2.0f) * 12.0f * dt;
+                    fuel = min(fuel + fuelInject, 1.5f);
+                    oxy *= exp(-5.0f * emitMask * dt); // wood gas displaces air
 
                     // Wetter fuel burns cooler and dimmer (exact dt-invariant exponential approach)
                     float wetTempScale  = 1.0f - 0.34f * moisture;
-                    float targetBedTemp = (1.22f + 0.64f * filament) * intensity * wetTempScale;
+                    float targetBedTemp = (1.55f + 0.75f * filament) * intensity * wetTempScale;
                     float tempAlpha     = 1.0f - exp(-22.0f * emitMask * dt);
                     temp = max(temp, lerp(temp, targetBedTemp, tempAlpha));
 
                     float swirlAngle = angle + 1.5707963f;
                     float swirlMag   = (turb - 0.5f) * 1.05f * emitMask;
-                    vel.x += cos(swirlAngle) * swirlMag * dt * 8.5f;
-                    vel.z += sin(swirlAngle) * swirlMag * dt * 8.5f;
-                    vel.y += (0.58f + 1.05f * filament) * emitMask * dt * 6.8f;
+                    // Random sideways kicks tear the flame into tongues; faded out for wet, weak fires
+                    float kick = 11.0f * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
+                    float kickX = (FluidNoise3D(nPos * 0.6f + 31.0f) - 0.5f) * kick;
+                    float kickZ = (FluidNoise3D(nPos * 0.6f + 77.0f) - 0.5f) * kick;
+                    vel.x += cos(swirlAngle) * swirlMag * dt * 8.5f + kickX;
+                    vel.z += sin(swirlAngle) * swirlMag * dt * 8.5f + kickZ;
+                    vel.y += (0.58f + 1.05f * filament) * emitMask * dt * 5.0f;
                 }
             }
         }
 
         // Boussinesq Thermal Buoyancy applied cleanly to bottom Y-face v(i, j-1/2, k)
-        float buoyancy = vSimParams.w;
+        float buoyancy = vSimParams.w * 0.82f; // look tuning at r4_fluid_fire_buoyancy default
         float4 scBelow = SanitizeFinite4(LoadClamped4(g_ScalarIn, id - int3(0, 1, 0), dim), float4(0.0f, 0.0f, 1.0f, 0.0f));
         float tempFaceY = solidD ? temp : 0.5f * (temp + max(scBelow.x, 0.0f));
         float sootFaceY = solidD ? soot : 0.5f * (soot + max(scBelow.w, 0.0f));
@@ -251,7 +258,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float thermalExpansion = (burn / max(dt, 1e-4f)) * expansionScale;
 
     // Stefan-Boltzmann Radiative (T^4) + Convective Cooling (exact dt scaling)
-    float radCoeff  = vCombustParams.z;
+    float radCoeff  = vCombustParams.z * 2.6f;
     float convCoeff = vCombustParams.w;
 
     float tempK_k = (FLUID_T_AMBIENT + temp * FLUID_T_SCALE) * 0.001f;

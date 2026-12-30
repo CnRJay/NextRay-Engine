@@ -36,7 +36,7 @@ float3 ComputeConfinementAccel(Texture3D<float4> curlTex, Texture3D<float> solid
                    * smoothstep(0.02f, 0.10f, uvw.y)
                    * smoothstep(0.04f, 0.14f, 1.0f - uvw.y);
 
-    float3 fConf = vSimParams.z * vGridDim.w * cross(N, curlC.xyz) * edgeFade;
+    float3 fConf = vSimParams.z * 1.39f * vGridDim.w * cross(N, curlC.xyz) * edgeFade;
     float fLen = length(fConf);
     if (fLen > 35.0f)
         fConf *= (35.0f / fLen);
