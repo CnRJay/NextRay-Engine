@@ -203,7 +203,12 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
                 // Second, finer octave wrinkles the flame skins below grid size
                 float3 np2 = np * 2.3f + 7.3f;
                 float calm = smoothstep(0.25f, 0.6f, uvw.y); // tongues get smoother as they rise
-                warp = warp * lerp(1.5f, 0.6f, calm) + (float2(FluidNoise3D(np2), FluidNoise3D(np2 + 23.1f)) - 0.5f) * lerp(0.4f, 0.030f, calm);
+                warp = warp * lerp(1.74f, 0.6f, calm) + (float2(FluidNoise3D(np2), FluidNoise3D(np2 + 23.1f)) - 0.5f) * lerp(0.25f, 0.03f, calm);
+                if (calm < 0.95f)
+                {
+                    float3 np3 = np2 * 2.1f + 11.9f;
+                    warp += (float2(FluidNoise3D(np3), FluidNoise3D(np3 + 19.7f)) - 0.5f) * (0.21f * (1.0f - calm));
+                }
                 uvw.xz = saturate(uvw.xz + warp * vInvGridDim.xz * 2.0f);
             }
             else
@@ -266,19 +271,28 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             float invH = 1.0f / (1.2f * voxelSize);
             float tg = max(length(grad) * invH, 5.0f);
             float mg = max(length(mixG) * invH, 5.0f);
-            float3 d = float3((tempNorm - 1.0f) / tg, (tempNorm - 1.5f) / tg, dot(mixS, 0.25f) / mg);
+            float3 d = float3((tempNorm - 0.92f) / tg, (tempNorm - 1.5f) / tg, dot(mixS, 0.25f) / mg);
             // Only real, steep surfaces count; faint warm haze does not
             float2 steep = smoothstep(5.0f, 14.0f, float2(length(grad), length(mixG)) * invH);
             if (skinStep == s - 1)
             {
-                float3 e0 = tanh(skinPrev / 0.0048f), e1 = tanh(d / 0.0048f);
+                // tanh overflows to NaN on large inputs, so clamp them
+                float3 e0 = tanh(clamp(skinPrev / 0.0025f, -20.0f, 20.0f)), e1 = tanh(clamp(d / 0.0025f, -20.0f, 20.0f));
                 float3 dd = abs(d - skinPrev);
-                float3 thin = lerp((1.0f - e1 * e1) / 0.0048f, abs(e1 - e0) / max(dd, 1e-6f), step(0.00024f, dd));
+                float3 thin = lerp((1.0f - e1 * e1) / 0.0025f, abs(e1 - e0) / max(dd, 1e-6f), step(0.000125f, dd));
                 float hot = smoothstep(0.35f, 0.8f, tempNorm);
                 float add = dot(thin, float3(1.1f * steep.x, 0.3f * steep.x, 1.1f * hot * steep.y)) * 0.5f * ds * cellWeight / max(distanceFade, 0.05f);
-                skin += add * exp(-skin * 0.2f);
+                if (add > 1e-3f)
+                {
+                    // Fuel never burns evenly: hot patches sit beside dull red ones and ride up with the flow
+                    float patch = FluidNoise3D(float3(worldPos.x, (worldPos.y - 1.24f * vSimParams.y) * 0.54f, worldPos.z) * 9.0f + vPassParams.w * 13.0f);
+                    add *= lerp(0.1f, 3.4f, smoothstep(0.3f, 0.7f, patch));
+                    // The light comes from hot soot, steeply brighter with temperature
+                    add *= 1.5f * pow(saturate(soot * 5.0f) + 0.02f, 0.56f) * min(exp(0.6f * (tempNorm - 1.18f)), 4.0f);
+                    skin += add * exp(-skin * 0.17f);
+                }
             }
-            veil += max(smoothstep(0.92f, 1.12f, tempNorm), smoothstep(-0.25f, 0.08f, dot(mixS, 0.25f)) * smoothstep(0.55f, 0.88f, tempNorm)) * 38.0f * ds * cellWeight / max(distanceFade, 0.05f);
+            veil += max(smoothstep(0.92f, 1.12f, tempNorm), smoothstep(-0.25f, 0.08f, dot(mixS, 0.25f)) * smoothstep(0.55f, 0.88f, tempNorm)) * 27.0f * ds * cellWeight / max(distanceFade, 0.05f);
             skinPrev = d;
             skinStep = s;
         }
@@ -406,12 +420,12 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
             {
                 // Colour follows how much flame the ray crosses: one skin is a red-orange veil,
                 // edges, folds and overlaps go through orange and yellow towards white
-                float heat = saturate((log2(skin + 1e-3f) - 1.05f) * 0.44f);
-                float hue = 0.07f + 0.58f * pow(max(heat, 1e-4f), 1.45f);
+                float heat = saturate((log2(skin + 1e-3f) - 1.5f) * 0.414f);
+                float hue = 0.077f + 0.72f * pow(max(heat, 1e-4f), 2.0f);
                 hue *= lerp(0.7f, 1.0f, smoothstep(0.95f, 1.4f, surfGas.y / surfWeight)); // cooler tips burn redder
-                hue *= lerp(0.45f, 1.0f, max(heat, 1.0f - exp(-veil * 0.35f))); // a thin veil is deep red, a thick one orange
+                hue *= lerp(0.31f, 1.0f, max(heat, 1.0f - exp(-veil * 0.335f))); // a thin veil is deep red, a thick one orange
                 float cover = smoothstep(0.05f, 1.1f, 1.2f * (1.0f - exp(-veil)) + 0.25f * skin * smoothstep(0.02f, 0.3f, veil));
-                fireRadiance = cover * lerp(2.2f, 3.3f, heat) * distanceFade * float3(1.0f, hue, 0.002f + 0.16f * hue * hue);
+                fireRadiance = cover * lerp(2.2f, 3.8f, heat) * distanceFade * float3(1.0f, hue, 0.002f + 0.24f * hue * hue);
                 flameCover = cover * 0.95f * distanceFade;
             }
             else
