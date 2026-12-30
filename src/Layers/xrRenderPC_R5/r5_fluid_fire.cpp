@@ -900,6 +900,8 @@ void CNativeFluidFire::PrepareFrame(const SR5ViewContext& vc)
 			sl.simAccum = 0.0f;
 			sl.simTime = 0.0f;
 			sl.envProbeTimer = 0.0f;
+			sl.barrelProbed = false;
+			sl.barrelWallRadius = 0.0f;
 			if (!sl.active || sl.emitterId != em.id)
 				sl.fuelMoisture = 0.0f;
 		}
@@ -915,7 +917,27 @@ void CNativeFluidFire::PrepareFrame(const SR5ViewContext& vc)
 		sl.distSq = candidates[ci].distSq;
 		sl.seed = HashIdToSeed(em.id);
 
-		const float ySink = isJet ? (0.24f * boxH) : ((em.flags & 1u) ? 0.16f : 0.10f);
+		if (!isJet && !sl.barrelProbed)
+		{
+			sl.barrelProbed = FluidFireCdb::DetectBarrelWall(
+				sl.worldPos, RImplementation.b_loaded != FALSE, sl.barrelWallRadius);
+			if (sl.barrelWallRadius > 0.0f)
+			{
+				// The barrel flag moves the grid, so restart this fire on it
+				sl.needsClear = true;
+				sl.needsVoxelize = true;
+				Msg("* [FLUID FIRE] Drum detected at [%.1f %.1f %.1f], wall radius %.2f m.",
+					sl.worldPos.x, sl.worldPos.y, sl.worldPos.z, sl.barrelWallRadius);
+			}
+		}
+		if (!isJet && sl.barrelWallRadius > 0.0f)
+		{
+			// The shader fire bed is 0.70 * radius for barrels, which keeps it clear of the drum wall
+			sl.flags |= 1u;
+			sl.radius = clampr((sl.barrelWallRadius - 0.05f) / 0.80f, 0.22f, 0.55f);
+		}
+
+		const float ySink = isJet ? (0.24f * boxH) : ((sl.flags & 1u) ? 0.16f : 0.10f);
 		sl.boxMin.set(em.worldPos.x - boxW * 0.5f, em.worldPos.y - ySink, em.worldPos.z - boxD * 0.5f);
 		sl.boxMax.set(em.worldPos.x + boxW * 0.5f, sl.boxMin.y + boxH, em.worldPos.z + boxD * 0.5f);
 

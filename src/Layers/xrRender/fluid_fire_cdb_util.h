@@ -81,6 +81,61 @@ namespace FluidFireCdb
 		return true;
 	}
 
+	// Detect a fire burning inside a drum: campfire zones carry no barrel tag, but a drum is a closed
+	// ring of wall around the emitter while an open campfire is not. Returns false while level
+	// collision is still loading (try again later); outWallRadius is 0 when there is no drum.
+	inline bool DetectBarrelWall(const Fvector& worldPos, bool levelLoaded, float& outWallRadius)
+	{
+		outWallRadius = 0.0f;
+		if (!levelLoaded || !g_pGameLevel)
+			return false;
+		CDB::MODEL* cform = g_pGameLevel->ObjectSpace.GetStaticModel();
+		if (!cform || !cform->is_ready() || !cform->get_tris() || !cform->get_verts())
+			return false;
+
+		constexpr u32 kRays = 16;
+		constexpr u32 kMinHits = 14;
+		constexpr float kHeights[2] = { -0.20f, -0.10f };
+		const u32 matCount = GMLib.CountMaterial();
+		CDB::COLLIDER xrc;
+		xrc.ray_options(0);
+
+		float wall = 0.0f;
+		for (const float h : kHeights)
+		{
+			const Fvector orig{ worldPos.x, worldPos.y + h, worldPos.z };
+			float dist[kRays];
+			u32 hitN = 0;
+			for (u32 i = 0; i < kRays; ++i)
+			{
+				const float a = float(i) * (PI_MUL_2 / float(kRays));
+				const Fvector dir{ std::cos(a), 0.0f, std::sin(a) };
+				xrc.ray_query(cform, orig, dir, 0.80f);
+				const int n = xrc.r_count();
+				if (n <= 0)
+					continue;
+				const CDB::RESULT* hits = xrc.r_begin();
+				float nearest = 1.0f;
+				for (int k = 0; k < n; ++k)
+				{
+					if (!IsPassableMaterial(hits[k].material, matCount) && hits[k].range > 0.02f)
+						nearest = std::min(nearest, hits[k].range);
+				}
+				if (nearest < 0.80f)
+					dist[hitN++] = nearest;
+			}
+			if (hitN < kMinHits)
+				return true;
+			std::nth_element(dist, dist + hitN / 2u, dist + hitN);
+			const float median = dist[hitN / 2u];
+			if (median < 0.25f || median > 0.50f)
+				return true;
+			wall = std::max(wall, median); // logs leaning on the wall only shorten the lower ring
+		}
+		outWallRadius = wall;
+		return true;
+	}
+
 	// Voxelize nearby static level solid geometry (crates, walls, ceilings, barrels, wreckage)
 	// into an R8_UNORM-compatible byte grid (0 = fluid, 255 = solid).
 	inline void VoxelizeSolidObstacles(

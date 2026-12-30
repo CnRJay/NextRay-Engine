@@ -162,6 +162,8 @@ private:
 		u32     velCur = 0;
 		u32     scalarCur = 0;
 		bool    active = false;
+		float   barrelWallRadius = 0.0f; // inner radius of a detected drum, 0 = open fire
+		bool    barrelProbed = false;
 		bool    needsClear = true;
 		bool    needsVoxelize = true;
 		bool    resourcesAllocated = false;
