@@ -71,6 +71,26 @@ IC void CLevelPathManager::init()
 	x1 = x2;
 	//		y1						= y2;
 	z1 = z2;
+
+	// Scale the high 256k node ceiling by straight-line distance so close-range combat targets
+	// (<= 80m) cap at vanilla 65k nodes instead of flooding half a large northern map on failure,
+	// while long-distance companion detours (> 80m..200m+) still get up to the full 256k budget.
+	if (inherited::max_visited_node_count > 65530u)
+	{
+		const float dx = float(x3 - x2);
+		const float dz = float(z3 - z2);
+		const float dist_m = m_distance_xz * _sqrt(dx * dx + dz * dz);
+		if (dist_m <= 80.f)
+		{
+			inherited::max_visited_node_count = 65530u;
+		}
+		else
+		{
+			const float max_extra = float(inherited::max_visited_node_count - 65530u);
+			const float extra = _min((dist_m - 80.f) * 1600.f, max_extra);
+			inherited::max_visited_node_count = 65530u + u32(extra);
+		}
+	}
 }
 
 TEMPLATE_SPECIALIZATION

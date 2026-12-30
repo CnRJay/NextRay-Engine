@@ -2067,7 +2067,7 @@ namespace
 				(L->flags.bVolumetric || ps_ssfx_volumetric.x > 0.f));
 		if (has_volumetric)
 		{
-			const float far_distance = L->range + EPS_S;
+			const float far_distance = _max(L->m_smap_range, L->range) + EPS_S;
 			const float half_depth = far_distance * 0.5f;
 			const float p11 = _max(_abs(L->X.S.project._11), 0.1f);
 			const float p22 = _max(_abs(L->X.S.project._22), 0.1f);

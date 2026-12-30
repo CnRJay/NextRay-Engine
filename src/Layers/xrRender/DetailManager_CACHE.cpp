@@ -209,14 +209,16 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 		const u64 t_start = CPU::QPC();
 		const u32 total = cache_task.size();
 		Slot** tasks = cache_task.begin();
+		const s64 view_sx = s64(v_x);
+		const s64 view_sz = s64(v_z);
 		std::sort(tasks, tasks + total,
-			[&view](const Slot* a, const Slot* b)
+			[view_sx, view_sz](const Slot* a, const Slot* b)
 			{
-				const float ax = 0.5f * (a->vis.box.min.x + a->vis.box.max.x) - view.x;
-				const float az = 0.5f * (a->vis.box.min.z + a->vis.box.max.z) - view.z;
-				const float bx = 0.5f * (b->vis.box.min.x + b->vis.box.max.x) - view.x;
-				const float bz = 0.5f * (b->vis.box.min.z + b->vis.box.max.z) - view.z;
-				return (ax * ax + az * az) < (bx * bx + bz * bz);
+				const s64 adx = s64(a->sx) - view_sx;
+				const s64 adz = s64(a->sz) - view_sz;
+				const s64 bdx = s64(b->sx) - view_sx;
+				const s64 bdz = s64(b->sz) - view_sz;
+				return (adx * adx + adz * adz) < (bdx * bdx + bdz * bdz);
 			});
 		tbb::parallel_for(tbb::blocked_range<u32>(0, total, 4),
 			[this, tasks](const tbb::blocked_range<u32>& r)

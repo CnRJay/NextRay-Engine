@@ -56,7 +56,7 @@ namespace
 		if (has_volumetric)
 		{
 			// Bound the full widened shadow pyramid so volumetric slices / froxels never clip.
-			const float far_distance = L->range + EPS_S;
+			const float far_distance = _max(L->m_smap_range, L->range) + EPS_S;
 			const float half_depth = far_distance * 0.5f;
 			const float p11 = _max(_abs(L->X.S.project._11), 0.1f);
 			const float p22 = _max(_abs(L->X.S.project._22), 0.1f);

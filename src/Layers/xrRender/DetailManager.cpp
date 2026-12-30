@@ -406,10 +406,16 @@ void CDetailManager::gpu_SyncResidentMode()
 			if (!S.empty && S.type == stReady && S.gpu_blocks.empty())
 				readySlots.push_back(&S);
 		}
+		const s64 view_sx = s64(iFloor(view.x / dm_slot_size));
+		const s64 view_sz = s64(iFloor(view.z / dm_slot_size));
 		std::sort(readySlots.begin(), readySlots.end(),
-			[&view](const Slot* a, const Slot* b)
+			[view_sx, view_sz](const Slot* a, const Slot* b)
 			{
-				return dm_slot_dist_sq_xz(*a, view) < dm_slot_dist_sq_xz(*b, view);
+				const s64 adx = s64(a->sx) - view_sx;
+				const s64 adz = s64(a->sz) - view_sz;
+				const s64 bdx = s64(b->sx) - view_sx;
+				const s64 bdz = s64(b->sz) - view_sz;
+				return (adx * adx + adz * adz) < (bdx * bdx + bdz * bdz);
 			});
 		for (Slot* S : readySlots)
 			gpu_SlotUploadDecompressed(*S);
@@ -644,10 +650,16 @@ void CDetailManager::gpu_RefillSkippedSlots(const Fvector& view)
 		return;
 	}
 
+	const s64 view_sx = s64(iFloor(view.x / dm_slot_size));
+	const s64 view_sz = s64(iFloor(view.z / dm_slot_size));
 	std::sort(skipped.begin(), skipped.end(),
-		[&view](const Slot* a, const Slot* b)
+		[view_sx, view_sz](const Slot* a, const Slot* b)
 		{
-			return dm_slot_dist_sq_xz(*a, view) < dm_slot_dist_sq_xz(*b, view);
+			const s64 adx = s64(a->sx) - view_sx;
+			const s64 adz = s64(a->sz) - view_sz;
+			const s64 bdx = s64(b->sx) - view_sx;
+			const s64 bdz = s64(b->sz) - view_sz;
+			return (adx * adx + adz * adz) < (bdx * bdx + bdz * bdz);
 		});
 
 	u32 avail = 0;
@@ -702,7 +714,7 @@ void CDetailManager::gpu_RefillSkippedSlots(const Fvector& view)
 				if (!S.empty && S.type == stReady && !S.gpu_blocks.empty())
 				{
 					const float dSq = dm_slot_dist_sq_xz(S, view);
-					if (dSq > evictThresholdSq)
+					if (_valid(dSq) && dSq > evictThresholdSq)
 						occupied.push_back({ &S, dSq });
 				}
 			}

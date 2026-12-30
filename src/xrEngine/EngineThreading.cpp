@@ -210,6 +210,31 @@ void XRay::Engine::GameThread()
 		Device.seqParallel.clear();
 	}
 
+	{
+		PROF_EVENT("seqPathBuild", PROF_CAT(Navigation));
+		if (!Device.Paused() && !Device.seqPathBuild.empty())
+		{
+			// Spread squad-aggro level-path A* bursts across frames (<= 2.5 ms/frame) while
+			// always executing at least one queued build per frame so nothing starves.
+			constexpr double kPathBuildBudgetMs = 2.5;
+			const u64 budget_ticks = (Device.dwPrecacheFrame == 0 && CPU::qpc_freq)
+				? static_cast<u64>(double(CPU::qpc_freq) * (kPathBuildBudgetMs / 1000.0))
+				: 0ull;
+			const u64 start_qpc = budget_ticks ? CPU::QPC() : 0ull;
+
+			u32 processed = 0;
+			while (!Device.seqPathBuild.empty())
+			{
+				if (processed > 0 && budget_ticks && (CPU::QPC() - start_qpc) >= budget_ticks)
+					break;
+				auto cb = Device.seqPathBuild.front();
+				Device.seqPathBuild.pop_front();
+				++processed;
+				cb();
+			}
+		}
+	}
+
 	// Physics contact callbacks in seqFrameMT can enter Lua.
 	{
 		PROF_EVENT("seqFrameMT", PROF_CAT(GameLogic));

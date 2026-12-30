@@ -1219,8 +1219,10 @@ void CRenderTarget::phase_combine()
 	// Renders after upscaling/TAA at full display resolution so scopes sample crisp upscaled pixels
 	// and neither the magnified view nor the reticle is smeared by temporal accumulation.
 	bool displayDepthCopied = false;
+	bool drewDeferredScope = false;
 	if (defer_legacy_3dss && !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
 	{
+		drewDeferredScope = true;
 		svp_stats::cpu_begin(svp_stats::CPU_LENS);
 		if (isScaledMain && rt_scene_aa && rt_scene_final && rt_upscaled_pos)
 		{
@@ -1319,6 +1321,8 @@ void CRenderTarget::phase_combine()
 		m_post_display_res = isScaledMain;
 		phase_3DSSReticle();
 		m_post_display_res = false;
+		if (Device.IsRenderSVPActive() || !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
+			drewDeferredScope = true;
 		svp_stats::cpu_end(svp_stats::CPU_LENS);
 	}
 
@@ -1351,6 +1355,10 @@ void CRenderTarget::phase_combine()
 				else if (HW.secret_pBaseZB)
 					HW.pContext->ClearDepthStencilView(HW.secret_pBaseZB, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
 			}
+			// Refresh the blur pyramid after deferred scope compositing so Beef's NVG near-blur
+			// samples the freshly rendered scope image and stamped scope depth instead of the unscoped scene.
+			if (drewDeferredScope && s_blur && rt_blur_2 && rt_blur_4 && rt_blur_8)
+				phase_blur();
 			if (!svp_nvg_pass())
 				phase_nightvision();
 		}

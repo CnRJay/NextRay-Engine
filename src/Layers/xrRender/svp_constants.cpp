@@ -41,8 +41,9 @@ static class svp_control_binder : public R_constant_setup
 		const float k = (ps_r__svp_clean_optics && Device.true_pip_on) ? 1.f : 0.f;
 		// chromatism kept when r__svp_chroma is on so real per-scope CA survives clean optics
 		const float ky = (ps_r__svp_clean_optics && !ps_r__svp_chroma && Device.true_pip_on) ? 1.f : 0.f;
+		// preserve user's 3DSS ST_NVG_BLUR setting under clean optics (z = 0)
 		const float ts = (ps_r__svp_thermal_sim && Device.true_pip_on) ? 1.f : 0.f;
-		RCache.set_c(C, k, ky, k, ts);
+		RCache.set_c(C, k, ky, 0.f, ts);
 	}
 } binder_svp_control;
 

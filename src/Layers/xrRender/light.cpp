@@ -205,6 +205,17 @@ void light::set_active(bool a)
 
 		flags.bActive = true;
 		m_spatial_range = 0.f;
+		m_smap_range = 0.f;
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_R5)
+		for (int f = 0; f < 6; ++f)
+		{
+			if (omnipart[f])
+			{
+				omnipart[f]->m_spatial_range = 0.f;
+				omnipart[f]->m_smap_range = 0.f;
+			}
+		}
+#endif
 		spatial_register();
 		spatial_move();
 		//Msg("!!! L-register: %X",u32(this));
@@ -551,10 +562,16 @@ void light::xform_calc()
             tan_shift = 0.0610865f; //deg2rad(3.5f);
 #endif
         /* Ray Twitty end */
+		// Stabilize the shadow far plane with hysteresis so flickering lights (campfires, anomalies)
+		// keep a bit-identical X.S.project / X.S.combine across frames and hit rt_smap_cache,
+		// while shading attenuation still uses the live flickering `range`.
+		if (m_smap_range < range || m_smap_range > range * 1.25f + 1.0f)
+			m_smap_range = ceilf(range + 0.5f);
+		const float smap_far = _max(m_smap_range, range) + EPS_S;
 		if (flags.bOrtho)
-			X.S.project.build_projection_ortho(cone + tan_shift, cone + tan_shift, virtual_size, range + EPS_S);
+			X.S.project.build_projection_ortho(cone + tan_shift, cone + tan_shift, virtual_size, smap_far);
 		else
-			X.S.project.build_projection(cone + tan_shift, 1.f, virtual_size, range + EPS_S);
+			X.S.project.build_projection(cone + tan_shift, 1.f, virtual_size, smap_far);
 
 		X.S.combine.mul(X.S.project,X.S.view);
 
@@ -578,10 +595,11 @@ void light::optimize_smap_size()
 	//if (dist < 0)	dist = 0;
 	//float	ssa = clampr(range * range / (1.f + dist * dist), 0.f, 1.f);
 
+	const float smap_range = (m_smap_range > 0.f) ? m_smap_range : range;
 	float dist_sqr = Device.vCameraPosition.distance_to_sqr(SpatialComponent->spatial.sphere.P);
 	float R = SpatialComponent->spatial.sphere.R;
 	float R_sqr = _sqr(R);
-	float ssa = dist_sqr < R_sqr ? 1.f : clampr(_sqr(range) / (1.f + (dist_sqr - R_sqr)), 0.f, 1.f);
+	float ssa = dist_sqr < R_sqr ? 1.f : clampr(_sqr(smap_range) / (1.f + (dist_sqr - R_sqr)), 0.f, 1.f);
 
 	// compute intensity
 	//float	intensity0			= (L->color.r + L->color.g + L->color.b)/3.f;
@@ -592,7 +610,7 @@ void light::optimize_smap_size()
 	float	duel_dot			= 1.f -	0.5f*Device.vCameraDirection.dotproduct(direction);
 
 	// compute how large the light is - give more texels to larger lights, assume 8m as being optimal radius
-	float	sizefactor			= range/8.f;				// 4m = .5, 8m=1.f, 16m=2.f, 32m=4.f
+	float	sizefactor			= smap_range/8.f;				// 4m = .5, 8m=1.f, 16m=2.f, 32m=4.f
 
 	// compute how wide the light frustum is - assume 90deg as being optimal
 	float	widefactor			= cone/deg2rad(90.f);	// 

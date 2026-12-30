@@ -76,8 +76,7 @@ float3 scope_custom_image(Scope s) {
 				svp_img_lcd_mask(back);
 		}
 	} else {
-		bool nvg_blur = SETTING(SETTINGS, ST_NVG_BLUR) && floor(shader_param_8.x) != 0
-			&& !(shader_scope_params.w < -1.5 && svp_control.z > 0.5);
+		bool nvg_blur = SETTING(SETTINGS, ST_NVG_BLUR) && floor(shader_param_8.x) != 0;
 		bool blur = nvg_blur || (!isSVPActive() && zoomRotateFactor() == 0.0);
 		bool use_chroma = SETTING(SETTINGS, ST_CHROMATISM)
 			&& !(shader_scope_params.w < -1.5 && svp_control.y > 0.5);
