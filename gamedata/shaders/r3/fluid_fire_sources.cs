@@ -93,8 +93,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 lapV += g_VelIn.Load(int4(c, 0)).xyz - velData.xyz;
                 lapS += g_ScalarIn.Load(int4(c, 0)) - sc;
             }
-            vel += lapV * min(k * 1.24f, 0.12f);
-            sc  += lapS * min(k * 1.95f, 0.12f);
+            vel += lapV * min(k * 1.27f, 0.12f);
+            sc  += lapS * min(k * 1.76f, 0.12f);
             temp = max(sc.x, 0.0f);
             fuel = max(sc.y, 0.0f);
             oxy  = saturate(sc.z);
@@ -154,8 +154,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             // Campfire / Burning Barrel Fuel & Ember Bed Emitter
             float rXZ        = length(localM.xz);
-            float bedRadius  = isBarrel ? (emitRadius * 0.96f) : (emitRadius * 1.2f);
-            float bedHeight  = isBarrel ? 0.1f : 0.18f;
+            float bedRadius  = isBarrel ? (emitRadius * 0.95f) : (emitRadius * 1.2f);
+            float bedHeight  = isBarrel ? 0.076f : 0.18f;
             float bedCenterY = isBarrel ? 0.16f : 0.10f;
 
             if (intensity > 0.005f && localM.y < bedCenterY + bedHeight * 2.2f && rXZ < bedRadius * 1.45f)
@@ -196,12 +196,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
                     float swirlAngle = angle + 1.5707963f;
                     float swirlMag   = (turb - 0.5f) * 1.05f * emitMask;
                     // Random sideways kicks tear the flame into tongues; faded out for wet, weak fires
-                    float kick = (isBarrel ? 12.3f : 11.0f) * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
+                    float kick = (isBarrel ? 11.9f : 11.0f) * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
                     float kickX = (FluidNoise3D(nPos * 0.6f + 31.0f) - 0.5f) * kick;
                     float kickZ = (FluidNoise3D(nPos * 0.6f + 77.0f) - 0.5f) * kick;
                     vel.x += cos(swirlAngle) * swirlMag * dt * 8.5f + kickX;
                     vel.z += sin(swirlAngle) * swirlMag * dt * 8.5f + kickZ;
-                    vel.y += (0.58f + 1.05f * filament) * emitMask * dt * (isBarrel ? 5.6f : 5.0f);
+                    vel.y += (0.58f + 1.05f * filament) * emitMask * dt * (isBarrel ? 6.8f : 5.0f);
                 }
             }
         }

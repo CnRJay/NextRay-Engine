@@ -38,7 +38,7 @@ float3 ComputeConfinementAccel(Texture3D<float4> curlTex, Texture3D<float> solid
 
     // Barrel flames hold together in larger tongues
     bool isBarrel = ((uint(vPassParams.z + 0.5f) & FLUID_FLAG_BARREL) != 0u);
-    float3 fConf = vSimParams.z * (isBarrel ? 1.15f : 1.39f) * vGridDim.w * cross(N, curlC.xyz) * edgeFade;
+    float3 fConf = vSimParams.z * (isBarrel ? 0.73f : 1.39f) * vGridDim.w * cross(N, curlC.xyz) * edgeFade;
     float fLen = length(fConf);
     if (fLen > 35.0f)
         fConf *= (35.0f / fLen);
