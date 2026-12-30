@@ -76,6 +76,30 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     if (!postAdvect)
     {
+        if (isBarrel)
+        {
+            // Hot gas is thick: viscosity and heat diffusion smooth out detail below about a centimetre
+            float hotK = (FLUID_T_AMBIENT + temp * FLUID_T_SCALE) / 300.0f;
+            float k = 1.6e-5f * pow(hotK, 1.7f) * dt * vInvGridDim.w * vInvGridDim.w;
+            float3 lapV = float3(0.0f, 0.0f, 0.0f);
+            float4 lapS = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            const int3 offs[6] = { int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1) };
+            [unroll]
+            for (int i = 0; i < 6; ++i)
+            {
+                int3 c = id + offs[i];
+                if (any(c < 0) || any(c >= dim) || IsSolidCell(g_Solid, c, dim))
+                    continue;
+                lapV += g_VelIn.Load(int4(c, 0)).xyz - velData.xyz;
+                lapS += g_ScalarIn.Load(int4(c, 0)) - sc;
+            }
+            vel += lapV * min(k * 1.24f, 0.12f);
+            sc  += lapS * min(k * 1.95f, 0.12f);
+            temp = max(sc.x, 0.0f);
+            fuel = max(sc.y, 0.0f);
+            oxy  = saturate(sc.z);
+            soot = max(sc.w, 0.0f);
+        }
         // ====================================================================
         // PHASE 0: Pre-Advection Fuel/Heat/Jet Injection & External Forces
         // ====================================================================
@@ -130,8 +154,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             // Campfire / Burning Barrel Fuel & Ember Bed Emitter
             float rXZ        = length(localM.xz);
-            float bedRadius  = isBarrel ? (emitRadius * 0.98f) : (emitRadius * 1.2f);
-            float bedHeight  = isBarrel ? 0.09f : 0.18f;
+            float bedRadius  = isBarrel ? (emitRadius * 0.96f) : (emitRadius * 1.2f);
+            float bedHeight  = isBarrel ? 0.1f : 0.18f;
             float bedCenterY = isBarrel ? 0.16f : 0.10f;
 
             if (intensity > 0.005f && localM.y < bedCenterY + bedHeight * 2.2f && rXZ < bedRadius * 1.45f)
@@ -159,7 +183,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
                 if (emitMask > 1e-4f)
                 {
-                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), 2.0f) * (isBarrel ? 15.4f : 12.0f) * dt;
+                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), 2.0f) * (isBarrel ? 15.0f : 12.0f) * dt;
                     fuel = min(fuel + fuelInject, 1.5f);
                     oxy *= exp(-5.0f * emitMask * dt); // wood gas displaces air
 
@@ -177,13 +201,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
                     float kickZ = (FluidNoise3D(nPos * 0.6f + 77.0f) - 0.5f) * kick;
                     vel.x += cos(swirlAngle) * swirlMag * dt * 8.5f + kickX;
                     vel.z += sin(swirlAngle) * swirlMag * dt * 8.5f + kickZ;
-                    vel.y += (0.58f + 1.05f * filament) * emitMask * dt * (isBarrel ? 4.0f : 5.0f);
+                    vel.y += (0.58f + 1.05f * filament) * emitMask * dt * (isBarrel ? 5.6f : 5.0f);
                 }
             }
         }
 
         // Boussinesq Thermal Buoyancy applied cleanly to bottom Y-face v(i, j-1/2, k)
-        float buoyancy = vSimParams.w * 0.82f; // look tuning at r4_fluid_fire_buoyancy default
+        float buoyancy = vSimParams.w * (isBarrel ? 1.17f : 0.82f); // look tuning at r4_fluid_fire_buoyancy default
         float4 scBelow = SanitizeFinite4(LoadClamped4(g_ScalarIn, id - int3(0, 1, 0), dim), float4(0.0f, 0.0f, 1.0f, 0.0f));
         float tempFaceY = solidD ? temp : 0.5f * (temp + max(scBelow.x, 0.0f));
         float sootFaceY = solidD ? soot : 0.5f * (soot + max(scBelow.w, 0.0f));
@@ -258,7 +282,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float thermalExpansion = (burn / max(dt, 1e-4f)) * expansionScale;
 
     // Stefan-Boltzmann Radiative (T^4) + Convective Cooling (exact dt scaling)
-    float radCoeff  = vCombustParams.z * 2.6f;
+    float radCoeff  = vCombustParams.z * (isBarrel ? 2.18f : 2.6f);
     float convCoeff = vCombustParams.w;
 
     float tempK_k = (FLUID_T_AMBIENT + temp * FLUID_T_SCALE) * 0.001f;
