@@ -130,8 +130,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             // Campfire / Burning Barrel Fuel & Ember Bed Emitter
             float rXZ        = length(localM.xz);
-            float bedRadius  = isBarrel ? (emitRadius * 0.7f) : (emitRadius * 1.2f);
-            float bedHeight  = isBarrel ? 0.22f : 0.18f;
+            float bedRadius  = isBarrel ? (emitRadius * 0.85f) : (emitRadius * 1.2f);
+            float bedHeight  = isBarrel ? 0.17f : 0.18f;
             float bedCenterY = isBarrel ? 0.16f : 0.10f;
 
             if (intensity > 0.005f && localM.y < bedCenterY + bedHeight * 2.2f && rXZ < bedRadius * 1.45f)
@@ -159,7 +159,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
                 if (emitMask > 1e-4f)
                 {
-                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), 2.0f) * 12.0f * dt;
+                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), isBarrel ? 2.0f : 2.0f) * 12.0f * dt;
                     fuel = min(fuel + fuelInject, 1.5f);
                     oxy *= exp(-5.0f * emitMask * dt); // wood gas displaces air
 
@@ -172,7 +172,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                     float swirlAngle = angle + 1.5707963f;
                     float swirlMag   = (turb - 0.5f) * 1.05f * emitMask;
                     // Random sideways kicks tear the flame into tongues; faded out for wet, weak fires
-                    float kick = 11.0f * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
+                    float kick = (isBarrel ? 11.0f : 11.0f) * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
                     float kickX = (FluidNoise3D(nPos * 0.6f + 31.0f) - 0.5f) * kick;
                     float kickZ = (FluidNoise3D(nPos * 0.6f + 77.0f) - 0.5f) * kick;
                     vel.x += cos(swirlAngle) * swirlMag * dt * 8.5f + kickX;
