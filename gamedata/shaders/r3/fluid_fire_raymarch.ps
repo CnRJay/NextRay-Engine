@@ -141,6 +141,7 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
     float  surfWeight   = 0.0f;
     float  skin         = 0.0f;                     // flame skins crossed by this ray, in face-on thicknesses
     float  veil         = 0.0f;                     // hot gas inside the skins, keeps thin tongues whole
+    float  blueRim      = 0.0f;                     // clean blue burning low at the rim
     float3 skinPrev     = float3(0.0f, 0.0f, 0.0f);
     int    skinStep     = -2;
     float3 scrollDir    = isJet ? (jetDir * 4.5f) : float3(0.0f, 2.0f, 0.0f);
@@ -293,6 +294,8 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
                 }
             }
             veil += max(smoothstep(0.92f, 1.12f, tempNorm), smoothstep(-0.25f, 0.08f, dot(mixS, 0.25f)) * smoothstep(0.55f, 0.88f, tempNorm)) * 27.0f * ds * cellWeight / max(distanceFade, 0.05f);
+            // Clean blue flame where fresh air first meets fuel, before soot forms
+            blueRim += fuel * oxy * smoothstep(0.3f, 0.7f, tempNorm) * (1.0f - smoothstep(0.02f, 0.07f, soot)) * (1.0f - smoothstep(0.14f, 0.24f, uvw.y)) * ds * cellWeight / max(distanceFade, 0.05f);
             skinPrev = d;
             skinStep = s;
         }
@@ -427,6 +430,7 @@ float4 main(PSIn i, out float4 flameMask : SV_Target1) : SV_Target0
                 float cover = smoothstep(0.05f, 1.1f, 1.2f * (1.0f - exp(-veil)) + 0.25f * skin * smoothstep(0.02f, 0.3f, veil));
                 fireRadiance = cover * lerp(2.2f, 3.8f, heat) * distanceFade * float3(1.0f, hue, 0.002f + 0.24f * hue * hue);
                 flameCover = cover * 0.95f * distanceFade;
+                fireRadiance += float3(0.14f, 0.13f, 0.75f) * ((1.0f - exp(-blueRim * 10.0f)) * (1.0f - 0.7f * saturate(vWindRain.w)) * (1.0f - cover) * distanceFade);
             }
             else
             {
