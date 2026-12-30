@@ -159,7 +159,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
                 if (emitMask > 1e-4f)
                 {
-                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), isBarrel ? 2.0f : 2.0f) * 12.0f * dt;
+                    float fuelInject = emitMask * pow(max(radialMask, 1e-5f), 2.0f) * 12.0f * dt;
                     fuel = min(fuel + fuelInject, 1.5f);
                     oxy *= exp(-5.0f * emitMask * dt); // wood gas displaces air
 
@@ -172,7 +172,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                     float swirlAngle = angle + 1.5707963f;
                     float swirlMag   = (turb - 0.5f) * 1.05f * emitMask;
                     // Random sideways kicks tear the flame into tongues; faded out for wet, weak fires
-                    float kick = (isBarrel ? 11.0f : 11.0f) * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
+                    float kick = 11.0f * dt * radialMask * intensity * saturate(1.0f - 1.4f * moisture);
                     float kickX = (FluidNoise3D(nPos * 0.6f + 31.0f) - 0.5f) * kick;
                     float kickZ = (FluidNoise3D(nPos * 0.6f + 77.0f) - 0.5f) * kick;
                     vel.x += cos(swirlAngle) * swirlMag * dt * 8.5f + kickX;
