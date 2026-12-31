@@ -1846,7 +1846,8 @@ void CRenderTarget::phase_combine()
 		dev.SyncDirectAfterAsyncFence(m_asyncAoGiFence);
 		RCache.MarkRTDirty();
 	}
-	bool ssfx_PrevPos_Required = false;
+	bool ssfx_PrevPos_Required = m_ssfx_sss_used_this_frame;
+	m_ssfx_sss_used_this_frame = false;
 	bool dxr_gi_replaced_ambient = false;
 	if (!_menu_pp && (Device.true_pip_on || !svp_pass))
 	{

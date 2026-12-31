@@ -112,7 +112,8 @@ void CRenderTarget::phase_combine()
 	auto tm_beg = [sub_tm](svp_stats::section_e s) { if (sub_tm) svp_stats::section_begin(s); };
 	auto tm_end = [sub_tm](svp_stats::section_e s) { if (sub_tm) svp_stats::section_end(s); };
 
-	bool ssfx_PrevPos_Requiered = false;
+	bool ssfx_PrevPos_Requiered = m_ssfx_sss_used_this_frame;
+	m_ssfx_sss_used_this_frame = false;
 
 	//	TODO: DX10: Remove half poxel offset
 	// Snapshot _menu_pp on the decoupled Render Thread so rapid ESC toggling on the Main Thread

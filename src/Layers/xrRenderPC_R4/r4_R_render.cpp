@@ -1536,12 +1536,16 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		}
 
 		// Legacy screen-space shadows fallback (or extra dynamic light pass)
+		Target->m_ssfx_sss_used_this_frame = false;
 		if (RImplementation.o.ssfx_sss && allow_contact_vp)
 		{
 			if (!native_contact_handled)
 			{
 				if (ps_ssfx_sss_quality.z > 0)
+				{
 					Target->phase_ssfx_sss();
+					Target->m_ssfx_sss_used_this_frame = true;
+				}
 				else // every frame, or the last contact shadows stay frozen on screen
 				{
 					FLOAT ColorRGBA[4] = { 1,1,1,1 };
@@ -1555,6 +1559,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
 				Target->m_ssfx_sss_ext_valid = true;
 				Target->m_ssfx_sss_ext_rendered = true;
+				Target->m_ssfx_sss_used_this_frame = true;
 			}
 			else if (Target->m_ssfx_sss_ext_rendered)
 			{

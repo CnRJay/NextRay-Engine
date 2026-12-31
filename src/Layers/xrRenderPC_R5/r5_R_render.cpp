@@ -1865,6 +1865,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	}
 
 	// Legacy screen-space shadows fallback (strict mutual exclusion with Native Contact Shadows)
+	Target->m_ssfx_sss_used_this_frame = false;
 	if (o.ssfx_sss && allow_contact_vp && Target->s_ssfx_sss)
 	{
 		static bool sss_rendered = false;
@@ -1875,6 +1876,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			if (ps_ssfx_sss_quality.z > 0.0f)
 			{
 				Target->phase_ssfx_sss();
+				Target->m_ssfx_sss_used_this_frame = true;
 				sss_rendered = true;
 			}
 			else if (sss_rendered)
@@ -1888,6 +1890,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		{
 			Target->phase_ssfx_sss_ext(LP_normal);
 			Target->m_ssfx_sss_ext_valid = true;
+			Target->m_ssfx_sss_used_this_frame = true;
 			sss_extended_rendered = true;
 		}
 		else if (sss_extended_rendered)

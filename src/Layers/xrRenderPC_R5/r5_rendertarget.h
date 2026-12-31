@@ -412,6 +412,7 @@ public:
 	bool     m_bHasActiveVolumetric = false;
 	bool     m_bHasActiveVolumetric_spot = false;
 	bool     m_ssfx_sss_ext_valid = false;
+	bool     m_ssfx_sss_used_this_frame = false;
 	bool     m_lean_water_cleared = false;
 	bool     m_neutralRTsCleared = false;
 	Fmatrix  Matrix_previous = Fidentity;
