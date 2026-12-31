@@ -108,6 +108,7 @@ public:
 	void BeginRecord(int bucket, bool clear = true) override;
 	void EndRecord() override;
 	void Replay(int bucket, bool clear = true) override;
+	bool HasCommands(int bucket) const override { return (bucket >= 0 && bucket < kNumBuckets) && !m_buckets[bucket].cmds.empty(); }
 	bool IsRecording() const override { return m_recordingBucket >= 0; }
 	void RecordUI3DDirect(u32 batch_idx) override;
 

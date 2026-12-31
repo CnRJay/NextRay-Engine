@@ -2026,9 +2026,9 @@ void CRender::render_forward()
 		//g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts (already drawn before render_forward in phase_combine)
 
 		// Item and camera attachment UI (e.g. Wearable Devices watch & wrist PDA) draws in render_forward
-		// before sorted HUD glass and the full post-processing chain (DoF, LUT, NVG, gasmask, upscaler)
-		// even when DLSS/FSR dynamically scales the scene, so DoF blur and NVG filtering apply identically.
-		if (TargetMain && Target == TargetMain)
+		// when no temporal upscaler/TAA is active, or is deferred post-upscale and pre-NVG inside
+		// phase_combine() when DLSS/FSR/Native TAA is active so screens stay sharp at display resolution.
+		if (TargetMain && Target == TargetMain && !TargetMain->m_hud_ui_deferred)
 		{
 			if (CRenderThread::IsOnRenderThread())
 			{

@@ -1920,9 +1920,10 @@ void CRender::render_forward()
 		GMBase.r_dsgraph_render_bus_forward();
 
 	// Rain & weather effects are rendered before forward in phase_combine (matches R4 & SSS rain refraction)
-	// Item and camera attachment UI (e.g. Wearable Devices watch & wrist PDA) draws before sorted HUD glass
-	// and the post-processing chain (DoF, LUT, NVG, gasmask) on both native and DLSS/FSR-scaled frames.
-	if (TargetMain && Target == TargetMain)
+	// Item and camera attachment UI (e.g. Wearable Devices watch & wrist PDA) draws in render_forward
+	// when no temporal upscaler/TAA is active, or is deferred post-upscale and pre-NVG inside
+	// phase_combine() when DLSS/FSR/Native TAA is active so screens stay sharp at display resolution.
+	if (TargetMain && Target == TargetMain && !TargetMain->m_hud_ui_deferred)
 	{
 		if (CRenderThread::IsOnRenderThread())
 		{

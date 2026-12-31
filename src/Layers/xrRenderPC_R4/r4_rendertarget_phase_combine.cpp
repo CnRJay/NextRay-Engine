@@ -1,7 +1,10 @@
 #include "stdafx.h"
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
+#include "../../xrEngine/CustomHUD.h"
+#include "../../Include/xrRender/UIRender.h"
 
+#include "../xrRender/CHudInitializer.h"
 #include "../xrRender/dxEnvironmentRender.h"
 #include "r4_volumetric_froxels.h"
 #include "r4_native_graphics.h"
@@ -751,6 +754,16 @@ void CRenderTarget::phase_combine()
 		svp_copy_end(SVP_CP_SCENE);
 	}
 
+	// Defer 3D HUD & wearable attachment UI (e.g. Wearable Devices watches & wrist PDAs) until AFTER
+	// upscaling/TAA and BEFORE eye overlays (gasmask/NVG/heatvision) when DLSS, FSR, or Native TAA is active,
+	// so wearable screens render at crisp 100% display resolution with zero temporal ghosting while keeping
+	// full NVG, gasmask distortion/raindrop, heatvision, and fakescope coverage.
+	const bool defer_hud_ui = (this == RImplementation.TargetMain && !svp_pass && !_menu_pp
+		&& !RImplementation.o.dx10_msaa && ps_r4_native_graphics != 0 && m_native_gfx
+		&& (IsScaled()
+			|| (ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+			|| (ps_r4_upscaler == 1 && ps_r4_native_taa != 0 && m_native_gfx->HasHiZThisFrame())));
+
 	// Forward rendering
 	tm_beg(svp_stats::SEC_C_FWD);
 	{
@@ -769,7 +782,9 @@ void CRenderTarget::phase_combine()
 		//	TODO: DX10: CHeck this!
 		//g_pGamePersistent->Environment().RenderClouds	();
 		const u32 fwd_calls0 = RCache.stat.calls;
+		m_hud_ui_deferred = defer_hud_ui;
 		RImplementation.render_forward();
+		m_hud_ui_deferred = false;
 
 		// Forward+ Clustered Dynamic Lighting on World Smoke, Gunsmoke, Campfire Plumes & Translucent Particles
 		if (want_fwd_particle_lights && RCache.stat.calls != fwd_calls0)
@@ -1296,6 +1311,73 @@ void CRenderTarget::phase_combine()
 		svp_stats::cpu_end(svp_stats::CPU_LENS);
 	}
 
+	// Deferred 3D HUD & wearable attachment UI (watches, wrist PDAs) post-upscale and pre-eye-overlays:
+	// renders crisp at 100% display resolution without DLSS/FSR/TAA ghosting while still receiving
+	// gasmask distortion/raindrops, NVG filtering/near-blur, heatvision, and fakescope overlays below.
+	bool drewDeferredHudUi = false;
+	if (defer_hud_ui)
+	{
+		const bool on_rt = CRenderThread::IsOnRenderThread();
+		const bool has_hud_ui = on_rt
+			? (UIRender && (UIRender->HasCommands(2) || UIRender->HasCommands(3)))
+			: (g_hud && (g_hud->RenderActiveItemUIQuery() || g_hud->RenderCamAttachedUIQuery()));
+		if (has_hud_ui)
+		{
+			PIX_EVENT(HUD_UI_DEFERRED);
+			if (isScaledMain && rt_scene_aa)
+			{
+				if (!displayDepthCopied)
+				{
+					if (m_scaledDepthSrv && HW.secret_pBaseZB && m_native_gfx)
+					{
+						m_native_gfx->CopyDepthToDsv(m_scaledDepthSrv, HW.secret_pBaseZB, DisplayWidth, DisplayHeight);
+						displayDepthCopied = true;
+					}
+					else if (HW.secret_pBaseZB)
+						HW.pContext->ClearDepthStencilView(HW.secret_pBaseZB, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
+				}
+				u_setrt(rt_scene_aa, nullptr, nullptr, HW.secret_pBaseZB);
+			}
+			else
+			{
+				u_setrt(rt_Generic_0, nullptr, nullptr, HW.pBaseZB);
+			}
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_Stencil(FALSE);
+			RCache.set_ColorWriteEnable();
+			if (on_rt)
+			{
+				PROF_EVENT("render_hud_replay_deferred", PROF_CAT(Rendering));
+				if (UIRender->HasCommands(2))
+				{
+					CHudInitializer initializer(true);
+					RImplementation.rmNear();
+					UIRender->Replay(2);
+					RImplementation.rmNormal();
+				}
+				if (UIRender->HasCommands(3))
+				{
+					CHudInitializer initializer(2);
+					RImplementation.rmNear();
+					UIRender->Replay(3);
+					RImplementation.rmNormal();
+				}
+			}
+			else
+			{
+				PROF_EVENT("render_hud_deferred", PROF_CAT(Rendering));
+				if (g_hud->RenderActiveItemUIQuery())
+					RImplementation.GMBase.r_dsgraph_render_hud_ui();
+				if (g_hud->RenderCamAttachedUIQuery())
+					RImplementation.GMBase.r_dsgraph_render_cam_ui();
+			}
+			RCache.set_Stencil(FALSE);
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_ColorWriteEnable();
+			drewDeferredHudUi = true;
+		}
+	}
+
 	// pip the eye side overlays apply once on the main pass, AFTER upscaling/TAA so screen-locked
 	// NVG tubes, grain, near-weapon bokeh, gasmask cracks/drops, heatvision, and fakescopes are
 	// never temporally reprojected with world-space motion vectors (eliminates DLAA/DLSS/FSR/TAA ghosting)
@@ -1325,9 +1407,9 @@ void CRenderTarget::phase_combine()
 				else if (HW.secret_pBaseZB)
 					HW.pContext->ClearDepthStencilView(HW.secret_pBaseZB, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
 			}
-			// Refresh the blur pyramid after deferred scope compositing so Beef's NVG near-blur
-			// samples the freshly rendered scope image and stamped scope depth instead of the unscoped scene.
-			if (drewDeferredScope && s_blur && rt_blur_2 && rt_blur_4 && rt_blur_8)
+			// Refresh the blur pyramid after deferred scope or HUD UI compositing so Beef's NVG near-blur
+			// samples the freshly rendered scope/wearable screens instead of the pre-composite scene.
+			if ((drewDeferredScope || drewDeferredHudUi) && s_blur && rt_blur_2 && rt_blur_4 && rt_blur_8)
 				phase_blur();
 			if (!svp_nvg_pass())
 				phase_nightvision();

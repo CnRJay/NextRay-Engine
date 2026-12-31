@@ -69,6 +69,7 @@ public:
 	virtual void BeginRecord(int /*bucket*/, bool /*clear*/ = true) {}
 	virtual void EndRecord() {}
 	virtual void Replay(int /*bucket*/, bool /*clear*/ = true) {}
+	virtual bool HasCommands(int /*bucket*/) const { return false; }
 	virtual bool IsRecording() const { return false; }
 	virtual void RecordUI3DDirect(u32 /*batch_idx*/) {}
 };

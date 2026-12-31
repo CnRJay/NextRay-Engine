@@ -43,6 +43,7 @@ public:
 	virtual void BeginRecord(int bucket, bool clear = true) override;
 	virtual void EndRecord() override;
 	virtual void Replay(int bucket, bool clear = true) override;
+	virtual bool HasCommands(int bucket) const override { return (bucket >= 0 && bucket < kNumBuckets) && !m_buckets[bucket].cmds.empty(); }
 	virtual bool IsRecording() const override { return m_recording_bucket >= 0; }
 	virtual void RecordUI3DDirect(u32 batch_idx) override;
 
