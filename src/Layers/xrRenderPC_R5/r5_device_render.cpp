@@ -477,14 +477,24 @@ void dxRenderDeviceRender::ResourcesDumpMemoryUsage()
 	if (Resources) Resources->_DumpMemoryUsage();
 }
 
+static xrCriticalSection resources_lock;
 void dxRenderDeviceRender::ResourcesGetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u32& c_lmaps)
 {
-	uint64_t used = 0, budget = 0;
-	xrDX12::CDx12Allocator::Instance().GetStats(used, budget);
-	m_base = static_cast<u32>(std::min<uint64_t>(used, 0xFFFFFFFFull));
-	c_base = xrDX12::CDx12TextureManager::Instance().GetLoadedCount();
-	m_lmaps = 0;
-	c_lmaps = 0;
+	// __finally releases the lock on an exception, the renderer builds without C++ unwinding
+	resources_lock.Enter();
+	__try
+	{
+		uint64_t used = 0, budget = 0;
+		xrDX12::CDx12Allocator::Instance().GetStats(used, budget);
+		m_base = static_cast<u32>(std::min<uint64_t>(used, 0xFFFFFFFFull));
+		c_base = xrDX12::CDx12TextureManager::Instance().GetLoadedCount();
+		m_lmaps = 0;
+		c_lmaps = 0;
+	}
+	__finally
+	{
+		resources_lock.Leave();
+	}
 }
 
 void dxRenderDeviceRender::ResourcesPrefetchCreateTexture(LPCSTR name)
