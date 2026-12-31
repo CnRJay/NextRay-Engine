@@ -551,7 +551,7 @@ bool CRender::prepare_sun_cascade(u32 cascade_ind)
 			}
 			else
 			{
-				Fvector cam_proj = Device.vCameraPosition;
+				Fvector cam_proj = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
 				const float align_aim_step_coef = 4.f;
 				cam_proj.set(floorf(cam_proj.x / align_aim_step_coef) + align_aim_step_coef / 2,
 					floorf(cam_proj.y / align_aim_step_coef) + align_aim_step_coef / 2,
@@ -925,7 +925,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				cull_frustum._add(cull_planes[p]);
 
 			{
-				Fvector cam_proj = Device.vCameraPosition;
+				Fvector cam_proj = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
 				const float align_aim_step_coef = 4.f;
 				cam_proj.set(floorf(cam_proj.x / align_aim_step_coef) + align_aim_step_coef / 2,
 										floorf(cam_proj.y / align_aim_step_coef) + align_aim_step_coef / 2,
