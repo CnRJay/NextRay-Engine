@@ -394,6 +394,14 @@ static bool other_renderer_setting(LPCSTR line)
 	return Console->Commands.find(name) == Console->Commands.end();
 }
 
+// Cuts the extension off the file name only, folder names may contain dots
+static void strip_file_ext(LPSTR path)
+{
+	LPSTR ext = strext(path);
+	if (ext && !strpbrk(ext, "\\/"))
+		*ext = 0;
+}
+
 class CCC_SaveCFG : public IConsole_Command
 {
 public:
@@ -409,8 +417,7 @@ public:
 		if (!b_abs_name)
 			FS.update_path(cfg_full_name, "$app_data_root$", cfg_full_name);
 
-		if (strext(cfg_full_name))
-			*strext(cfg_full_name) = 0;
+		strip_file_ext(cfg_full_name);
 		xr_strcat(cfg_full_name, ".ltx");
 
 		BOOL b_allow = TRUE;
@@ -464,7 +471,7 @@ void CCC_LoadCFG::Execute(LPCSTR args)
 	string_path cfg_name;
 
 	xr_strcpy(cfg_name, args);
-	if (strext(cfg_name)) *strext(cfg_name) = 0;
+	strip_file_ext(cfg_name);
 	xr_strcat(cfg_name, ".ltx");
 
 	string_path cfg_full_name;
