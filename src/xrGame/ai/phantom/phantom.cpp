@@ -87,7 +87,8 @@ BOOL CPhantom::net_Spawn(CSE_Abstract* DC)
 	SetfHealth(0.001f);
 
 	// orientate to enemy
-	XFORM().k.sub(m_enemy->Position(), Position()).normalize();
+	if (m_enemy)
+		XFORM().k.sub(m_enemy->Position(), Position()).normalize();
 	XFORM().j.set(0, 1, 0);
 	XFORM().i.crossproduct(XFORM().j, XFORM().k);
 	XFORM().k.getHP(vHP.x, vHP.y);
