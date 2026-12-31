@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Raised the object count warning threshold to match the expanded 32-bit object ID limit so high-object saves stop firing false limit warnings
 - Fixed a crash when loading or transitioning into levels like Dead City if a mutant or NPC picked an invalid pathfinding destination after a failed path
 - Fixed a crash on reload when NPCs tried to run door scripts while the level was unloading
 - Fixed high GPU usage and loud fans when NextRay Advanced Graphics is turned off by stopping DLSS and FSR passes from still running in the background
