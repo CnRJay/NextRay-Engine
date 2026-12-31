@@ -23,6 +23,7 @@
 class CSE_Abstract;
 
 const u32 NET_Latency = 50; // time in (ms)
+static constexpr u32 TIER1_ID_REUSE_COOLDOWN_MS = 5000u;
 
 // t-defs
 typedef xr_hash_map<ALife::_OBJECT_ID, CSE_Abstract*> xrS_entities;
@@ -177,7 +178,7 @@ public:
 
 	IC ALife::_OBJECT_ID PerformIDgen(ALife::_OBJECT_ID ID)
 	{
-		return (m_tID_Generator.tfGetID(ID));
+		return (m_tID_Generator.tfGetID(ID, Device.TimerAsync(), TIER1_ID_REUSE_COOLDOWN_MS));
 	}
 
 	IC void FreeID(ALife::_OBJECT_ID ID, u32 time)

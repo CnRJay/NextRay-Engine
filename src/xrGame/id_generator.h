@@ -129,7 +129,7 @@ public:
 		return (result);
 	}
 
-	IC VALUE_ID tfGetID(VALUE_ID tValueID = tInvalidValueID)
+	IC VALUE_ID tfGetID(VALUE_ID tValueID = tInvalidValueID, TIME_ID tCurrentTime = tStartTime, TIME_ID tReuseCooldown = 0)
 	{
 		if (tValueID == VALUE_ID(-1))
 			tValueID = tInvalidValueID;
@@ -142,13 +142,28 @@ public:
 		SID_Block* legacy_end = begin + m_tLegacyBlockCount;
 		SID_Block* end = begin + m_tBlockCount;
 
-		// Prefer recycling legacy 16-bit IDs (0..65534) first so saves stay compatible with
-		// legacy scripts; only spill into extended IDs (>= 65536) when legacy IDs are full.
-		SID_Block* I = std::min_element(begin, legacy_end);
-		if (I == legacy_end || I->m_tCount == 0)
-			I = std::min_element(legacy_end, end);
-		VERIFY(I != end && I->m_tCount > 0);
-		return (tfGetFromBlock(*I, tValueID));
+		// Scan legacy 16 bit blocks for smallest m_tTimeID where tReuseCooldown == 0 or block.m_timeID == tStartTime or (tCurrentTime -block.m_tTimeId) => tReuseCooldown
+		SID_Block* best_ready = nullptr;
+		SID_Block* best_fallback = nullptr;
+		for (SID_Block* block = begin; block != legacy_end; ++block) {
+			if (block->m_tCount == 0) continue;
+			if (tReuseCooldown == 0 || block->m_tTimeID == tStartTime || TIME_ID(tCurrentTime - block->m_tTimeID) >= tReuseCooldown) {
+				if (!best_ready || block->m_tTimeID < best_ready->m_tTimeID) {
+					best_ready = block;
+				}
+			}
+			if (!best_fallback || block->m_tTimeID < best_fallback->m_tTimeID) {
+				best_fallback = block;
+			}
+		}
+
+		if (best_ready) { return tfGetFromBlock(*best_ready, tValueID); }
+		SID_Block* I = std::min_element(legacy_end, end);
+		if (I != end && I->m_tCount > 0) {
+			return tfGetFromBlock(*I, tValueID);
+		}
+		VERIFY(best_fallback != nullptr && best_fallback->m_tCount > 0);
+		return (tfGetFromBlock(*best_fallback, tValueID));
 	}
 
 private:
