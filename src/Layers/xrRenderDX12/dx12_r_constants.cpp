@@ -3,6 +3,9 @@
 #include "../xrRender/r_constants.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 
+// a constant the shader never reads gets no line
+#define UNSUPPORTED(text, name) if (VarDesc.uFlags & D3D_SVF_USED) fatal(text, name)
+
 namespace
 {
 	// Must match R_constant_table::get()'s std::lower_bound predicate (shared_str pointer order) in r_constants.cpp
@@ -61,6 +64,10 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 	D3D_SHADER_BUFFER_DESC TableDesc{};
 	CHK_DX(pTable->GetDesc(&TableDesc));
 
+	// a structured buffer lists its element layout here, which holds no constant
+	if (D3D_CT_RESOURCE_BIND_INFO == TableDesc.Type)
+		return TRUE;
+
 	for (u32 i = 0; i < TableDesc.Variables; ++i)
 	{
 		ID3DShaderReflectionVariable* pVar = pTable->GetVariableByIndex(i);
@@ -90,10 +97,11 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 		case D3D_SVT_UINT:
 			// Shader bus lanes take raw unsigned values
 			if (0 != strncmp(name, "bus_", 4))
-				fatal("R_constant_table::parse: unexpected shader variable type.", name);
+				UNSUPPORTED("R_constant_table::parse: unexpected shader variable type.", name);
 			type = RC_uint;
 			break;
 		default:
+			UNSUPPORTED("R_constant_table::parse: unexpected shader variable type.", name);
 			continue;
 		}
 
@@ -113,7 +121,10 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 			case 4: r_type = RC_1x4; break;
 			case 3: r_type = RC_1x3; break;
 			case 2: r_type = RC_1x2; break;
-			default: bSkip = TRUE; break;
+			default:
+				UNSUPPORTED("Vector: 1 components is scalar - there is special case for this!!!!!", name);
+				bSkip = TRUE;
+				break;
 			}
 			break;
 		case D3D_SVC_MATRIX_ROWS:
@@ -125,13 +136,21 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 				case 2: r_type = RC_2x4; break;
 				case 3: r_type = RC_3x4; break;
 				case 4: r_type = RC_4x4; break;
-				default: bSkip = TRUE; break;
+				default:
+					UNSUPPORTED("MATRIX_ROWS: unsupported number of Rows", name);
+					bSkip = TRUE;
+					break;
 				}
 			}
 			else
 			{
+				UNSUPPORTED("MATRIX_ROWS: unsupported number of Columns", name);
 				bSkip = TRUE;
 			}
+			break;
+		case D3D_SVC_STRUCT:
+			UNSUPPORTED("Pclass D3DXPC_STRUCT unsupported", name);
+			bSkip = TRUE;
 			break;
 		default:
 			bSkip = TRUE;

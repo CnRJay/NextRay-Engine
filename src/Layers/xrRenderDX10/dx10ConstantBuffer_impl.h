@@ -132,11 +132,7 @@ IC void dx10ConstantBuffer::set(R_constant* C, R_constant_load& L, const Fmatrix
 		WriteCheckedFixed<4 * lineSize>((u32)L.index, rows);
 		return;
 	default:
-#ifdef DEBUG
-		Debug.fatal(DEBUG_INFO, "Invalid constant run-time-type for '%s'", *C->name);
-#else
-		NODEFAULT;
-#endif
+		return;
 	}
 }
 
@@ -194,11 +190,7 @@ IC void dx10ConstantBuffer::seta(R_constant* C, R_constant_load& L, u32 e, const
 		WriteCheckedFixed<4 * lineSize>((u32)L.index + 4 * lineSize * e, rows);
 		return;
 	default:
-#ifdef DEBUG
-		Debug.fatal(DEBUG_INFO, "Invalid constant run-time-type for '%s'", *C->name);
-#else
-		NODEFAULT;
-#endif
+		return;
 	}
 }
 
