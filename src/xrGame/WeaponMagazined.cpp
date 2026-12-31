@@ -2002,6 +2002,14 @@ void CWeaponMagazined::load(IReader& input_packet)
 	SetQueueSize(m_iQueueSize);
 	load_data(m_iShotNum, input_packet);
 	load_data(m_iCurFireMode, input_packet);
+	ValidateFireMode();
+}
+
+void CWeaponMagazined::ValidateFireMode()
+{
+	const int count = (int)m_aFireModes.size();
+	if (m_iCurFireMode < 0 || m_iCurFireMode >= count)
+		m_iCurFireMode = count ? count - 1 : 0; // the same default as in Load
 }
 
 void CWeaponMagazined::net_Export(NET_Packet& P)
@@ -2016,8 +2024,7 @@ void CWeaponMagazined::net_Import(NET_Packet& P)
 	inherited::net_Import(P);
 
 	m_iCurFireMode = P.r_u8();
-	if (m_aFireModes.empty() || m_iCurFireMode >= (int)m_aFireModes.size())
-		m_iCurFireMode = 0;
+	ValidateFireMode();
 	SetQueueSize(GetCurrentFireMode());
 }
 
