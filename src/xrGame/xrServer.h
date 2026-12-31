@@ -185,6 +185,12 @@ public:
 		return (m_tID_Generator.vfFreeID(ID, time));
 	}
 
+	// For when you need to return a never-registered scratch id for immediate Process_spawn reclaim without disturbing the block's destroy timestamp.
+	IC void FreeID_PreserveTime(ALife::_OBJECT_ID ID)
+	{
+		return (m_tID_Generator.vfFreeID_PreserveTime(ID));
+	}
+
 	IC const id_generator_type& id_generator() const
 	{
 		return m_tID_Generator;
