@@ -83,7 +83,8 @@ public:
 		// stay responsive while moving players on unreachable terrain cannot trigger per-frame A* spam.
 		if (m_has_failed_dest && Device.dwTimeGlobal < m_next_retry_time &&
 			dest_vertex_id != m_failed_dest_vertex_id &&
-			Device.dwTimeGlobal >= m_last_fail_time + min_dest_change_retry_cooldown)
+			Device.dwTimeGlobal >= m_last_fail_time + min_dest_change_retry_cooldown &&
+			ai().level_graph().valid_vertex_id(dest_vertex_id))
 		{
 			const Fvector& new_pos = ai().level_graph().vertex_position(dest_vertex_id);
 			if (new_pos.distance_to_sqr(m_failed_dest_pos) > _sqr(6.0f))
