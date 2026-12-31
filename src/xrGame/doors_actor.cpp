@@ -57,6 +57,11 @@ CScriptGameObject* actor::lua_game_object() const
 
 //Alundaio: END
 
+bool actor::is_destroying() const
+{
+	return m_object.getDestroy() != 0;
+}
+
 void actor::revert_states(doors_type& doors, door_state const state)
 {
 	doors_type::const_iterator i = doors.begin();

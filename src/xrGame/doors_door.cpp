@@ -11,6 +11,8 @@
 #include "script_game_object.h"
 #include "doors.h"
 #include "doors_actor.h"
+#include "level.h"
+#include "actor.h"
 
 using doors::door;
 using doors::actor;
@@ -161,8 +163,17 @@ void door::change_state(actor* initiator)
 	if (m_state == m_target_state)
 		return;
 
-	m_object.callback(GameObject::eUseObject)(m_object.lua_game_object(),
-	                                          (CScriptGameObject*)(initiator ? initiator->lua_game_object() : 0));
+	if (m_object.getDestroy() || !g_pGameLevel || !Level().bReady || !g_actor || g_actor->getDestroy())
+		return;
+
+	CScriptGameObject* const door_go = m_object.lua_game_object();
+	if (!door_go)
+		return;
+
+	CScriptGameObject* const initiator_go = (initiator && !initiator->is_destroying())
+		? initiator->lua_game_object()
+		: nullptr;
+	m_object.callback(GameObject::eUseObject)(door_go, initiator_go);
 #ifdef DEBUG
 	if ( g_debug_doors)
 		Msg						( "door[%s] started to change its state to [%s]", m_object.cName().c_str(), m_target_state == door_state_open ? "open" : "closed" );
