@@ -8,7 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**New**
+- Merged latest upstream demonized fixes
+
 **Fixes**
+- Fixed player satiety queries always returning full satiety instead of the actual hunger level
+- Fixed physics objects falling through sloped terrain on first contact
+- Fixed crashes when monsters are hit by deleted objects or die without a killer and stopped sourceless hits from blaming the player
+- Fixed crashes when scripts access invalid game vertices, duplicate PDA contact spots, or HUD and PDA elements during a HUD reload
+- Fixed crashes when UI mouse handlers add or remove child windows and fixed negative slider comparisons and missing PDA task icons
+- Fixed traders equipping weapons or outfits sold to them, disabled level changers still triggering, jammed rifles reloading already-loaded grenade launchers, and eating already-consumed items
+- Fixed quickloading with frozen game time failing to bring nearby objects online and preserved wound bone state across saves
+- Fixed nested saves overwriting the active save filename and fixed config save and load paths breaking when folder names contain dots
+- Fixed rare crashes and lock leaks during texture memory reporting, texture reloads, logger faults, and shutdown
+- Fixed texture memory counters overflowing past 4 GB and fixed screenshot compression and script export bugs
+- Fixed thunderbolt cloud flashes without a bolt model, cyclic shader include crashes, and ignored objects being culled by detail distance
 - Raised the object count warning threshold to match the expanded 32-bit object ID limit so high-object saves stop firing false limit warnings
 - Fixed a crash when loading or transitioning into levels like Dead City if a mutant or NPC picked an invalid pathfinding destination after a failed path
 - Fixed a crash on reload when NPCs tried to run door scripts while the level was unloading
