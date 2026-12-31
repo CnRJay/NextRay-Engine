@@ -199,13 +199,20 @@ void xrLogger::SimpleMessage(LPCSTR Message, u32 MessageSize /*= 0*/)
 	}
 
 	bool shouldWake = false;
+	// Lock regions that call out use __finally because xrCore builds without C++ unwinding,
+	// so a guard would stay owned after an exception caught higher up
+	logDataGuard.Enter();
+	__try
 	{
-		xrCriticalSectionGuard guard(&logDataGuard);
 		if (bIsAlive.load(std::memory_order_acquire))
 		{
 			logData->emplace(LogRecord(msgToLog.c_str(), (u32)msgToLog.size()));
 			shouldWake = true;
 		}
+	}
+	__finally
+	{
+		logDataGuard.Leave();
 	}
 	if (shouldWake)
 		UnpauseLogging();
@@ -249,11 +256,18 @@ void xrLogger::InitLog()
 
 void xrLogger::InternalFlushLog()
 {
-	xrCriticalSectionGuard g(logFlushGuard);
-	PROF_EVENT("Log Flush", PROF_CAT(IO))
-	if (logFile != nullptr)
+	logFlushGuard.Enter();
+	__try
 	{
-		logFile->flush();
+		PROF_EVENT("Log Flush", PROF_CAT(IO))
+		if (logFile != nullptr)
+		{
+			logFile->flush();
+		}
+	}
+	__finally
+	{
+		logFlushGuard.Leave();
 	}
 }
 
@@ -281,14 +295,28 @@ void xrLogger::AddLogCallback(LogCallback logCb)
 	if (logCb == nullptr)
 		return;
 
-	xrCriticalSectionGuard guard(&theLogger->logCallbackGuard);
-	theLogger->logCallbackList.push_back(logCb);
+	theLogger->logCallbackGuard.Enter();
+	__try
+	{
+		theLogger->logCallbackList.push_back(logCb);
+	}
+	__finally
+	{
+		theLogger->logCallbackGuard.Leave();
+	}
 }
 
 void xrLogger::RemoveLogCallback(LogCallback logCb)
 {
-	xrCriticalSectionGuard guard(&theLogger->logCallbackGuard);
-	theLogger->logCallbackList.remove(logCb);
+	theLogger->logCallbackGuard.Enter();
+	__try
+	{
+		theLogger->logCallbackList.remove(logCb);
+	}
+	__finally
+	{
+		theLogger->logCallbackGuard.Leave();
+	}
 }
 
 void xrLogger::InternalCloseLog()
@@ -399,8 +427,9 @@ bool xrLogger::InternalPrintRecord()
 		}
 
 		// demonized: add tempLogData in case the logFile initialization takes time
+		logFlushGuard.Enter();
+		__try
 		{
-			xrCriticalSectionGuard flushGuard(logFlushGuard);
 			if (logFile != nullptr)
 			{
 				while (!tempLogData.empty())
@@ -422,11 +451,22 @@ bool xrLogger::InternalPrintRecord()
 				tempLogData.push(line);
 			}
 		}
-
-		xrCriticalSectionGuard guard(&logCallbackGuard);
-		for (const LogCallback& FnCallback : logCallbackList)
+		__finally
 		{
-			FnCallback(line.c_str());
+			logFlushGuard.Leave();
+		}
+
+		logCallbackGuard.Enter();
+		__try
+		{
+			for (const LogCallback& FnCallback : logCallbackList)
+			{
+				FnCallback(line.c_str());
+			}
+		}
+		__finally
+		{
+			logCallbackGuard.Leave();
 		}
 	}
 
