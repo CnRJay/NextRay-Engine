@@ -2482,7 +2482,8 @@ void CRenderTarget::phase_combine()
 		m_native_lighting && m_native_lighting->HasClustersThisFrame() &&
 		posRt && genTmp && genRt && gen0Rt);
 	const bool need_upscaler_reactive_delta = (isMain && !svp_pass && !_menu_pp &&
-		ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) &&
+		ps_r4_native_graphics != 0 && ps_r4_upscaler >= 2 &&
+		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) &&
 		m_native_gfx && genTmp && gen0Rt);
 	const bool want_shells = (!_menu_pp && Device.m_rt_env.valid && Device.m_rt_env.physical_shell_count > 0u && gen0Rt != nullptr);
 	const bool want_fracture = (!_menu_pp && Device.m_rt_env.valid &&
@@ -3707,12 +3708,15 @@ void CRenderTarget::phase_combine()
 
 					const auto& RV = Device.m_rt_view;
 					float jx = 0.0f, jy = 0.0f;
-					if (ps_r4_upscaler == 1)
-						GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
-					else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-						GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
-					else if (ps_r4_upscaler >= 2)
-						GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
+					if (ps_r4_native_graphics != 0)
+					{
+						if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+							GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
+						else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+							GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
+						else if (ps_r4_upscaler >= 2)
+							GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
+					}
 
 					SStreamlineFrameConsts slConsts{};
 					slConsts.view = RV.mView;
@@ -3780,12 +3784,15 @@ void CRenderTarget::phase_combine()
 
 					const auto& RV = Device.m_rt_view;
 					float jx = 0.0f, jy = 0.0f;
-					if (ps_r4_upscaler == 1)
-						GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
-					else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-						GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
-					else if (ps_r4_upscaler >= 2)
-						GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
+					if (ps_r4_native_graphics != 0)
+					{
+						if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+							GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
+						else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+							GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
+						else if (ps_r4_upscaler >= 2)
+							GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
+					}
 
 					SFsrFrameGenInputs fgIn{};
 					fgIn.hudLessRes = hudLessRes;
@@ -4526,7 +4533,7 @@ void CRenderTarget::phase_ssfx_taa()
 	// True PIP TAA hard-skip mask over the composited scope lens (Native TAA & legacy SSFX TAA only;
 	// under DLSS/FSR True PIP is deferred post-upscaling at full display resolution so no mask or raw copy is needed).
 	const bool isScaledMain = (isMain && !isSVPPass && IsScaled() && rt_scene_aa && rt_scene_aa->pSurface);
-	const bool hwUpscalerActive = (isMain && !isSVPPass && ps_r4_upscaler >= 2 &&
+	const bool hwUpscalerActive = (ps_r4_native_graphics != 0 && isMain && !isSVPPass && ps_r4_upscaler >= 2 &&
 		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler));
 	bool svpLensMasked = false;
 	if (!hwUpscalerActive && !isScaledMain && ps_r__svp_taa_mask && Device.true_pip_on && !isSVPPass && isMain && Device.IsRenderSVPActive() &&
@@ -4564,7 +4571,7 @@ void CRenderTarget::phase_ssfx_taa()
 		uin.colRt = colRt;
 		uin.mvRt = mvRt;
 		// Preserve crisp pre-upscale True PIP scope lens & reticle so DLSS/DLAA/FSR never blur them.
-		if (svpLensMasked && ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+		if (svpLensMasked && hwUpscalerActive)
 		{
 			if (isScaledMain)
 			{
