@@ -78,6 +78,7 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 			break;
 		default:
 			UNSUPPORTED("R_constant_table::parse: unexpected shader variable type.", name);
+			continue;
 		}
 
 		// Rindex,Rcount
@@ -111,6 +112,7 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 					break;
 				default:
 					UNSUPPORTED("Vector: 1 components is scalar - there is special case for this!!!!!", name);
+					bSkip = TRUE;
 					break;
 				}
 			}
@@ -145,20 +147,24 @@ BOOL R_constant_table::parseConstants(ID3DShaderReflectionConstantBuffer* pTable
 						break;
 					default:
 						UNSUPPORTED("MATRIX_ROWS: unsupported number of Rows", name);
+						bSkip = TRUE;
 						break;
 					}
 					break;
 				default:
 					UNSUPPORTED("MATRIX_ROWS: unsupported number of Columns", name);
+					bSkip = TRUE;
 					break;
 				}
 			}
 			break;
 		case D3D10_SVC_MATRIX_COLUMNS:
 			UNSUPPORTED("Pclass MATRIX_COLUMNS unsupported", name);
+			bSkip = TRUE;
 			break;
 		case D3D10_SVC_STRUCT:
 			UNSUPPORTED("Pclass D3DXPC_STRUCT unsupported", name);
+			bSkip = TRUE;
 			break;
 		case D3D10_SVC_OBJECT:
 			{
