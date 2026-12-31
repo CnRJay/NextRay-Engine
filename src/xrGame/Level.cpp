@@ -1570,7 +1570,8 @@ void CLevel::OnRender()
 				UIRender->BeginRecord(0);
 			}
 			RENDER_SCOPE(ui_pda_3d);
-			ps_r4_hdr10_pda = 1; // !!! HACK !!!
+			if (!decoupled_rec)
+				ps_r4_hdr10_pda = 1; // !!! HACK !!!
 
 			pda->Draw();
 			CUICursor* cursor = &UI().GetUICursor();
@@ -1621,7 +1622,8 @@ void CLevel::OnRender()
 				Render->RenderToTarget(Render->rtPDA);
 			}
 
-			ps_r4_hdr10_pda = 0;
+			if (!decoupled_rec)
+				ps_r4_hdr10_pda = 0;
 		}
 
 		if (Actor() && Actor()->m_bDelayDrawPickupItems)
