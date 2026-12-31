@@ -9,20 +9,58 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
-- Fixed Warfare new-game life simulation piling up way too many NPCs on smart terrains by letting forced A-Life updates run every smart terrain and squad without cooldown throttling
+- Fixed DX12 swapchain depth format breaking DLAA, FSR Native AA, DLSS Frame Generation, and FSR Frame Generation
+- Fixed DX12 crashes on shutdown, resize, or quality changes with AMD FSR 3 Frame Generation and fixed broken FSR 3.1.2 temporal accumulation
+- Fixed DX12 crashes when toggling DLSS Frame Generation, opening the pause menu with DLSS-G active, or using DLSS Frame Generation with Native TAA or FSR
+- Fixed DX12 ray tracing crashes, GPU synchronization glitches, dynamic light collisions with volumetric fog, and missing sun shadows when RT shadows fail
+- Fixed DX12 DirectStorage texture uploads failing on small mips or displaying corrupt textures when a load error occurs
+- Fixed DX12 ImGui font corruption after device resets and crashes when toggling HDR10
+- Fixed DX12 barrier, command queue, shader pipeline cache, occlusion query, and texture streaming crashes
+- Fixed DX12 True PIP scope shadows, 3D volumetric fluid scaling, and grass culling after dynamic render scale changes
+- Fixed DX12 release zips missing `dxcompiler.dll`, `dxil.dll`, `sl.dlss_d.dll`, and `nvngx_dlssd.dll`, which disabled ray tracing, mesh shaders, and DLSS Ray Reconstruction out of the box
+
+---
+
+## [1.0.9] - 2026-12-30
+
+**New**
+- Merged latest upstream demonized fixes
+- Added real-time 3D spatial audio with wall sound muffling, air distance absorption, dynamic room echo, and optional 3D headphone audio
+- Added spatial audio, room echo, and 3D headphone audio toggles to the Sound options menu
+- Kept menu music, UI sounds, and footsteps on a clean direct stereo path so 3D headphone audio never makes them sound distant or tinny
+- Added smoother NPC animation blending, natural turning, stride speed matching, and body leaning
+- Added procedural bullet hit flinches when stalkers take gunfire
+- Added natural ragdoll muscle collapse when NPCs die instead of going instantly limp
+- Enabled stalkers sprinting to cover and blood splatters on dynamic objects by default
+- Overhauled offline A-Life simulation and online switching so approaching stalkers and squads load in smoothly without stutters
+- Moved grass rendering to a GPU-resident pool with automatic simplified distance and shadow meshes for higher FPS in dense grass
+- Smoothed out stair camera movement and physics interpolation
+
+**Fixes**
+- Reduced CPU spikes during large firefights by budgeting NPC pathfinding bursts and skipping redundant failed searches
+- Improved framerate around flickering point lights like campfires and lamps by stabilizing their shadow projections
+- Reduced memory usage after loading DLTX configs on startup
+- Fixed Warfare new-game life simulation piling up way too many NPCs on smart terrains
 - Fixed night grass shifting from dark to bright when looking down at it with NextRay graphics enabled
 - Fixed Wearable Devices watches and wrist PDAs staying unblurred and ignoring night vision when DLSS or FSR scaling is enabled
-- Fixed blurry dark smudges appearing on first-person gun metal and hands in NextRay ambient occlusion and reflections (especially when Screen Space Shaders and Atmospherics are disabled)
+- Fixed blurry dark smudges appearing on first-person gun metal and hands in NextRay ambient occlusion and reflections when Screen Space Shaders and Atmospherics are disabled
 - Fixed the game immediately going Not Responding or crashing if you Alt-Tab or click while starting up from Mod Organizer 2
-- Fixed sun rays and 3D flashlight or campfire volumetric beams being nearly invisible in clear weather when NextRay Volumetric Fog & Lighting is enabled
+- Fixed sun rays and 3D flashlight or campfire volumetric beams being nearly invisible in clear weather when NextRay Volumetric Fog and Lighting is enabled
 - Fixed leftover `00_modded_exes_gamedata.db0` archives in `db/mods` from manual modded EXEs installs breaking grass and spawning it at the center of the map
 - Fixed grass disappearing after changing grass or video settings in the in-game menu
-- Fixed grass cutting out in sharp rectangular bands or vanishing around the player at maxed grass density and distance settings (including dense grass mods like Poppy Field and Grizzly Overgrown) by raising the GPU grass pool limit and prioritizing grass closest to the camera
+- Fixed grass cutting out in sharp rectangular bands or vanishing around the player at maxed grass density and distance settings with dense grass mods like Poppy Field and Grizzly Overgrown
+- Fixed occasional grass sorting glitches from floating-point rounding
+- Fixed 3DSS night vision scope blur disappearing and refreshed scope blur after deferred scope rendering
+- Fixed poltergeist lightning effects disappearing inside True PIP scopes
+- Fixed multi-palette thermal scopes like OWC and Zona failing to switch modes and restored scope lens tint and reflections
+- Fixed first-person legs twisting or detaching when running
+- Fixed NPCs jittering slightly at the end of smooth turns
+- Fixed a crash when a controller was destroyed during a psy-attack
 - Fixed a random crash during squad combat when an enemy NPC was removed from the level
 - Fixed a DirectX 11 blend state cache leak that caused framerates to slowly drop to a crawl over time around volumetric lights and scopes
 - Fixed weapon reload and quick melee knife animations getting stuck or cut off on certain weapons
 - Fixed a crash when changing the game language in the Options menu and clicking Apply
-- Fixed a crash that could happen when opening menus or text input boxes before their UI texture finished loading
+- Fixed a crash when opening menus or text input boxes before their UI texture finished loading
 - Fixed random multicore crashes from shared string reference counts racing across threads
 - Fixed crashes when lights or 3D models were removed while the render thread was still drawing the previous frame
 - Fixed crashes and visual glitches when Shader Bus mods updated shader data while the render thread was reading it
@@ -48,6 +86,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed player gravity staying disabled after letting go of a ladder mid-climb
 - Fixed a LuaJIT 2.1 GC64 garbage collector bug that could leave live script objects unmarked and cause random crashes
 - Fixed save serialization bugs that could corrupt saved Lua data or crash when loading damaged save data
+- Fixed crashes when loading saves after a mod script was updated
 - Fixed memory leaks and double-execution crashes in Lua script bindings and script logging
 - Fixed remaining 65,535 object ID overflow bugs on long playthroughs across spawns, traders, explosives, killer tracking, psy-dog phantoms, stashes, HUD, grass benders, and Shader Bus
 - Fixed crashes when Lua scripts pass `%` characters to ImGui text or tooltips, or reload scripted weapon attachments
@@ -63,7 +102,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed crashes when interacting with objects, picking up items, opening stashes, talking to removed NPCs, or triggering artefact and grenade hits
 - Fixed crashes with invalid ammo types, missing weapon attachment bones, mounted machine guns, and the RG-6 spawning phantom rockets when full
 - Fixed UI crashes from clipped HUD elements, right-click submenus, long password text fields, broken icon layers, and long string table lines
-- Fixed an immediate level-load crash compiling instanced grass shaders when Screen Space Shaders or Atmospherics is turned off (DX11 and DX12)
+- Fixed an immediate level-load crash compiling instanced grass shaders when Screen Space Shaders or Atmospherics is turned off
 - Fixed a memory leak and broken Shader Bus object masks inside True PIP scopes
 - Fixed broken True PIP scope volumetric fog alignment and clipped shadow tiles inside scopes
 - Fixed crashes and VRAM leaks in DX11 occlusion queries, HDAO/SSAO, legacy SSS TAA, and SSFX blur passes
@@ -72,16 +111,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed DX11 ignoring the selected GPU adapter on multi-GPU systems and fixed texture streaming and shader cache thread races
 - Fixed ReShade compatibility crashes during window resize or game shutdown
 - Sped up thermal scope blur shaders and fixed invalid math in HDR10 grading, lens flares, and scope TAA jitter
-- Fixed DX12 swapchain depth format breaking DLAA, FSR Native AA, DLSS Frame Generation, and FSR Frame Generation
-- Fixed DX12 crashes on shutdown, resize, or quality changes with AMD FSR 3 Frame Generation and fixed broken FSR 3.1.2 temporal accumulation
-- Fixed DX12 crashes when toggling DLSS Frame Generation, opening the pause menu with DLSS-G active, or using DLSS Frame Generation with Native TAA or FSR
-- Fixed DX12 ray tracing crashes, GPU synchronization glitches, dynamic light collisions with volumetric fog, and missing sun shadows when RT shadows fail
-- Fixed DX12 DirectStorage texture uploads failing on small mips or displaying corrupt textures when a load error occurs
-- Fixed DX12 ImGui font corruption after device resets and crashes when toggling HDR10
-- Fixed DX12 barrier, command queue, shader pipeline cache, occlusion query, and texture streaming crashes
-- Fixed DX12 True PIP scope shadows, 3D volumetric fluid scaling, and grass culling after dynamic render scale changes
-- Fixed DX12 release zips missing `dxcompiler.dll`, `dxil.dll`, `sl.dlss_d.dll`, and `nvngx_dlssd.dll`, which disabled ray tracing, mesh shaders, and DLSS Ray Reconstruction out of the box
-- Plus over 500 other stability, threading, AI, physics, audio, scripting, shader, and DX11/DX12 fixes from a full codebase audit
+- Plus over 500 other stability, threading, AI, physics, audio, scripting, and rendering fixes from a full codebase audit
 
 ---
 
