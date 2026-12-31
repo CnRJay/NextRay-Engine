@@ -467,6 +467,7 @@ public:
 	virtual bool SupportsDecoupledRender() const { return false; }
 	virtual void ExtractFrame() {}
 	virtual void RenderSubmit() {}
+	virtual void RecordWorldRenderableUI() {}
 	virtual void CaptureDebugRender() {}
 	virtual void FlushDebugRender() {}
 	virtual void RenderUI3DDirect() = 0;

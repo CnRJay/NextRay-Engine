@@ -492,6 +492,7 @@ public:
 	virtual bool SupportsDecoupledRender() const override { return true; }
 	virtual void ExtractFrame() override;
 	virtual void RenderSubmit() override;
+	virtual void RecordWorldRenderableUI() override;
 	virtual void CaptureDebugRender() override;
 	virtual void FlushDebugRender() override;
 	virtual void RenderUI3DDirect() override;

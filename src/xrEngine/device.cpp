@@ -1073,9 +1073,12 @@ void CRenderDevice::on_idle()
 		// Run deferred ImGui OnFrame() now that Render Thread is quiescent and before CaptureFrame().
 		m_imgui.FlushDeferredFrame();
 
-		// Record all 2D UI / 3D PDA / 3D HUD Item UI / BulletManager / HUD / Console / ImGui on Main Thread.
+		// Record all 2D UI / 3D PDA / 3D HUD Item UI / World Attachment UI / BulletManager / HUD / Console / ImGui on Main Thread.
 		m_decoupled_ui_recording = true;
 		m_decoupled_pda_pending = false;
+		UIRender->BeginRecord(4);
+		::Render->RecordWorldRenderableUI();
+		UIRender->EndRecord();
 		UIRender->BeginRecord(2);
 		if (g_hud && g_hud->RenderActiveItemUIQuery())
 			g_hud->RenderActiveItemUI();
