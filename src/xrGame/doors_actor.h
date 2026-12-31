@@ -27,6 +27,7 @@ namespace doors
 		void on_door_destroy(door& door);
 		pcstr get_name() const;
 		CScriptGameObject* lua_game_object() const; //Alundaio
+		bool is_destroying() const;
 #ifdef DEBUG
 	void				render			( ) const;
 #endif // #ifdef DEBUG
