@@ -593,7 +593,8 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 	if (0 == (T->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	xrCriticalSectionGuard guard(creationGuard);
 	auto I = m_textures.find(const_cast<LPSTR>(*T->cName));
-	if (I != m_textures.end()) m_textures.erase(I);
+	// A newer texture may hold the name, so only this texture's own entry goes
+	if (I != m_textures.end() && I->second == T) m_textures.erase(I);
 }
 
 CMatrix* CResourceManager::_CreateMatrix(LPCSTR Name)
