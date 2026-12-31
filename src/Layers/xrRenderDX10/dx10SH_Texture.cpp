@@ -80,9 +80,8 @@ bool CTexture::QueueAsyncLoad()
 	if (!TryClaimLoad())
 		return false;
 	CTexture* self = this;
-	static DWORD this_thread_id = 0;
-	this_thread_id = GetCurrentThreadId();
-	textures_load_tasks.run([self]()
+	const DWORD this_thread_id = GetCurrentThreadId();
+	textures_load_tasks.run([self, this_thread_id]()
 	{
 		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
 		self->LoadClaimed();

@@ -403,9 +403,8 @@ void CResourceManager::DeferredUpload()
 
 	extern xr_dedicated_task_group textures_load_tasks;
 
-	static DWORD this_thread_id = 0;
-	this_thread_id = GetCurrentThreadId();
-	xr_parallel_foreach(textures.begin(), textures.end(), [](CTexture* texture)
+	const DWORD this_thread_id = GetCurrentThreadId();
+	xr_parallel_foreach(textures.begin(), textures.end(), [this_thread_id](CTexture* texture)
 	{
 		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
 		if (texture && !texture->IsLoaded() && texture->TryClaimLoad())
