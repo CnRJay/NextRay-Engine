@@ -31,7 +31,7 @@ public:
 	void DeferredLoad(BOOL E) override { (void)E; }
 	void ResourcesDeferredUpload() override {}
 	void ResourcesDeferredUnload() override {}
-	void ResourcesGetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u32& c_lmaps) override;
+	bool ResourcesGetMemoryUsage(u64& m_base, u32& c_base, u64& m_lmaps, u32& c_lmaps) override;
 	void ResourcesDestroyNecessaryTextures() override {}
 	void ResourcesStoreNecessaryTextures() override {}
 	void ResourcesDumpMemoryUsage() override {}
