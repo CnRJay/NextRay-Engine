@@ -489,7 +489,16 @@ void CWeaponSSRS::state_Fire(float dt)
 		}
 
 		CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
-		if (!io || NULL == io->inventory().ActiveItem())
+		CEntity* E = smart_cast<CEntity*>(H_Parent());
+		if (!io || !E)
+		{
+			// a stash, for example, can't fire
+			Msg("! [%s]: in the firing state, but its parent [%s] can't fire, stopping", cName().c_str(), H_Parent()->cName().c_str());
+			StopShooting();
+			return;
+		}
+
+		if (NULL == io->inventory().ActiveItem())
 		{
 			Log("current_state", GetState());
 			Log("next_state", GetNextState());
@@ -502,7 +511,6 @@ void CWeaponSSRS::state_Fire(float dt)
 		Fvector p1, d;
 		p1.set(get_LastFP());
 		d.set(get_LastFD());
-		CEntity* E = smart_cast<CEntity*>(H_Parent());
 
 		if (!E->g_stateFire())
 		{
