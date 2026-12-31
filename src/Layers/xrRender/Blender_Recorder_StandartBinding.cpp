@@ -1369,11 +1369,13 @@ static class cl_prev_to_curr : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		const Fmatrix& prevV = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.mView_prev : Device.mView_prev;
+		const bool on_rt = CRenderThread::IsOnRenderThread();
+		const Fmatrix& currV = on_rt ? Device.m_rt_view.mView : Device.mView;
+		const Fmatrix& prevV = on_rt ? Device.m_rt_view.mView_prev : Device.mView_prev;
 		Fmatrix invPrevV;
 		invPrevV.invert(prevV);
 		Fmatrix prevToCurr;
-		prevToCurr.mul_43(RCache.xforms.m_v, invPrevV);
+		prevToCurr.mul_43(currV, invPrevV);
 		RCache.set_c(C, prevToCurr);
 	}
 } binder_prev_to_curr;
