@@ -431,7 +431,7 @@ void script_attachment::RenderAt(IDSGraphManager* DM, const Fmatrix& transform)
 {
     if (!m_bVisible) return;
 	Visual()->getVisData().hom_frame = Device.dwFrame;
-	if (!DM->get_HUD() && !m_parent_attachment)
+	if (!DM->get_HUD() && !m_parent_attachment && HasAnyUI())
 		DM->add_RenderableUI(this);
 
 	// the draw keeps its caller's tag, set_Object leaves only this attachment's own mask bits
@@ -474,10 +474,14 @@ void script_attachment::RenderUI(bool defer_r1)
 			return;
 		}
 		for (auto& pair : m_children)
-			pair.second->RenderUI(false);
+			if (pair.second)
+				pair.second->RenderUI(false);
 
 	if (m_script_ui)
 		{
+		IKinematics* K = Kinematics();
+		if (!K)
+			return;
 
 		IUIRender::ePointType bk;
 
@@ -487,10 +491,10 @@ void script_attachment::RenderUI(bool defer_r1)
 
 		Fmatrix LM;
 		Fmatrix ui_bone;
-		if (Kinematics()->LL_BoneCount() > m_script_ui_bone)
-			ui_bone = Kinematics()->LL_GetTransform(m_script_ui_bone);
+		if (K->LL_BoneCount() > m_script_ui_bone)
+			ui_bone = K->LL_GetTransform(m_script_ui_bone);
 		else
-			ui_bone = Kinematics()->LL_GetTransform(Kinematics()->LL_GetBoneRoot());
+			ui_bone = K->LL_GetTransform(K->LL_GetBoneRoot());
 
 		LM.mul(renderable.xform, ui_bone);
 		LM.mulB_43(m_script_ui_mat);

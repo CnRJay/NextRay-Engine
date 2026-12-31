@@ -1172,7 +1172,7 @@ void dxUIRenderR5::RecordUI3DDirect(u32 batch_idx)
 	m_recCullSet = false;
 }
 
-void dxUIRenderR5::Replay(int bucket)
+void dxUIRenderR5::Replay(int bucket, bool clear)
 {
 	if (bucket < 0 || bucket >= kNumBuckets)
 		return;
@@ -1237,7 +1237,13 @@ void dxUIRenderR5::Replay(int bucket)
 		}
 	}
 
+	// Ensure no UI widget can leak an active scissor rectangle into subsequent 3D/HUD forward draws.
+	if (m_hasScissor)
+		SetScissor(nullptr);
+
 	m_recordingBucket = prevRec;
+	if (clear)
+		b.Clear();
 }
 
 // =============================================================================

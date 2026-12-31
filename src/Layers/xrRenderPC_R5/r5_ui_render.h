@@ -86,7 +86,7 @@ private:
 class dxUIRenderR5 : public IUIRender
 {
 public:
-	static constexpr int kNumBuckets = 4;
+	static constexpr int kNumBuckets = 5;
 
 	dxUIRenderR5() = default;
 
@@ -107,7 +107,7 @@ public:
 
 	void BeginRecord(int bucket, bool clear = true) override;
 	void EndRecord() override;
-	void Replay(int bucket) override;
+	void Replay(int bucket, bool clear = true) override;
 	bool IsRecording() const override { return m_recordingBucket >= 0; }
 	void RecordUI3DDirect(u32 batch_idx) override;
 

@@ -117,7 +117,7 @@ void dxUIRender::RecordFontQuads(const ref_shader& shader, const FVF::TL* verts,
 	m_rec_has_shader = (shader != nullptr);
 }
 
-void dxUIRender::Replay(int bucket)
+void dxUIRender::Replay(int bucket, bool clear)
 {
 	if (bucket < 0 || bucket >= kNumBuckets)
 		return;
@@ -197,6 +197,8 @@ void dxUIRender::Replay(int bucket)
 			u32 lockOffset = 0;
 			if (cmd.type == UICmd::cmdDrawTL)
 			{
+				if (cmd.vert_offset + cmd.vert_count > b.tl_verts.size())
+					break;
 				FVF::TL* dst = (FVF::TL*)RCache.Vertex.Lock(cmd.vert_count, hGeom_TL.stride(), lockOffset);
 				CopyMemory(dst, b.tl_verts.data() + cmd.vert_offset, cmd.vert_count * sizeof(FVF::TL));
 				RCache.Vertex.Unlock(cmd.vert_count, hGeom_TL.stride());
@@ -204,6 +206,8 @@ void dxUIRender::Replay(int bucket)
 			}
 			else
 			{
+				if (cmd.vert_offset + cmd.vert_count > b.lit_verts.size())
+					break;
 				FVF::LIT* dst = (FVF::LIT*)RCache.Vertex.Lock(cmd.vert_count, hGeom_LIT.stride(), lockOffset);
 				CopyMemory(dst, b.lit_verts.data() + cmd.vert_offset, cmd.vert_count * sizeof(FVF::LIT));
 				RCache.Vertex.Unlock(cmd.vert_count, hGeom_LIT.stride());
@@ -215,7 +219,7 @@ void dxUIRender::Replay(int bucket)
 
 		case UICmd::cmdDrawFontQuads:
 		{
-			if (cmd.vert_count == 0)
+			if (cmd.vert_count == 0 || cmd.vert_offset + cmd.vert_count > b.tl_verts.size())
 				break;
 			if (cmd.shader_idx < b.shaders.size() && b.shaders[cmd.shader_idx])
 				RCache.set_Shader(b.shaders[cmd.shader_idx]);
@@ -236,7 +240,14 @@ void dxUIRender::Replay(int bucket)
 		}
 	}
 
-	b.clear();
+	// Ensure no UI widget can leak an active scissor rectangle into subsequent 3D/HUD forward draws.
+#if (RENDER == R_R3) || (RENDER == R_R4)
+	StateManager.OverrideScissoring(false, FALSE);
+#endif
+	RCache.set_Scissor(nullptr);
+
+	if (clear)
+		b.clear();
 }
 
 void dxUIRender::SetShader(IUIShader& shader)

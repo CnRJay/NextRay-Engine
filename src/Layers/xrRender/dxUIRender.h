@@ -42,7 +42,7 @@ public:
 
 	virtual void BeginRecord(int bucket, bool clear = true) override;
 	virtual void EndRecord() override;
-	virtual void Replay(int bucket) override;
+	virtual void Replay(int bucket, bool clear = true) override;
 	virtual bool IsRecording() const override { return m_recording_bucket >= 0; }
 	virtual void RecordUI3DDirect(u32 batch_idx) override;
 
@@ -90,7 +90,7 @@ private:
 		}
 	};
 
-	static constexpr int kNumBuckets = 4;
+	static constexpr int kNumBuckets = 5;
 	UICmdBucket m_buckets[kNumBuckets];
 	int m_recording_bucket = -1;
 	ref_shader m_recorded_shader;

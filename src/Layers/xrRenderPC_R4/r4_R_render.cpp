@@ -767,6 +767,11 @@ void CRender::RenderSubmit()
 	svp_stats::draw_overlay();
 }
 
+void CRender::RecordWorldRenderableUI()
+{
+	GMBase.r_dsgraph_render_ui(true);
+}
+
 void CRender::CaptureDebugRender()
 {
 	DebugRenderImpl.CaptureForRenderThread();

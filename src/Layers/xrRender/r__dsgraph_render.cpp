@@ -28,6 +28,7 @@
 #include "../../xrEngine/xr_object.h"
 
 #include "../../Include/xrRender/ParticleCustom.h"
+#include "../../Include/xrRender/UIRender.h"
 
 using namespace R_dsgraph;
 
@@ -2035,7 +2036,21 @@ void CDSGraphManager::r_dsgraph_render_ui_3d_batch(SUI3DIconBatch& batch)
 
 void CDSGraphManager::r_dsgraph_render_ui(bool _clear)
 {
-	// Capture may run on workers; UI drawing touches RCache and runs here on the render thread.
+	if (!i_mask[fl_normal])
+	{
+		if (_clear)
+			renderable_ui.clear();
+		return;
+	}
+	if (CRenderThread::IsOnRenderThread())
+	{
+		// World attachment UI was recorded into Bucket 4 on the Main Thread during the quiescent
+		// sync point (never dereference raw IRenderable* or invoke Lua/UI from the Render Thread).
+		// Preserve Bucket 4 across the SVP pass (_clear == false) and clear on the Main pass (_clear == true).
+		if (UIRender)
+			UIRender->Replay(4, _clear);
+		return;
+	}
 	for (IRenderable* object : renderable_ui)
 		object->renderable_RenderUI();
 	if (_clear)

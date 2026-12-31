@@ -519,6 +519,7 @@ public:
 	bool SupportsDecoupledRender() const override { return true; }
 	void ExtractFrame() override;
 	void RenderSubmit() override;
+	void RecordWorldRenderableUI() override;
 	void CaptureDebugRender() override;
 	void FlushDebugRender() override;
 	virtual void RenderUI3DDirect();

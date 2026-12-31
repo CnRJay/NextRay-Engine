@@ -187,6 +187,15 @@ public:
 	void RenderUI(bool defer_r1 = true);
 	virtual void renderable_RenderUI() override { RenderUI(); }
     bool HasUI() { return m_script_ui; }
+	bool HasAnyUI() const
+	{
+		if (m_script_ui)
+			return true;
+		for (const auto& pair : m_children)
+			if (pair.second && pair.second->HasAnyUI())
+				return true;
+		return false;
+	}
 	void RenderInstanceAttachments(IDSGraphManager* DM, const Fmatrix& transform);
 	void UpdateInstanceAttachments();
 
