@@ -169,6 +169,13 @@ end
 local xml_string_debug_enabled = false
 local xml_string_cache = {}
 
+local xml_string_default_cache = {
+	[ [[ui\map_spots.xml]] ] = true,
+	[ [[ui\map_spots_16.xml]] ] = true,
+	[ [[ui\map_spots_21.xml]] ] = true,
+	[ [[ui\map_spots_219.xml]] ] = true,
+}
+
 local function print_xml_error(xml_file_name, s, ...)
 	return printf_me("!DXML Error, file " .. xml_file_name .. " : " .. s, ...)
 end
@@ -970,7 +977,7 @@ _G.COnXmlRead = function(xml_file_name, xml_string)
 
 	-- Flags for DXML scripts to change
 	local flags = {
-		cache = false -- If true, the result will be cached and the callback will not be fired next time
+		cache = xml_string_default_cache[xml_file_name] == true
 	}
 	SendScriptCallback("on_xml_read", xml_file_name, xml_obj, flags)
 	if xml_string_debug_enabled then print_parser_msg(xml_file_name, "callback") end
