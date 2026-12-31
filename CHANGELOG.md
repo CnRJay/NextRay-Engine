@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed a rare duplicate object ID crash on long playthroughs when spawning items onto online NPCs or the player while recently deleted IDs were still on cooldown
 - Fixed DX12 swapchain depth format breaking DLAA, FSR Native AA, DLSS Frame Generation, and FSR Frame Generation
 - Fixed DX12 crashes on shutdown, resize, or quality changes with AMD FSR 3 Frame Generation and fixed broken FSR 3.1.2 temporal accumulation
 - Fixed DX12 crashes when toggling DLSS Frame Generation, opening the pause menu with DLSS-G active, or using DLSS Frame Generation with Native TAA or FSR
