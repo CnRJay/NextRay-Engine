@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 **Fixes**
+- Fixed a crash when loading or transitioning into levels like Dead City if a mutant or NPC picked an invalid pathfinding destination after a failed path
+- Fixed a crash on reload when NPCs tried to run door scripts while the level was unloading
+- Fixed high GPU usage and loud fans when NextRay Advanced Graphics is turned off by stopping DLSS and FSR passes from still running in the background
+- Fixed Wearable Devices watches and wrist PDAs looking blurry or ghosted under DLSS, FSR, and Native TAA while keeping night vision and gasmask effects working on them
+- Fixed a thread race with the 3D PDA HDR flag while recording the PDA screen
 - Fixed a random silent crash when world weapon or gear attachments were removed while the render thread was drawing the previous frame
 - Fixed a rare duplicate object ID crash on long playthroughs when spawning items onto online NPCs or the player while recently deleted IDs were still on cooldown
 - Fixed DX12 swapchain depth format breaking DLAA, FSR Native AA, DLSS Frame Generation, and FSR Frame Generation
