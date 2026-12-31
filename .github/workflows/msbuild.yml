@@ -1,6 +1,6 @@
-name: Build DX11 & DX12
+name: Build DX11
 
-run-name: ${{ format('Build DX11/DX12 ({0})', github.ref_name) }}
+run-name: ${{ format('Build DX11 ({0})', github.ref_name) }}
 
 # Builds only for a release: a version tag, or started by hand
 on:
@@ -10,12 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional version tag to publish as a GitHub Release (e.g. v1.1.0). Leave empty for a CI/cache-warm build only."
+        description: "Optional version tag to publish as a GitHub Release (e.g. v1.0.9). Leave empty for a CI/cache-warm build only."
         required: false
         default: ""
         type: string
       build_profiled:
-        description: "Also build/warm ProfiledDX11 & ProfiledDX12 caches even when release_tag is empty."
+        description: "Also build/warm ProfiledDX11 cache even when release_tag is empty."
         required: false
         default: false
         type: boolean
@@ -41,9 +41,6 @@ jobs:
           - config: DX11
             lib_dir: ReleaseR4
             int_dir: ReleaseR4
-          - config: DX12
-            lib_dir: ReleaseR5
-            int_dir: ReleaseR5
 
     steps:
       - name: Checkout repo
@@ -224,8 +221,6 @@ jobs:
         include:
           - config: ProfiledDX11
             lib_dir: ProfiledDX11
-          - config: ProfiledDX12
-            lib_dir: ProfiledDX12
 
     steps:
       - name: Checkout repo
@@ -406,7 +401,7 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: [build, build_profiled]
-    name: Publish DX11 & DX12 Release
+    name: Publish DX11 Release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -456,22 +451,22 @@ jobs:
           quick_install = (
               "\n\n---\n\n"
               "**Quick Install:**\n"
-              f"1. Download `STALKER-Anomaly-DX12_{os.environ['RELEASE_TAG']}.zip` (or `STALKER-Anomaly-DX11_{os.environ['RELEASE_TAG']}.zip`) below.\n"
-              "2. **Delete your existing `ANOMALY/gamedata/` folder first, except `gamedata/configs/axr_options.ltx`** if you have one there (that file holds your in-game/MCM settings if it isn't already in an MO2 mod). MO2 / G.A.M.M.A. mods live in `GAMMA/mods/`, not here; this clears leftover scripts/shaders from older builds. Non-MO2 manual users: back it up first if you have loose mods in it.\n"
-              "3. Extract `bin/` and `gamedata/` directly into your **Anomaly root folder** (overwrite `bin/` when prompted, do not install as an MO2 mod).\n"
-              "4. Launch **Anomaly (DX12 or DX11)** as usual. No manual `shaders_cache` deletion needed; existing saves and G.A.M.M.A. / SSS 24 / Atmospherics 2.69 work out of the box.\n"
+              f"1. Download `STALKER-Anomaly-DX11_{os.environ['RELEASE_TAG']}.zip` below.\n"
+              "2. Delete your existing `ANOMALY/gamedata/` folder first, **except `gamedata/configs/axr_options.ltx`** if you have one there. MO2 and G.A.M.M.A. mods live in `GAMMA/mods/`, not here; this clears leftover scripts and shaders from older builds.\n"
+              "3. Extract `bin/` and `gamedata/` directly into your **Anomaly root folder** and overwrite when prompted. Do not install this as an MO2 mod.\n"
+              "4. Launch **Anomaly (DX11)** like usual. No need to delete `shaders_cache`.\n"
           )
           Path("release_notes.md").write_text((notes + quick_install) if notes else quick_install.lstrip(), encoding="utf-8")
 
       - name: Download artifacts
         uses: actions/download-artifact@v8
 
-      - name: Fetch NVIDIA Streamline 2.14.16, DLSS 310.9.16, AMD FSR v2.4.0, DirectStorage 1.4.0 & DXC 1.10.2611.19 Runtime DLLs
+      - name: Fetch NVIDIA Streamline 2.14.16 & DLSS 310.9.16 Runtime DLLs
         run: |
           set -euo pipefail
-          mkdir -p dlss_runtime dx12_runtime
+          mkdir -p dlss_runtime
 
-          # NVIDIA Streamline 2.14.16 + DLSS 310.9.16 + DLSS-G + DLSS-RR (DLSS-D)
+          # NVIDIA Streamline 2.14.16 + DLSS 310.9.16 (DX11)
           curl -fsSL -o streamline.zip "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip"
           unzip -j -o streamline.zip \
             "bin/x64/sl.interposer.dll" \
@@ -483,85 +478,35 @@ jobs:
             "bin/x64/reflex.license.txt" \
             -d dlss_runtime
           unzip -p streamline.zip "license.txt" > dlss_runtime/streamline.license.txt
-
-          curl -fsSL -o dlss_runtime/nvngx_dlss.dll "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll"
-
-          cp dlss_runtime/* dx12_runtime/
-          unzip -j -o streamline.zip \
-            "bin/x64/sl.dlss_g.dll" \
-            "bin/x64/nvngx_dlssg.dll" \
-            "bin/x64/sl.dlss_d.dll" \
-            "bin/x64/nvngx_dlssd.dll" \
-            -d dx12_runtime
           rm -f streamline.zip
 
-          # AMD FidelityFX SDK v2.4.0 DX12 signed runtime DLLs (FSR Upscaler + Frame Generation)
-          FFX_BASE="https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin"
-          for f in amd_fidelityfx_loader_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_framegeneration_dx12.dll; do
-            curl -fsSL -o "dx12_runtime/${f}" "${FFX_BASE}/${f}"
-          done
-
-          # Microsoft DirectStorage v1.4.0 runtime DLLs (matches DSTORAGE_SDK_VERSION 400)
-          curl -fsSL -o directstorage.nupkg "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DirectStorage/1.4.0"
-          unzip -j -o directstorage.nupkg \
-            "native/bin/x64/dstorage.dll" \
-            "native/bin/x64/dstoragecore.dll" \
-            "LICENSE.txt" \
-            -d dx12_runtime
-          mv dx12_runtime/LICENSE.txt dx12_runtime/directstorage.license.txt
-          rm -f directstorage.nupkg
-
-          # Microsoft DirectXShaderCompiler (DXC) v1.10.2611.19 runtime DLLs (SM 6.6 DXIL, DXR 1.1, DLSS-RR guides, mesh shaders)
-          curl -fsSL -o dxc.nupkg "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/1.10.2611.19"
-          unzip -j -o dxc.nupkg \
-            "build/native/bin/x64/dxcompiler.dll" \
-            "build/native/bin/x64/dxil.dll" \
-            "LICENSE-LLVM.txt" \
-            "LICENSE-MS.txt" \
-            -d dx12_runtime
-          mv dx12_runtime/LICENSE-LLVM.txt dx12_runtime/dxc.license-llvm.txt
-          mv dx12_runtime/LICENSE-MS.txt dx12_runtime/dxc.license-ms.txt
-          rm -f dxc.nupkg
+          curl -fsSL -o dlss_runtime/nvngx_dlss.dll "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll"
 
           for f in sl.interposer.dll sl.common.dll sl.dlss.dll sl.reflex.dll sl.pcl.dll nvngx_dlss.dll; do
             test -s "dlss_runtime/${f}" || { echo "Missing or empty DX11 DLL: ${f}"; exit 1; }
           done
-          for f in sl.interposer.dll sl.common.dll sl.dlss.dll sl.dlss_g.dll sl.dlss_d.dll sl.reflex.dll sl.pcl.dll nvngx_dlss.dll nvngx_dlssg.dll nvngx_dlssd.dll amd_fidelityfx_loader_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_framegeneration_dx12.dll dstorage.dll dstoragecore.dll dxcompiler.dll dxil.dll; do
-            test -s "dx12_runtime/${f}" || { echo "Missing or empty DX12 DLL: ${f}"; exit 1; }
-          done
-          ls -lh dlss_runtime/ dx12_runtime/
+          ls -lh dlss_runtime/
 
       - name: Package Drag-and-Drop Anomaly Releases
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
-          mkdir -p release_dx11/bin release_dx11/gamedata release_p_dx11/bin release_p_dx11/gamedata \
-                   release_dx12/bin release_dx12/gamedata release_p_dx12/bin release_p_dx12/gamedata pdb
+          mkdir -p release_dx11/bin release_dx11/gamedata release_p_dx11/bin release_p_dx11/gamedata pdb
 
           cp -r gamedata/. release_dx11/gamedata/
           cp -r gamedata/. release_p_dx11/gamedata/
-          cp -r gamedata/. release_dx12/gamedata/
-          cp -r gamedata/. release_p_dx12/gamedata/
-          find release_dx11/gamedata release_p_dx11/gamedata release_dx12/gamedata release_p_dx12/gamedata -type d -name ".vscode" -exec rm -rf {} +
+          find release_dx11/gamedata release_p_dx11/gamedata -type d -name ".vscode" -exec rm -rf {} +
 
           mv DX11_exe/*.exe release_dx11/bin/
           mv ProfiledDX11_exe/*.exe release_p_dx11/bin/
-          mv DX12_exe/*.exe release_dx12/bin/
-          mv ProfiledDX12_exe/*.exe release_p_dx12/bin/
 
           cp dlss_runtime/* release_dx11/bin/
           cp dlss_runtime/* release_p_dx11/bin/
-          cp dx12_runtime/* release_dx12/bin/
-          cp dx12_runtime/* release_p_dx12/bin/
 
           mv DX11_pdb/*.zip "pdb/STALKER-Anomaly-DX11_${TAG}_pdb.zip"
           mv ProfiledDX11_pdb/*.zip "pdb/STALKER-Anomaly-ProfiledDX11_${TAG}_pdb.zip"
-          mv DX12_pdb/*.zip "pdb/STALKER-Anomaly-DX12_${TAG}_pdb.zip"
-          mv ProfiledDX12_pdb/*.zip "pdb/STALKER-Anomaly-ProfiledDX12_${TAG}_pdb.zip"
 
           (cd release_dx11 && zip -r "../STALKER-Anomaly-DX11_${TAG}.zip" bin gamedata)
           (cd release_p_dx11 && zip -r "../STALKER-Anomaly-ProfiledDX11_${TAG}.zip" bin gamedata)
-          (cd release_dx12 && zip -r "../STALKER-Anomaly-DX12_${TAG}.zip" bin gamedata)
-          (cd release_p_dx12 && zip -r "../STALKER-Anomaly-ProfiledDX12_${TAG}.zip" bin gamedata)
 
       - name: Publish Release
         env:
@@ -575,16 +520,12 @@ jobs:
             gh release upload "${RELEASE_TAG}" \
               STALKER-Anomaly-DX11_*.zip \
               STALKER-Anomaly-ProfiledDX11_*.zip \
-              STALKER-Anomaly-DX12_*.zip \
-              STALKER-Anomaly-ProfiledDX12_*.zip \
               pdb/*.zip \
               --clobber
           else
             gh release create "${RELEASE_TAG}" \
               STALKER-Anomaly-DX11_*.zip \
               STALKER-Anomaly-ProfiledDX11_*.zip \
-              STALKER-Anomaly-DX12_*.zip \
-              STALKER-Anomaly-ProfiledDX12_*.zip \
               pdb/*.zip \
               --title "${RELEASE_TITLE}" \
               --notes-file release_notes.md \
