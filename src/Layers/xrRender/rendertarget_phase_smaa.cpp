@@ -121,7 +121,7 @@ void CRenderTarget::phase_ssfx_taa()
 	const bool isMainTarget = (this == RImplementation.TargetMain);
 	const bool isSvpPass = (Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
 	const bool isScaledMain = (isMainTarget && !isSvpPass && IsScaled() && rt_scene_aa);
-	const bool hwUpscalerActive = (isMainTarget && !isSvpPass && ps_r4_upscaler >= 2 &&
+	const bool hwUpscalerActive = (ps_r4_native_graphics != 0 && isMainTarget && !isSvpPass && ps_r4_upscaler >= 2 &&
 		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) &&
 		RImplementation.o.dx10_msaa == 0 && m_native_gfx && rt_Generic_0 && rt_Position);
 	const bool nativeTaaActive = (ps_r4_native_graphics &&

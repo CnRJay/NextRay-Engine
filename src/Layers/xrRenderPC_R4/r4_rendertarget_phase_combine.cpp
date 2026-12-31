@@ -726,7 +726,7 @@ void CRenderTarget::phase_combine()
 	if (RImplementation.o.ssfx_glass && lean_glass)
 		svp_stats_lean_flags |= svp_stats::LEAN_GLASS;
 	const bool need_upscaler_reactive_delta = (this == RImplementation.TargetMain && !svp_pass && !_menu_pp
-		&& !RImplementation.o.dx10_msaa && ps_r4_upscaler >= 2
+		&& !RImplementation.o.dx10_msaa && ps_r4_native_graphics != 0 && ps_r4_upscaler >= 2
 		&& CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler)
 		&& m_native_gfx && rt_Generic_temp && rt_Generic_0);
 	const bool do_copy_scene_water = ((RImplementation.o.ssfx_glass && !lean_glass) || want_fwd_particle_lights);
