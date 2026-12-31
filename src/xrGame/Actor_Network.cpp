@@ -785,6 +785,7 @@ void CActor::net_Relcase(CObject* O)
 		m_pUsableObject = NULL;
 		m_pInvBoxWeLookingAt = NULL;
 		m_pPersonWeLookingAt = NULL;
+		m_sDefaultObjAction = NULL;
 	}
 	if (m_pUsableObject && smart_cast<CUsableScriptObject*>(GO) == m_pUsableObject)
 		m_pUsableObject = NULL;
