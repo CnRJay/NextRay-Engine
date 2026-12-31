@@ -66,10 +66,10 @@ void SThunderboltDesc::load(CInifile& pIni, shared_str const& sect)
 	VERIFY(color_anim);
 	color_anim->fFPS = (float)color_anim->iFrameCount;
 
-	// models
+	// models, none for a glow-only flash
 	LPCSTR m_name;
-	m_name = pIni.r_string(sect, "lightning_model");
-	m_pRender->CreateModel(m_name);
+	m_name = pIni.line_exist(sect.c_str(), "lightning_model") ? pIni.r_string(sect, "lightning_model") : 0;
+	if (m_name && m_name[0]) m_pRender->CreateModel(m_name);
 
 	/*
 	IReader* F = 0;
