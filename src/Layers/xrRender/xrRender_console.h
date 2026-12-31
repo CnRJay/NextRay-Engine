@@ -337,6 +337,11 @@ extern ECORE_API int ps_r4_upscaler;
 extern ECORE_API int ps_r4_upscaler_quality;
 extern ECORE_API int ps_r4_dlss_preset;
 extern ECORE_API int ps_r4_upscaler_automipmap;
+
+inline bool IsEngineTemporalWanted()
+{
+	return (ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0);
+}
 extern ECORE_API int ps_r4_shader_cache;
 extern ECORE_API int ps_r4_shader_prewarm;
 extern ECORE_API int ps_r4_tex_stream;

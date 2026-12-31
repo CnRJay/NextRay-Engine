@@ -24,6 +24,14 @@ public:
 		if (cameraCut)
 			m_cameraCutThisFrame = true;
 	}
+	void ResetFrameFlags()
+	{
+		m_hizBuiltThisFrame = false;
+		m_gtaoBuiltThisFrame = false;
+		m_contactBuiltThisFrame = false;
+		m_contactUsedDynamicLight = false;
+		m_ssrBuiltThisFrame = false;
+	}
 	float GetCameraJumpDistSq(const Fvector& camPos) const { return m_prevViewProjValid ? m_prevCamPos.distance_to_sqr(camPos) : 0.0f; }
 	bool ConsumeCameraCut() { const bool cut = m_cameraCutThisFrame; m_cameraCutThisFrame = false; return cut; }
 

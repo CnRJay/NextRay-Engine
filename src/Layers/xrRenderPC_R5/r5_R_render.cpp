@@ -404,12 +404,11 @@ void CRender::EnsureMainRenderScale()
 
 	u32 renderW = dispW;
 	u32 renderH = dispH;
-	if (ps_r4_native_graphics && ps_r4_upscaler >= 2)
+	if (ps_r4_upscaler >= 2)
 		CNativeUpscalerManager::Instance().ComputeOptimalRenderExtent(ps_r4_upscaler, ps_r4_upscaler_quality, dispW, dispH, renderW, renderH);
 
 	float targetBias = ps_r__tf_Mipbias;
-	const bool temporalAaActive = (ps_r4_native_graphics != 0) &&
-		((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+	const bool temporalAaActive = IsEngineTemporalWanted();
 	if (ps_r4_upscaler_automipmap && temporalAaActive)
 	{
 		if (renderW < dispW)
@@ -1388,7 +1387,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		if (!svp_pass && ps_r4_meshlets && CMeshletManagerDX12::Instance().IsReady())
 		{
 			auto* ng = Target->m_native_gfx;
-			const bool hasPrevHiZ = (ng && ng->HasPrevHiZ() && ps_r4_meshlets_hiz != 0);
+			const bool hasPrevHiZ = (ps_r4_native_graphics != 0 && ng && ng->HasPrevHiZ() && ps_r4_meshlets_hiz != 0);
 			const auto prevHiZBind = hasPrevHiZ ? ng->GetHiZSrvBind() : xrDX12::NativePass::SSrvBind::Null();
 
 			// Tier 2: CS Meshlet Cluster Culler + ExecuteIndirect for ModCompat G-Buffer pixel shaders
@@ -1665,9 +1664,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	if (!svp_pass)
 		CDxrManagerDX12::Instance().ResetFrameFlags();
 
-	if (ps_r4_native_graphics && Target->m_native_gfx && Target->rt_Position && Target->rt_Position->pSurface)
+	const bool temporalWanted = IsEngineTemporalWanted();
+	const bool needHiZ = (ps_r4_native_graphics != 0) || (temporalWanted && (!svp_pass || !ps_r__svp_dlss));
+	if (needHiZ && Target->m_native_gfx && Target->rt_Position && Target->rt_Position->pSurface)
 	{
-		auto& dxDev = xrDX12::CDx12Device::Instance();
 		auto* posRt = Target->rt_Position->pSurface->renderTarget;
 		auto* mvRt = (Target->rt_ssfx_motion_vectors && Target->rt_ssfx_motion_vectors->pSurface)
 			? Target->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
@@ -1677,181 +1677,191 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 		Target->m_native_gfx->BuildHiZPyramid(posRt, mvRt, Target->Width, Target->Height, svp_pass);
 
-		// Expanded Async Compute: run 256x256 GPU Wind Field on Async Compute Queue overlapping Sun Cascades + Dynamic Lights
-		// XeGTAO only needs the G-buffer, so it joins it there.
-		bool windDone = false;
-		auto* stbnTex = Target->m_native_gfx->GetSTBNTex();
-		if (!svp_pass && ps_r5_async_ao_gi && mvRt && stbnTex && stbnTex->IsValid() &&
-			ps_r4_native_gtao && !(ps_r5_dxr && ps_r5_dxr_ao) &&
-			Target->m_native_gfx->HasHiZThisFrame() && dxDev.IsAsyncComputeAvailable() && !dxDev.HasPendingAsyncCompute())
+		if (ps_r4_native_graphics)
 		{
-			ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList();
-			const auto& vc = Target->m_native_gfx->GetViewContext();
-			const bool asyncWind = Target->m_native_wind && Target->m_native_wind->IsReady();
-			const bool enhancedBarriers = dxDev.IsEnhancedBarriersActive();
-			const xrDX12::EResourceState rtSrvState = enhancedBarriers
-				? xrDX12::EResourceState::ShaderResourceAll
-				: xrDX12::EResourceState::ShaderResourceCS;
-			const D3D12_RESOURCE_STATES texSrvState = enhancedBarriers
-				? (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
-				: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-			posRt->TransitionTo(directCmd, rtSrvState);
-			mvRt->TransitionTo(directCmd, rtSrvState);
-			stbnTex->TransitionTo(directCmd, texSrvState);
-			Target->m_native_gfx->PrepareAsyncGTAO(directCmd);
-			if (asyncWind)
-				Target->m_native_wind->TransitionToCommon(directCmd);
+			auto& dxDev = xrDX12::CDx12Device::Instance();
 
-			if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
+			// Expanded Async Compute: run 256x256 GPU Wind Field on Async Compute Queue overlapping Sun Cascades + Dynamic Lights
+			// XeGTAO only needs the G-buffer, so it joins it there.
+			bool windDone = false;
+			auto* stbnTex = Target->m_native_gfx->GetSTBNTex();
+			if (!svp_pass && ps_r5_async_ao_gi && mvRt && stbnTex && stbnTex->IsValid() &&
+				ps_r4_native_gtao && !(ps_r5_dxr && ps_r5_dxr_ao) &&
+				Target->m_native_gfx->HasHiZThisFrame() && dxDev.IsAsyncComputeAvailable() && !dxDev.HasPendingAsyncCompute())
 			{
-				PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
+				ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList();
+				const auto& vc = Target->m_native_gfx->GetViewContext();
+				const bool asyncWind = Target->m_native_wind && Target->m_native_wind->IsReady();
+				const bool enhancedBarriers = dxDev.IsEnhancedBarriersActive();
+				const xrDX12::EResourceState rtSrvState = enhancedBarriers
+					? xrDX12::EResourceState::ShaderResourceAll
+					: xrDX12::EResourceState::ShaderResourceCS;
+				const D3D12_RESOURCE_STATES texSrvState = enhancedBarriers
+					? (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+					: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				posRt->TransitionTo(directCmd, rtSrvState);
+				mvRt->TransitionTo(directCmd, rtSrvState);
+				stbnTex->TransitionTo(directCmd, texSrvState);
+				Target->m_native_gfx->PrepareAsyncGTAO(directCmd);
 				if (asyncWind)
+					Target->m_native_wind->TransitionToCommon(directCmd);
+
+				if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
 				{
-					Target->m_native_wind->Update(vc, false, asyncCmd);
-					Target->m_native_wind->TransitionToCommon(asyncCmd);
-					windDone = true;
+					PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
+					if (asyncWind)
+					{
+						Target->m_native_wind->Update(vc, false, asyncCmd);
+						Target->m_native_wind->TransitionToCommon(asyncCmd);
+						windDone = true;
+					}
+					Target->m_native_gfx->DispatchGTAO(posRt, mvRt, false, asyncCmd);
+					Target->m_asyncAoGiFence = dxDev.EndAsyncCompute();
+					RCache.MarkRTDirty();
 				}
-				Target->m_native_gfx->DispatchGTAO(posRt, mvRt, false, asyncCmd);
-				Target->m_asyncAoGiFence = dxDev.EndAsyncCompute();
-				RCache.MarkRTDirty();
-			}
-		}
-
-		if (!windDone && !svp_pass && Target->m_native_wind && Target->m_native_gfx->HasHiZThisFrame())
-			Target->m_native_wind->Update(Target->m_native_gfx->GetViewContext(), ps_r5_async_compute != 0);
-
-		const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
-		const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&
-			CDxrManagerDX12::Instance().IsReady());
-		bool dxrPrepared = false;
-		if (anyDxrWanted)
-		{
-			dxrPrepared = CDxrManagerDX12::Instance().PrepareFrame(Target->Width, Target->Height, Device.m_rt_view.dwFrame);
-			if (dxrPrepared)
-			{
-				CDxrManagerDX12::Instance().CheckCameraCut(Target->m_native_gfx->GetViewContext().vCameraPos);
-				CDxrManagerDX12::Instance().UpdateDynamicTLAS(s_frameDxrDynInsts, Device.m_rt_view.dwFrame);
-			}
-		}
-		const bool wantDxrShadows = (dxrPrepared && allow_contact_vp && sunActive && ps_r5_dxr_shadows);
-		const bool wantDxrAo = (dxrPrepared && ps_r5_dxr_ao);
-		// Skip night screen-space contact shadows when DXR dynamic light shadows handle dynamic lights
-		const bool skipNightContactForDxr = (!sunActive && dxrPrepared && ps_r5_dxr_dyn_lights);
-		const Fmatrix prevVP = Target->m_native_gfx->GetPrevViewProj();
-		const bool prevValid = Target->m_native_gfx->HasPrevHiZ();
-		const bool dlssRRActive = (ps_r4_upscaler == 2 && ps_r5_dlss_rr > 0 &&
-			CStreamlineManager::Instance().IsDlssRRSupported());
-
-		// Multi-Threaded DX12 Command List Recording: record independent DXR AO pass
-		// concurrently on a TBB worker command list while the main thread records DXR Sun Shadows / Contact Shadows!
-		const bool useMtWorkers = (!svp_pass && dxDev.IsMtCmdListAvailable() && wantDxrAo);
-		if (useMtWorkers)
-		{
-			// Pre-transition shared read-only inputs on Main thread so workers never mutate tracked state concurrently
-			ID3D12GraphicsCommandList* mainCmd = dxDev.GetCommandList();
-			if (mainCmd)
-			{
-				posRt->TransitionTo(mainCmd, xrDX12::EResourceState::ShaderResourceAll);
-				if (mvRt && mvRt->IsValid())
-					mvRt->TransitionTo(mainCmd, xrDX12::EResourceState::ShaderResourceAll);
-				if (auto* stbn = Target->m_native_gfx->GetSTBNTex(); stbn && stbn->IsValid())
-					stbn->TransitionTo(mainCmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-				dxDev.FlushBarriers(mainCmd);
 			}
 
-			const uint32_t workerSlot = 0;
-			ID3D12GraphicsCommandList* workerCmd = dxDev.BeginWorkerCommandList(workerSlot);
+			if (!windDone && !svp_pass && Target->m_native_wind && Target->m_native_gfx->HasHiZThisFrame())
+				Target->m_native_wind->Update(Target->m_native_gfx->GetViewContext(), ps_r5_async_compute != 0);
 
-			tbb::task_group mtCmdTasks;
-			if (workerCmd)
+			const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
+			const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&
+				CDxrManagerDX12::Instance().IsReady());
+			bool dxrPrepared = false;
+			if (anyDxrWanted)
 			{
-				auto* stbn = Target->m_native_gfx->GetSTBNTex();
-				const SR5ViewContext vc = Target->m_native_gfx->GetViewContext();
-				mtCmdTasks.run([posRt, mvRt, stbn, vc, prevVP, prevValid, dlssRRActive, w = Target->Width, h = Target->Height, workerCmd, workerSlot]()
+				dxrPrepared = CDxrManagerDX12::Instance().PrepareFrame(Target->Width, Target->Height, Device.m_rt_view.dwFrame);
+				if (dxrPrepared)
 				{
-					CDxrManagerDX12::Instance().DispatchRayTracedAO(posRt, mvRt, stbn, vc, prevVP, prevValid, dlssRRActive, w, h, workerCmd);
-					xrDX12::CDx12Device::Instance().EndWorkerCommandList(workerSlot);
-				});
+					CDxrManagerDX12::Instance().CheckCameraCut(Target->m_native_gfx->GetViewContext().vCameraPos);
+					CDxrManagerDX12::Instance().UpdateDynamicTLAS(s_frameDxrDynInsts, Device.m_rt_view.dwFrame);
+				}
 			}
+			const bool wantDxrShadows = (dxrPrepared && allow_contact_vp && sunActive && ps_r5_dxr_shadows);
+			const bool wantDxrAo = (dxrPrepared && ps_r5_dxr_ao);
+			// Skip night screen-space contact shadows when DXR dynamic light shadows handle dynamic lights
+			const bool skipNightContactForDxr = (!sunActive && dxrPrepared && ps_r5_dxr_dyn_lights);
+			const Fmatrix prevVP = Target->m_native_gfx->GetPrevViewProj();
+			const bool prevValid = Target->m_native_gfx->HasPrevHiZ();
+			const bool dlssRRActive = (ps_r4_upscaler == 2 && ps_r5_dlss_rr > 0 &&
+				CStreamlineManager::Instance().IsDlssRRSupported());
 
-			// Main thread concurrently records DXR RT Sun Shadows OR Hi-Z Contact Shadows on m_directCmdList
-			if (wantDxrShadows)
+			// Multi-Threaded DX12 Command List Recording: record independent DXR AO pass
+			// concurrently on a TBB worker command list while the main thread records DXR Sun Shadows / Contact Shadows!
+			const bool useMtWorkers = (!svp_pass && dxDev.IsMtCmdListAvailable() && wantDxrAo);
+			if (useMtWorkers)
 			{
-				xrDX12::NativePass::SSrvBind contactBind = xrDX12::NativePass::SSrvBind::Null();
-				if (ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
+				// Pre-transition shared read-only inputs on Main thread so workers never mutate tracked state concurrently
+				ID3D12GraphicsCommandList* mainCmd = dxDev.GetCommandList();
+				if (mainCmd)
+				{
+					posRt->TransitionTo(mainCmd, xrDX12::EResourceState::ShaderResourceAll);
+					if (mvRt && mvRt->IsValid())
+						mvRt->TransitionTo(mainCmd, xrDX12::EResourceState::ShaderResourceAll);
+					if (auto* stbn = Target->m_native_gfx->GetSTBNTex(); stbn && stbn->IsValid())
+						stbn->TransitionTo(mainCmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+					dxDev.FlushBarriers(mainCmd);
+				}
+
+				const uint32_t workerSlot = 0;
+				ID3D12GraphicsCommandList* workerCmd = dxDev.BeginWorkerCommandList(workerSlot);
+
+				tbb::task_group mtCmdTasks;
+				if (workerCmd)
+				{
+					auto* stbn = Target->m_native_gfx->GetSTBNTex();
+					const SR5ViewContext vc = Target->m_native_gfx->GetViewContext();
+					mtCmdTasks.run([posRt, mvRt, stbn, vc, prevVP, prevValid, dlssRRActive, w = Target->Width, h = Target->Height, workerCmd, workerSlot]()
+					{
+						CDxrManagerDX12::Instance().DispatchRayTracedAO(posRt, mvRt, stbn, vc, prevVP, prevValid, dlssRRActive, w, h, workerCmd);
+						xrDX12::CDx12Device::Instance().EndWorkerCommandList(workerSlot);
+					});
+				}
+
+				// Main thread concurrently records DXR RT Sun Shadows OR Hi-Z Contact Shadows on m_directCmdList
+				if (wantDxrShadows)
+				{
+					xrDX12::NativePass::SSrvBind contactBind = xrDX12::NativePass::SSrvBind::Null();
+					if (ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
+					{
+						Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
+						if (Target->m_native_gfx->HasContactShadowsThisFrame())
+							contactBind = Target->m_native_gfx->GetContactShadowSrvBind();
+					}
+					if (CDxrManagerDX12::Instance().DispatchRayTracedShadows(
+						posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
+						Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive,
+						Target->Width, Target->Height, contactBind))
+					{
+						native_contact_handled = true;
+					}
+				}
+				else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
 				{
 					Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
 					if (Target->m_native_gfx->HasContactShadowsThisFrame())
-						contactBind = Target->m_native_gfx->GetContactShadowSrvBind();
+						native_contact_handled = true;
 				}
-				if (CDxrManagerDX12::Instance().DispatchRayTracedShadows(
-					posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
-					Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive,
-					Target->Width, Target->Height, contactBind))
-				{
-					native_contact_handled = true;
-				}
-			}
-			else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
-			{
-				Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
-				if (Target->m_native_gfx->HasContactShadowsThisFrame())
-					native_contact_handled = true;
-			}
 
-			mtCmdTasks.wait();
-			if (workerCmd)
-				dxDev.SubmitWorkerCommandLists(&workerSlot, 1);
-		}
-		else
-		{
-			if (wantDxrAo)
-			{
-				CDxrManagerDX12::Instance().DispatchRayTracedAO(
-					posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
-					Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive, Target->Width, Target->Height);
+				mtCmdTasks.wait();
+				if (workerCmd)
+					dxDev.SubmitWorkerCommandLists(&workerSlot, 1);
 			}
-			if (wantDxrShadows)
+			else
 			{
-				xrDX12::NativePass::SSrvBind contactBind = xrDX12::NativePass::SSrvBind::Null();
-				if (ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
+				if (wantDxrAo)
+				{
+					CDxrManagerDX12::Instance().DispatchRayTracedAO(
+						posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
+						Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive, Target->Width, Target->Height);
+				}
+				if (wantDxrShadows)
+				{
+					xrDX12::NativePass::SSrvBind contactBind = xrDX12::NativePass::SSrvBind::Null();
+					if (ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
+					{
+						Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
+						if (Target->m_native_gfx->HasContactShadowsThisFrame())
+							contactBind = Target->m_native_gfx->GetContactShadowSrvBind();
+					}
+					if (CDxrManagerDX12::Instance().DispatchRayTracedShadows(
+						posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
+						Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive,
+						Target->Width, Target->Height, contactBind))
+					{
+						native_contact_handled = true;
+					}
+				}
+				else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
 				{
 					Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
 					if (Target->m_native_gfx->HasContactShadowsThisFrame())
-						contactBind = Target->m_native_gfx->GetContactShadowSrvBind();
-				}
-				if (CDxrManagerDX12::Instance().DispatchRayTracedShadows(
-					posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
-					Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive,
-					Target->Width, Target->Height, contactBind))
-				{
-					native_contact_handled = true;
+						native_contact_handled = true;
 				}
 			}
-			else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
-			{
-				Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
-				if (Target->m_native_gfx->HasContactShadowsThisFrame())
-					native_contact_handled = true;
-			}
-		}
 
-		// Export DXR RT Sun Shadows OR Hi-Z Contact Shadows to rt_ssfx_sss (strict mutual exclusion!)
-		if (native_contact_handled && o.ssfx_sss && Target->rt_ssfx_sss && Target->rt_ssfx_sss->pSurface)
-		{
-			if (CDxrManagerDX12::Instance().HasShadowsThisFrame() && !svp_pass)
+			// Export DXR RT Sun Shadows OR Hi-Z Contact Shadows to rt_ssfx_sss (strict mutual exclusion!)
+			if (native_contact_handled && o.ssfx_sss && Target->rt_ssfx_sss && Target->rt_ssfx_sss->pSurface)
 			{
-				Target->m_native_gfx->ExportExternalContactShadow(
-					Target->rt_ssfx_sss->pSurface->renderTarget,
-					CDxrManagerDX12::Instance().GetShadowSrvBind(),
-					Target->Width, Target->Height);
-			}
-			else if (Target->m_native_gfx->HasContactShadowsThisFrame())
-			{
-				Target->m_native_gfx->ExportContactShadows(
-					Target->rt_ssfx_sss->pSurface->renderTarget, Target->Width, Target->Height);
+				if (CDxrManagerDX12::Instance().HasShadowsThisFrame() && !svp_pass)
+				{
+					Target->m_native_gfx->ExportExternalContactShadow(
+						Target->rt_ssfx_sss->pSurface->renderTarget,
+						CDxrManagerDX12::Instance().GetShadowSrvBind(),
+						Target->Width, Target->Height);
+				}
+				else if (Target->m_native_gfx->HasContactShadowsThisFrame())
+				{
+					Target->m_native_gfx->ExportContactShadows(
+						Target->rt_ssfx_sss->pSurface->renderTarget, Target->Width, Target->Height);
+				}
 			}
 		}
+	}
+	else if (Target->m_native_gfx)
+	{
+		Target->m_native_gfx->ResetFrameFlags();
+		Target->m_native_gfx->InvalidateHistory();
 	}
 
 	// Legacy screen-space shadows fallback (strict mutual exclusion with Native Contact Shadows)

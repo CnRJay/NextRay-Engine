@@ -2294,7 +2294,7 @@ void CRenderTarget::phase_combine()
 		m_native_lighting && m_native_lighting->HasClustersThisFrame() &&
 		posRt && genTmp && genRt && gen0Rt);
 	const bool need_upscaler_reactive_delta = (isMain && !svp_pass && !_menu_pp &&
-		ps_r4_native_graphics != 0 && ps_r4_upscaler >= 2 &&
+		ps_r4_upscaler >= 2 &&
 		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) &&
 		m_native_gfx && genTmp && gen0Rt);
 	const bool do_copy_scene_water = (gen0_dirty || want_fwd_particle_lights);
@@ -2317,7 +2317,7 @@ void CRenderTarget::phase_combine()
 	// so wearable screens render at crisp 100% display resolution with zero temporal ghosting while keeping
 	// full NVG, gasmask distortion/raindrop, heatvision, and fakescope coverage.
 	const bool defer_hud_ui = (isMain && !svp_pass && !_menu_pp
-		&& ps_r4_native_graphics != 0 && m_native_gfx
+		&& m_native_gfx
 		&& (IsScaled()
 			|| (ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
 			|| (ps_r4_upscaler == 1 && ps_r4_native_taa != 0 && hasHiZ)));
@@ -2430,10 +2430,9 @@ void CRenderTarget::phase_combine()
 
 	// 4b1. True PIP SVP TAA (runs on SVP pass before lens capture so scope interior is antialiased)
 	const bool svp_dlss_skip_aa = (ps_r__svp_dlss != 0 && svp_pass);
-	const bool hw_upscaler_ready = (isMain && !svp_pass && ps_r4_native_graphics != 0 && ps_r4_upscaler >= 2 &&
+	const bool hw_upscaler_ready = (isMain && !svp_pass && ps_r4_upscaler >= 2 &&
 		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler));
-	const bool native_temporal_wanted = (ps_r4_native_graphics != 0) &&
-		((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+	const bool native_temporal_wanted = IsEngineTemporalWanted();
 	const bool native_taa_enabled = (native_temporal_wanted && hasHiZ && gen0Rt && posRt);
 	// Allow SSS TAA to run cleanly whenever engine upscaling/Native TAA is disabled (r4_upscaler 0 or r4_native_taa 0)
 	const bool legacy_taa_wanted = (!native_temporal_wanted && RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.0f && s_ssfx_taa);
@@ -3127,15 +3126,12 @@ void CRenderTarget::phase_combine()
 
 					const auto& RV = Device.m_rt_view;
 					float jx = 0.0f, jy = 0.0f;
-					if (ps_r4_native_graphics != 0)
-					{
-						if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
-							GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
-						else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-							GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
-						else if (ps_r4_upscaler >= 2)
-							GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
-					}
+					if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+						GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
+					else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+						GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
+					else if (ps_r4_upscaler >= 2)
+						GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
 
 					SStreamlineFrameConsts slConsts{};
 					slConsts.view = RV.mView;
@@ -3214,15 +3210,12 @@ void CRenderTarget::phase_combine()
 
 					const auto& RV = Device.m_rt_view;
 					float jx = 0.0f, jy = 0.0f;
-					if (ps_r4_native_graphics != 0)
-					{
-						if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
-							GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
-						else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-							GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
-						else if (ps_r4_upscaler >= 2)
-							GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
-					}
+					if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+						GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
+					else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
+						GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
+					else if (ps_r4_upscaler >= 2)
+						GetUpscalerHalton16Px(RV.dwFrame, jx, jy);
 
 					SFsrFrameGenInputs fgIn{};
 					fgIn.hudLessRes = hudLessTex->GetResource();
@@ -3941,7 +3934,7 @@ void CRenderTarget::phase_ssfx_taa()
 	// True PIP TAA hard-skip mask over the composited scope lens (Native TAA & legacy SSFX TAA only;
 	// under DLSS/FSR True PIP is deferred post-upscaling at full display resolution so no mask or raw copy is needed).
 	const bool isScaledMain = (isMain && !isSVPPass && IsScaled() && rt_scene_aa && rt_scene_aa->pSurface);
-	const bool hwUpscalerActive = (ps_r4_native_graphics != 0 && isMain && !isSVPPass && ps_r4_upscaler >= 2 &&
+	const bool hwUpscalerActive = (isMain && !isSVPPass && ps_r4_upscaler >= 2 &&
 		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler));
 	bool svpLensMasked = false;
 	if (!hwUpscalerActive && !isScaledMain && ps_r__svp_taa_mask && Device.true_pip_on && !isSVPPass && isMain && Device.IsRenderSVPActive() &&
@@ -3960,8 +3953,7 @@ void CRenderTarget::phase_ssfx_taa()
 	}
 
 	// Unified DX12 Upscaler & Temporal AA (DLSS 4.5 / FSR 3.1.2 DX12 / Native Compute TAA + RCAS)
-	const bool native_temporal_wanted = (ps_r4_native_graphics != 0) &&
-		((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+	const bool native_temporal_wanted = IsEngineTemporalWanted();
 	if ((native_temporal_wanted || isScaledMain) && m_native_gfx &&
 		rt_Generic_0 && rt_Generic_0->pSurface && rt_Position && rt_Position->pSurface)
 	{

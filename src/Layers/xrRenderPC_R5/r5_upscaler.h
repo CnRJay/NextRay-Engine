@@ -254,7 +254,8 @@ public:
 
 				// Check if DLSS Ray Reconstruction (Transformer denoiser + upscaler) should run this frame
 				auto& dxr = CDxrManagerDX12::Instance();
-				const bool wantRR = CStreamlineManager::Instance().IsDlssRRSupported() &&
+				const bool wantRR = (ps_r4_native_graphics != 0) &&
+					CStreamlineManager::Instance().IsDlssRRSupported() &&
 					in.colRt && in.mvRt &&
 					(ps_r5_dlss_rr == 2 || (ps_r5_dlss_rr == 1 && dxr.IsAnyDxrPassActiveThisFrame()));
 				const bool rrGuidesReady = wantRR &&

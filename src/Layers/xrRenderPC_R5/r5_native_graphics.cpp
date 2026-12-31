@@ -622,7 +622,7 @@ SCbvSlice CNativeGraphics::UploadFrameCB() const
 void CNativeGraphics::StampHudMask(CDx12RenderTarget* mvRt, ID3DDepthStencilView* depthDsv, u32 width, u32 height)
 {
 	PIX_EVENT(NATIVE_HUD_MASK_STAMP);
-	if (!ps_r4_native_graphics || !mvRt || !depthDsv || width == 0 || height == 0)
+	if ((!ps_r4_native_graphics && !IsEngineTemporalWanted()) || !mvRt || !depthDsv || width == 0 || height == 0)
 		return;
 	if (!EnsureShaders() || !m_shared || !m_shared->vsApply || !m_shared->psHudStamp)
 		return;
@@ -682,7 +682,7 @@ void CNativeGraphics::BuildHiZPyramid(CDx12RenderTarget* posRt, CDx12RenderTarge
 	m_contactBuiltThisFrame = false;
 	m_ssrBuiltThisFrame = false;
 
-	if (!ps_r4_native_graphics || !posRt || !posRt->IsValid())
+	if ((!ps_r4_native_graphics && !IsEngineTemporalWanted()) || !posRt || !posRt->IsValid())
 		return;
 	if (!EnsureShaders() || !EnsureSizeResources(width, height))
 		return;
@@ -1305,7 +1305,7 @@ void CNativeGraphics::DispatchAndApplyTAA(CDx12RenderTarget* sceneRt, CDx12Rende
 	CDx12RenderTarget* mvRt, u32 width, u32 height, bool isSVP, bool seedHistory)
 {
 	PIX_EVENT(NATIVE_TAA_RCAS);
-	if (!ps_r4_native_graphics || (!ps_r4_native_taa && ps_r4_upscaler < 2) || !m_hizBuiltThisFrame ||
+	if (!IsEngineTemporalWanted() || !m_hizBuiltThisFrame ||
 		!sceneRt || !posRt || !m_shared || !m_shared->csTaa || !m_shared->psRcasApply)
 		return;
 

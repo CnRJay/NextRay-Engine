@@ -729,7 +729,7 @@ void CRenderTarget::phase_combine()
 	if (RImplementation.o.ssfx_glass && lean_glass)
 		svp_stats_lean_flags |= svp_stats::LEAN_GLASS;
 	const bool need_upscaler_reactive_delta = (this == RImplementation.TargetMain && !svp_pass && !_menu_pp
-		&& !RImplementation.o.dx10_msaa && ps_r4_native_graphics != 0 && ps_r4_upscaler >= 2
+		&& !RImplementation.o.dx10_msaa && ps_r4_upscaler >= 2
 		&& CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler)
 		&& m_native_gfx && rt_Generic_temp && rt_Generic_0);
 	const bool do_copy_scene_water = ((RImplementation.o.ssfx_glass && !lean_glass) || want_fwd_particle_lights);
@@ -759,7 +759,7 @@ void CRenderTarget::phase_combine()
 	// so wearable screens render at crisp 100% display resolution with zero temporal ghosting while keeping
 	// full NVG, gasmask distortion/raindrop, heatvision, and fakescope coverage.
 	const bool defer_hud_ui = (this == RImplementation.TargetMain && !svp_pass && !_menu_pp
-		&& !RImplementation.o.dx10_msaa && ps_r4_native_graphics != 0 && m_native_gfx
+		&& !RImplementation.o.dx10_msaa && m_native_gfx
 		&& (IsScaled()
 			|| (ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
 			|| (ps_r4_upscaler == 1 && ps_r4_native_taa != 0 && m_native_gfx->HasHiZThisFrame())));
@@ -965,8 +965,7 @@ void CRenderTarget::phase_combine()
 	// pip with DLSS on, skip the SVP engine AA/post so rt_Generic_0$svp stays aliased + jittered for the
 	// eval (DLSS does its own reconstruction), main + off + gate-0 keep the stock AA path unchanged
 	const bool svp_dlss_skip_aa = (ps_r__svp_dlss != 0 && Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
-	const bool native_temporal_wanted = (ps_r4_native_graphics != 0) &&
-		((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+	const bool native_temporal_wanted = IsEngineTemporalWanted();
 	const bool native_taa_ready = (native_temporal_wanted && m_native_gfx && m_native_gfx->HasHiZThisFrame());
 	// Allow SSS TAA to run cleanly whenever engine upscaling/Native TAA is disabled (r4_upscaler 0 or r4_native_taa 0)
 	const bool legacy_taa_wanted = (!native_temporal_wanted) && RImplementation.o.ssfx_taa && (ps_ssfx_taa.x > 0);
@@ -985,7 +984,7 @@ void CRenderTarget::phase_combine()
 
 	const bool isMainTarget = (this == RImplementation.TargetMain);
 	const bool svp_pass_now = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp;
-	const bool hwUpscalerReady = (ps_r4_native_graphics != 0 && isMainTarget && !svp_pass_now && ps_r4_upscaler >= 2 &&
+	const bool hwUpscalerReady = (isMainTarget && !svp_pass_now && ps_r4_upscaler >= 2 &&
 		CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler) && !RImplementation.o.dx10_msaa);
 	const bool isScaledMain = (isMainTarget && !svp_pass_now && IsScaled() && rt_scene_aa && rt_scene_final);
 

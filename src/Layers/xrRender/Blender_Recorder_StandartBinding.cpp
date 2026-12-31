@@ -1306,8 +1306,7 @@ static class ssfx_jitter : public R_constant_setup
 		}
 		// SVP renders unjittered; skip main jitter on SVP pass so its gbuffer decode stays exact.
 		const bool isSvpPass = (Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
-		const bool engineTemporalActive = (ps_r4_native_graphics != 0) &&
-			((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+		const bool engineTemporalActive = IsEngineTemporalWanted();
 		if (!isSvpPass)
 		{
 			const u32 f = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwFrame : Device.dwFrame;
@@ -1393,8 +1392,7 @@ static class cl_ssfx_upscaling_setup : public R_constant_setup
 			RCache.set_c(C, 0.0f, 0.0f, 0.0f, 0.0f);
 			return;
 		}
-		const bool engineTemporalActive = (ps_r4_native_graphics != 0) &&
-			((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+		const bool engineTemporalActive = IsEngineTemporalWanted();
 		if (engineTemporalActive)
 		{
 			if (ps_r4_upscaler == 2) upscalerCode = 2.0f;

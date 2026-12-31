@@ -37,6 +37,13 @@ public:
 		if (cameraCut)
 			m_cameraCutThisFrame = true;
 	}
+	void ResetFrameFlags()
+	{
+		m_hizBuiltThisFrame = false;
+		m_gtaoBuiltThisFrame = false;
+		m_contactBuiltThisFrame = false;
+		m_ssrBuiltThisFrame = false;
+	}
 	bool ConsumeCameraCut() { const bool cut = m_cameraCutThisFrame; m_cameraCutThisFrame = false; return cut; }
 
 	bool IsReady() const { return m_shadersReady && m_width > 0 && m_height > 0; }

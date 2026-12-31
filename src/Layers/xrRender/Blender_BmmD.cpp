@@ -154,10 +154,9 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
 	// which causes terrain triangles to fail the depth test whenever temporal jitter (DLSS/FSR/TAA) is active.
 	if (z_prepass)
 	{
-		extern int ps_r4_native_graphics;
 		extern int ps_r4_upscaler;
 		extern int ps_r4_native_taa;
-		const bool temporalJitter = (ps_r4_native_graphics && (ps_r4_upscaler >= 2 || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)))
+		const bool temporalJitter = ((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0))
 			|| (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.0f);
 		if (temporalJitter)
 			z_prepass = false;
@@ -238,10 +237,9 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
 	// which causes terrain triangles to fail the depth test whenever temporal jitter (DLSS/FSR/TAA) is active.
 	if (z_prepass)
 	{
-		extern int ps_r4_native_graphics;
 		extern int ps_r4_upscaler;
 		extern int ps_r4_native_taa;
-		const bool temporalJitter = (ps_r4_native_graphics && (ps_r4_upscaler >= 2 || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)))
+		const bool temporalJitter = ((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0))
 			|| (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.0f);
 		if (temporalJitter)
 			z_prepass = false;

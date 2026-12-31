@@ -408,7 +408,7 @@ void CRender::initializeTargets()
 	const u32 dispH = std::max(xrDX12::CDx12Device::Instance().GetHeight(), std::max(Device.dwHeight, 1u));
 	u32 renderW = dispW;
 	u32 renderH = dispH;
-	if (ps_r4_native_graphics && ps_r4_upscaler >= 2)
+	if (ps_r4_upscaler >= 2)
 		CNativeUpscalerManager::Instance().ComputeOptimalRenderExtent(ps_r4_upscaler, ps_r4_upscaler_quality, dispW, dispH, renderW, renderH);
 	TargetMain = xr_new<CRenderTarget>(renderW, renderH, true);
 	Target = TargetMain;
@@ -802,7 +802,7 @@ void CRender::SetMatrices(Fmatrix view, Fmatrix projection, Fmatrix projection_h
 
 void CRender::ResetSVPHistory()
 {
-	if (TargetMain && !ps_r4_native_graphics)
+	if (TargetMain && !IsEngineTemporalWanted())
 		TargetMain->m_taa_seed_history = true;
 	if (TargetSVP)
 	{

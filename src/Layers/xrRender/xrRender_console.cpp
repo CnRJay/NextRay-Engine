@@ -2233,7 +2233,7 @@ void xrRender_initconsole()
 		// -1 means "leave unchanged / ignore when matching" (used by Off so quality choices aren't wiped).
 		struct SGraphicsTier { int* value; int tiers[5]; };
 		static const SGraphicsTier s_graphics_tiers[] = {
-			{ &ps_r4_native_graphics,                { 1, 1, 1, 1, 1 } }, // DLSS, FSR, TAA and Hi-Z culling need it even when every effect is off
+			{ &ps_r4_native_graphics,                { 1, 1, 1, 1, 1 } }, // Keeps Hi-Z culling available even when every visual effect is off
 			{ &ps_r4_native_exposure,                { 0, 1, 1, 1, 1 } },
 			{ &ps_r4_native_shadow_stab,             { 0, 1, 1, 1, 1 } },
 			{ &ps_r4_clustered_lights,               { 0, 1, 1, 1, 1 } },

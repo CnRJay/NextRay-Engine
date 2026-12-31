@@ -245,10 +245,10 @@ extern u32 g_r;
 
 void CRender::ResetSVPHistory()
 {
-	// Under Native Graphics (Native TAA / DLSS / FSR), TargetMain masks the scope lens per-pixel
+	// Under Native TAA / DLSS / FSR, TargetMain masks the scope lens per-pixel
 	// via rt_ssfx_motion_vectors.w (s_svp_taa_stamp), so resetting TargetMain history on ADS /
 	// SVP camera transitions would needlessly nuke temporal AA across the whole world during aim-in.
-	if (TargetMain && !ps_r4_native_graphics)
+	if (TargetMain && !IsEngineTemporalWanted())
 		TargetMain->m_taa_seed_history = true;
 	if (TargetSVP)
 		TargetSVP->m_taa_seed_history = true;
@@ -305,7 +305,7 @@ void CRender::EnsureMainRenderScale()
 
 	u32 renderW = dispW;
 	u32 renderH = dispH;
-	if (ps_r4_native_graphics != 0 && o.dx10_msaa == 0)
+	if (o.dx10_msaa == 0)
 	{
 		CNativeUpscalerManager::Instance().ComputeOptimalRenderExtent(
 			ps_r4_upscaler, ps_r4_upscaler_quality, dispW, dispH, renderW, renderH);
@@ -316,8 +316,7 @@ void CRender::EnsureMainRenderScale()
 	// - At 100% native resolution (TAA / DLAA / FSR Native AA), apply a -0.5 mip bias to compensate
 	//   for temporal sub-pixel filtering so distant concrete, brick, and terrain textures stay sharp.
 	float targetBias = ps_r__tf_Mipbias;
-	const bool temporalAaActive = (ps_r4_native_graphics != 0) &&
-		((ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0));
+	const bool temporalAaActive = IsEngineTemporalWanted();
 	if (ps_r4_upscaler_automipmap && temporalAaActive)
 	{
 		if (renderW < dispW)
@@ -1491,7 +1490,9 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		// Native DX11 Compute Tier 0 Hi-Z Depth Pyramid + Hi-Z Contact Shadows
 		const bool allow_contact_vp = (!Device.m_SecondViewport.IsSVPFrame() || (svp_pass && ps_r__svp_sss_sun));
 		bool native_contact_handled = false;
-		if (ps_r4_native_graphics && Target->m_native_gfx && Target->rt_Position)
+		const bool temporalWanted = IsEngineTemporalWanted();
+		const bool needHiZ = (ps_r4_native_graphics != 0) || (temporalWanted && (!svp_pass || !ps_r__svp_dlss));
+		if (needHiZ && Target->m_native_gfx && Target->rt_Position)
 		{
 			ID3D11ShaderResourceView* posSrv = Target->rt_Position->pTexture->get_SRView();
 			ID3D11ShaderResourceView* mvSrv = Target->rt_ssfx_motion_vectors ? Target->rt_ssfx_motion_vectors->pTexture->get_SRView() : nullptr;
@@ -1507,23 +1508,31 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			Target->m_native_gfx->BuildHiZPyramid(posSrv, mvSrv, Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight,
 				RImplementation.o.dx10_msaa != 0, svp_pass);
 
-			if (!svp_pass && Target->m_native_wind && Target->m_native_gfx->HasHiZThisFrame())
-				Target->m_native_wind->Update(Target->m_native_gfx->GetRenderGraph());
-
-			if (ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
+			if (ps_r4_native_graphics)
 			{
-				const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && RImplementation.Lights.sun_adapted;
-				Target->m_native_gfx->DispatchContactShadows(posSrv, mvSrv, sunActive, RImplementation.o.dx10_msaa != 0, svp_pass);
-				if (Target->m_native_gfx->HasContactShadowsThisFrame())
+				if (!svp_pass && Target->m_native_wind && Target->m_native_gfx->HasHiZThisFrame())
+					Target->m_native_wind->Update(Target->m_native_gfx->GetRenderGraph());
+
+				if (ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
 				{
-					native_contact_handled = true;
-					if (RImplementation.o.ssfx_sss && Target->rt_ssfx_sss)
+					const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && RImplementation.Lights.sun_adapted;
+					Target->m_native_gfx->DispatchContactShadows(posSrv, mvSrv, sunActive, RImplementation.o.dx10_msaa != 0, svp_pass);
+					if (Target->m_native_gfx->HasContactShadowsThisFrame())
 					{
-						Target->m_native_gfx->ExportContactShadows(Target->rt_ssfx_sss->pRT,
-							Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight);
+						native_contact_handled = true;
+						if (RImplementation.o.ssfx_sss && Target->rt_ssfx_sss)
+						{
+							Target->m_native_gfx->ExportContactShadows(Target->rt_ssfx_sss->pRT,
+								Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight);
+						}
 					}
 				}
 			}
+		}
+		else if (Target->m_native_gfx)
+		{
+			Target->m_native_gfx->ResetFrameFlags();
+			Target->m_native_gfx->InvalidateHistory();
 		}
 
 		// Legacy screen-space shadows fallback (or extra dynamic light pass)

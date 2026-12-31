@@ -1856,7 +1856,7 @@
 		<text>Advanced Graphics</text>
 	</string>
 	<string id="ui_mm_modded_exes_visual_native_graphics_r4_native_graphics_desc">
-		<text>Master toggle for the native DX11 graphics pipeline (GTAO, Contact Shadows, Volumetric Fog, SSR, Bloom, Auto-Exposure, Wind, plus DLSS, FSR, and TAA). Turn off to revert completely to classic rendering; use the Off preset above if you want classic effects while keeping DLSS, FSR, or TAA.\nDefault: On. (r4_native_graphics)</text>
+		<text>Master toggle for the native graphics pipeline (GTAO, Contact Shadows, Volumetric Fog, SSR, Bloom, Auto-Exposure, Wind, Clustered Lights, and DX12 Ray Tracing). Turn off to revert lighting and post-processing effects to classic rendering. Upscaling and Anti-Aliasing (DLSS, FSR, Native TAA, and Frame Generation) on the Upscaling page stay independent.\nDefault: On. (r4_native_graphics)</text>
 	</string>
 	<string id="ui_mm_modded_exes_visual_native_graphics_r4_optimize_legacy_btn">
 		<text>Apply Recommended Settings</text>

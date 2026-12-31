@@ -1056,7 +1056,7 @@ void CNativeGraphics::UploadFrameCB()
 
 void CNativeGraphics::StampHudMask(ID3D11RenderTargetView* mvRtv, ID3D11DepthStencilView* depthDsv, u32 width, u32 height)
 {
-	if (!ps_r4_native_graphics || !mvRtv || !depthDsv || !HW.pDevice || !HW.pContext || width == 0 || height == 0)
+	if ((!ps_r4_native_graphics && !IsEngineTemporalWanted()) || !mvRtv || !depthDsv || !HW.pDevice || !HW.pContext || width == 0 || height == 0)
 		return;
 	if (!EnsureShaders() || !m_vsApply || !m_psHudStamp || !m_blendWriteBlue || !m_dsHudStamp || !m_rsHudStamp)
 		return;
@@ -1099,7 +1099,7 @@ void CNativeGraphics::BuildHiZPyramid(ID3D11ShaderResourceView* posSrv, ID3D11Sh
 	m_contactUsedDynamicLight = false;
 	m_ssrBuiltThisFrame = false;
 
-	if (!ps_r4_native_graphics || !posSrv || !HW.pDevice || !HW.pContext)
+	if ((!ps_r4_native_graphics && !IsEngineTemporalWanted()) || !posSrv || !HW.pDevice || !HW.pContext)
 		return;
 	if (!EnsureShaders() || !EnsureSizeResources(width, height))
 		return;
@@ -1738,7 +1738,7 @@ void CNativeGraphics::DispatchAndApplyTAA(ID3D11ShaderResourceView* sceneSrv, ID
 	ID3D11ShaderResourceView* posSrv, ID3D11ShaderResourceView* motionVecSrv,
 	u32 width, u32 height, bool msaa, bool isSVP, bool seedHistory)
 {
-	if (!ps_r4_native_graphics || (!ps_r4_native_taa && ps_r4_upscaler < 2) || !m_hizBuiltThisFrame ||
+	if (!IsEngineTemporalWanted() || !m_hizBuiltThisFrame ||
 		!sceneSrv || !sceneRtv || !posSrv || !m_csTaa || !m_psRcasApply)
 		return;
 
