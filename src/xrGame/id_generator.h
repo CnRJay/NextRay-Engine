@@ -152,7 +152,7 @@ public:
 	}
 
 private:
-	IC void vfFreeID_Internal(VALUE_ID tValueID, TIME_ID tTimeID)
+	IC void vfFreeID_Internal(VALUE_ID tValueID, TIME_ID tTimeID, bool update_time = true)
 	{
 		BLOCK_ID l_tBlockID = tfGetBlockByValue(tValueID);
 		SID_Block& l_tID_Block = m_tppBlocks[l_tBlockID];
@@ -171,19 +171,25 @@ private:
 		VERIFY(l_tpBlockID == l_tID_Block.m_tpIDs + l_tID_Block.m_tCount);
 #endif
 		l_tID_Block.m_tpIDs[l_tID_Block.m_tCount++] = TYPE_ID((tValueID - tMinValue) % tBlockSize);
-		l_tID_Block.m_tTimeID = tTimeID;
+		if (update_time)
+			l_tID_Block.m_tTimeID = tTimeID;
 	}
 
 public:
-	IC void vfFreeID(VALUE_ID tValueID, TIME_ID tTimeID)
+	IC void vfFreeID(VALUE_ID tValueID, TIME_ID tTimeID, bool update_time = true)
 	{
 		if (tValueID == tInvalidValueID || tValueID == VALUE_ID(-1))
 			return;
-		vfFreeID_Internal(tValueID, tTimeID);
+		vfFreeID_Internal(tValueID, tTimeID, update_time);
 		if (m_allocated_count > 0)
 			--m_allocated_count;
 		if (tValueID > 0xFFFFu && m_high_allocated_count > 0)
 			--m_high_allocated_count;
+	}
+
+	IC void vfFreeID_PreserveTime(VALUE_ID tValueID)
+	{
+		vfFreeID(tValueID, tStartTime, false);
 	}
 
 	IC u32 allocated_count() const { return m_allocated_count; }
