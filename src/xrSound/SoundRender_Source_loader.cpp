@@ -80,6 +80,17 @@ void CSoundRender_Source::decompress(u32 line, OggVorbis_File* ovf)
 
 namespace
 {
+	// OpenAL Soft natively resamples PCM buffers at any standard rate to the device mix rate,
+	// while AL_FORMAT_MONO16 / AL_FORMAT_STEREO16 support 1 or 2 channels.
+	constexpr u32 kMinValidSampleRate = 8000u;
+	constexpr u32 kMaxValidSampleRate = 192000u;
+
+	static bool IsValidSourceFormat(u32 rate, u32 channels)
+	{
+		return (channels == 1u || channels == 2u) &&
+			rate >= kMinValidSampleRate && rate <= kMaxValidSampleRate;
+	}
+
 	// Fast single-stream Ogg Vorbis metadata reader: reads rate, channels, X-Ray comment[0], and
 	// last-page granulepos without unpacking Vorbis codebooks or CRC-scanning via ov_open_callbacks.
 	// Returns false on any non-standard/chained/multi-page-comment OGG so LoadWave falls back to libvorbisfile.
@@ -126,7 +137,7 @@ namespace
 		const u8 channels = idPkt[11];
 		u32 rate = 0;
 		CopyMemory(&rate, idPkt + 12, sizeof(rate));
-		if (channels == 0 || rate != 44100)
+		if (!IsValidSourceFormat(rate, channels))
 			return false;
 
 		// ---- Page 1: Vorbis Comment Header (must start uncontinued and complete within Page 1) ----
@@ -275,9 +286,9 @@ bool CSoundRender_Source::LoadWave(LPCSTR pName, bool prefetch)
 		}
 		R_ASSERT3(ovi, "Invalid source info:", pname.c_str());
 
-		if (ovi->rate != 44100 || ovi->channels <= 0)
+		if (ovi->rate <= 0 || ovi->channels <= 0 || !IsValidSourceFormat(u32(ovi->rate), u32(ovi->channels)))
 		{
-			Msg("! Warning: Invalid source rate/channels: %s", pname.c_str());
+			Msg("! Warning: Unsupported source rate/channels (%ld Hz, %d ch): %s", ovi->rate, ovi->channels, pname.c_str());
 			ov_clear(&ovf);
 			FS.r_close(wave);
 			return false;
@@ -319,7 +330,17 @@ bool CSoundRender_Source::LoadWave(LPCSTR pName, bool prefetch)
 	m_wformat.nBlockAlign = m_wformat.wBitsPerSample / 8 * m_wformat.nChannels;
 	m_wformat.nAvgBytesPerSec = m_wformat.nSamplesPerSec * m_wformat.nBlockAlign;
 
-	dwBytesTotal = u32(pcm_total * m_wformat.nBlockAlign);
+	const u64 total_bytes = u64(pcm_total) * u64(m_wformat.nBlockAlign);
+	if (total_bytes == 0 || total_bytes > u64(u32(-1) / 2))
+	{
+		Msg("! Warning: Invalid decoded PCM size (%llu bytes): %s", total_bytes, pname.c_str());
+		if (used_ovf)
+			ov_clear(&ovf);
+		FS.r_close(wave);
+		return false;
+	}
+
+	dwBytesTotal = u32(total_bytes);
 	fTimeTotal = s_f_def_source_footer + dwBytesTotal / float(m_wformat.nAvgBytesPerSec);
 
 	if (comment0 && comment0_len >= sizeof(u32))

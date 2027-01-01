@@ -136,9 +136,10 @@ void CSoundRender_TargetA::start(CSoundRender_Emitter* E)
 	// Calc storage (aligned to nBlockAlign; 0 if source failed to load valid PCM format)
 	const WAVEFORMATEX& wfx = E->source()->m_wformat;
 	const ALuint align = _max<ALuint>(1u, wfx.nBlockAlign);
-	ALuint raw_block = (wfx.nAvgBytesPerSec > 0 && wfx.nSamplesPerSec > 0)
-		? (sdef_target_block * wfx.nAvgBytesPerSec / 1000)
-		: 0u;
+	const u64 raw_block_64 = (wfx.nAvgBytesPerSec > 0 && wfx.nSamplesPerSec > 0)
+		? (u64(sdef_target_block) * u64(wfx.nAvgBytesPerSec) / 1000ull)
+		: 0ull;
+	const ALuint raw_block = ALuint(_min<u64>(raw_block_64, u64(u32(-1))));
 	buf_block = (raw_block > 0u) ? _max<ALuint>(align, (raw_block / align) * align) : 0u;
 	if (buf_block > 0u)
 		prepare_block_storage();
@@ -489,7 +490,8 @@ void CSoundRender_TargetA::queue_initial_buffer()
 		return;
 	}
 	const ALuint align = _max<ALuint>(1u, wfx.nBlockAlign);
-	ALuint initial_block_size = _min<ALuint>(buf_block, sdef_target_initial_block * wfx.nAvgBytesPerSec / 1000);
+	const u64 initial_raw_64 = u64(sdef_target_initial_block) * u64(wfx.nAvgBytesPerSec) / 1000ull;
+	ALuint initial_block_size = _min<ALuint>(buf_block, ALuint(_min<u64>(initial_raw_64, u64(buf_block))));
 	initial_block_size = (initial_block_size / align) * align;
 	if (initial_block_size == 0u)
 		initial_block_size = _min<ALuint>(align, buf_block);
@@ -568,9 +570,10 @@ void CSoundRender_TargetA::source_changed()
 	{
 		const WAVEFORMATEX& wfx = m_pEmitter->source()->m_wformat;
 		const ALuint align = _max<ALuint>(1u, wfx.nBlockAlign);
-		ALuint raw_block = (wfx.nAvgBytesPerSec > 0 && wfx.nSamplesPerSec > 0)
-			? (sdef_target_block * wfx.nAvgBytesPerSec / 1000)
-			: 0u;
+		const u64 raw_block_64 = (wfx.nAvgBytesPerSec > 0 && wfx.nSamplesPerSec > 0)
+			? (u64(sdef_target_block) * u64(wfx.nAvgBytesPerSec) / 1000ull)
+			: 0ull;
+		const ALuint raw_block = ALuint(_min<u64>(raw_block_64, u64(u32(-1))));
 		buf_block = (raw_block > 0u) ? _max<ALuint>(align, (raw_block / align) * align) : 0u;
 		if (buf_block > 0u)
 			prepare_block_storage();
