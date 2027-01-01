@@ -37,6 +37,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     bool isHud = IsAtmosHudTag(mvCenter.b);
     bool isSkinned = (!isHud) && (abs(mvCenter.b + 0.7f) < 0.05f);
+    bool isFlora = (!isHud) && (IsFloraMtl(UnpackGBufMtl(centerPos.w)) || IsAtmosFloraTag(mvCenter.b));
 
     float3 centerN = UnpackGBufNormal(centerPos.xy);
     int2 halfDims = max(int2(vHalfScreenParams.xy), int2(1, 1));
@@ -75,7 +76,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
             float3 sN = UnpackGBufNormal(sPos.xy);
             float wDepth = exp(-abs(sZ - centerZ) * invDepthSigma);
-            float wNorm = pow(saturate(dot(centerN, sN)), 6.0f);
+            float wNorm = isFlora ? 1.0f : pow(saturate(dot(centerN, sN)), 6.0f);
             float2 dPx = float2(sp - int2(id.xy));
             float wSpatial = exp(-dot(dPx, dPx) * 0.14f);
             float w = wSpatial * wDepth * wNorm;

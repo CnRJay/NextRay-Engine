@@ -19,10 +19,10 @@ RWTexture2D<float> g_GtaoOut : register(u0);
 // lose the wide dark halo a plain max() gives them.
 static const float THIN_OCCLUDER_DECAY = 0.30f;
 
-float UpdateHorizon(float horizon, float lowHorizon, float sampleCos, float weight)
+float UpdateHorizon(float horizon, float lowHorizon, float sampleCos, float weight, float decay)
 {
     float s = lerp(lowHorizon, sampleCos, weight);
-    return (s >= horizon) ? s : lerp(horizon, max(sampleCos, lowHorizon), weight * THIN_OCCLUDER_DECAY);
+    return (s >= horizon) ? s : lerp(horizon, max(sampleCos, lowHorizon), weight * decay);
 }
 
 [numthreads(8, 8, 1)]
@@ -72,7 +72,8 @@ void main(uint3 id : SV_DispatchThreadID)
         viewNormal = normalize(viewNormal - viewVec * (nDotV - 0.05f));
 
     // World-space radius adapts tightly on HUD weapons/hands and keeps grounded self-occlusion on grass/bushes
-    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.68f : vGtaoParams.x);
+    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.85f : vGtaoParams.x);
+    float thinDecay = isFlora ? 0.04f : 0.22f;
     float projScale = 0.5f * (abs(vProjParams.y) / hs) * vScreenParams.y;
     float screenRadiusPx = (worldRadius * projScale) / max(viewZ, 0.15f);
 
@@ -129,7 +130,7 @@ void main(uint3 id : SV_DispatchThreadID)
             float s = (float(step) + noise.y) / float(stepsPerSlice);
             // Quadratic distribution gives extra precision right in tight contact crevices
             float stepPx = max(s * s * screenRadiusPx, 1.5f);
-            float mipCap = isFlora ? 1.0f : 4.0f;
+            float mipCap = isFlora ? 0.0f : 3.0f;
             float mip = clamp(floor(log2(max(stepPx, 1.0f))) - 1.0f, 0.0f, min(maxMip, mipCap));
 
             float2 uvOffset = omega * (stepPx * vScreenParams.zw);
@@ -168,7 +169,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     {
                         float hCos0 = dot(delta0, viewVec) / dist0;
                         horizonCos0 = UpdateHorizon(horizonCos0, lowHorizonCos0, hCos0,
-                            saturate((effWorldRadius - dist0) * invFalloffRange));
+                            saturate((effWorldRadius - dist0) * invFalloffRange), thinDecay);
                     }
                 }
             }
@@ -207,7 +208,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     {
                         float hCos1 = dot(delta1, viewVec) / dist1;
                         horizonCos1 = UpdateHorizon(horizonCos1, lowHorizonCos1, hCos1,
-                            saturate((effWorldRadius - dist1) * invFalloffRange));
+                            saturate((effWorldRadius - dist1) * invFalloffRange), thinDecay);
                     }
                 }
             }
@@ -246,10 +247,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
     // Physically grounded AO depth matching SSS/Atmospherics contrast on mud crevices and grass roots
     // without crushing shaded walls or foliage to pitch black.
-    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.95f : 1.18f));
+    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 1.18f : 1.22f));
     visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
     float minOcc = clamp(vMisc.w, 0.13f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.18f) : minOcc);
+    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.14f) : minOcc);
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = saturate(visibility);
