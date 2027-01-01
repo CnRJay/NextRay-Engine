@@ -2269,6 +2269,8 @@ void xrRender_initconsole()
 					for (const SGraphicsTier& s : s_graphics_tiers)
 						if (s.tiers[t] >= 0)
 							match &= (*s.value == s.tiers[t]);
+					if (t == 0 && ps_r4_native_interior_darkness > 0.001f)
+						match = false;
 					if (match)
 						return t + 1;
 				}
@@ -2296,6 +2298,8 @@ void xrRender_initconsole()
 					for (const SGraphicsTier& s : s_graphics_tiers)
 						if (s.tiers[*value - 1] >= 0)
 							*s.value = s.tiers[*value - 1];
+					if (*value == 1)
+						ps_r4_native_interior_darkness = 0.0f;
 					Msg("* [NATIVE_GFX] Applied preset: %s", names[*value - 1]);
 				}
 				// Only the settings themselves are saved, so individual tweaks persist across restarts.

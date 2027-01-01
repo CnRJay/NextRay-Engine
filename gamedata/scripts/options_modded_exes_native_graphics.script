@@ -45,8 +45,20 @@ local function shown_preset()
 		for id, values in pairs(TIERS) do
 			local expected = values[tier]
 			if expected ~= false then
-				local v = ui_options.opt_temp[PAGE_PATH .. "/" .. id] or get_console_cmd(0, id)
+				local v = ui_options.opt_temp[PAGE_PATH .. "/" .. id]
+				if v == nil then
+					v = get_console_cmd(0, id)
+				end
 				match = match and tostring(v) == tostring(expected)
+			end
+		end
+		if tier == 1 and match then
+			local idark = ui_options.opt_temp[PAGE_PATH .. "/r4_native_interior_darkness"]
+			if idark == nil then
+				idark = get_console_cmd(0, "r4_native_interior_darkness")
+			end
+			if math.abs(tonumber(idark) or 0) > 0.001 then
+				match = false
 			end
 		end
 		if match then
@@ -89,6 +101,12 @@ local function ensure_preset_hook()
 						end
 					end
 				end
+				if tier == 1 then
+					local opt_v = self:GetOption(path .. "/r4_native_interior_darkness")
+					if opt_v then
+						self:CacheValue(path, "r4_native_interior_darkness", 0, opt_v)
+					end
+				end
 			end
 			self._preset_refresh = true
 			return
@@ -103,11 +121,41 @@ local function ensure_preset_hook()
 					end
 				end
 			end
+			local opt_idark = self:GetOption(path .. "/r4_native_interior_darkness")
+			if opt_idark then
+				self:CacheValue(path, "r4_native_interior_darkness", 0, opt_idark)
+			end
 		end
 		orig_cb_list(self, ctrl, path, opt, v)
 		if path == PAGE_PATH and TIERS[opt] then
 			_native_gfx_touched = true
 			self._preset_refresh = true
+		end
+	end
+
+	local orig_cb_track = UI.Callback_Track
+	if orig_cb_track then
+		UI.Callback_Track = function(self, ctrl, path, opt, v, value)
+			if path == PAGE_PATH and opt == "r4_native_interior_darkness" then
+				local prev_preset = shown_preset()
+				if not _native_gfx_touched and tostring(get_console_cmd(0, "r4_native_graphics")) == "0" then
+					for id, values in pairs(TIERS) do
+						if values[1] == 0 then
+							local opt_v = self:GetOption(path .. "/" .. id)
+							if opt_v then
+								self:CacheValue(path, id, "0", opt_v)
+							end
+						end
+					end
+				end
+				orig_cb_track(self, ctrl, path, opt, v, value)
+				_native_gfx_touched = true
+				if shown_preset() ~= prev_preset then
+					self._preset_refresh = true
+				end
+				return
+			end
+			return orig_cb_track(self, ctrl, path, opt, v, value)
 		end
 	end
 
