@@ -199,9 +199,10 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 	const float skyFogRate = clampr(fogDens / _max(fogFar, 50.0f), 0.0f, 0.015f);
 	const float skyVolScale = clampr(0.08f + skyFogRate * 14.0f + clampr(rainDens, 0.0f, 1.0f) * 0.14f, 0.08f, 0.26f);
 	m_cbData.vSunCascadeUVClip.set(1.0f / float(_max(RImplementation.o.smapsize, 512)), 0.0008f, 0.f, skyVolScale);
+	// Match R4: apply a single gentle sublinear curve for SSS24's global ps_ssfx_volumetric.y without double-scaling per light.
 	const float ssfxVolMult = (ps_ssfx_volumetric.y > 0.005f)
 		? (RImplementation.o.ssfx_volumetric
-			? clampr(ps_ssfx_volumetric.y / 0.12f, 0.45f, 2.0f)
+			? clampr(0.85f + sqrtf(ps_ssfx_volumetric.y) * 0.40f, 0.70f, 1.25f)
 			: clampr(ps_ssfx_volumetric.y, 0.45f, 2.0f))
 		: 1.0f;
 	const float ssfxFogMult = (ps_ssfx_fog_scattering > 0.01f) ? clampr(ps_ssfx_fog_scattering, 0.35f, 2.5f) : 1.0f;
@@ -275,9 +276,11 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		if (camPos.distance_to(lPos) > maxRange + lRange) continue;
 
 		const bool isOmni = (L->flags.type == IRender_Light::OMNIPART);
-		const float volScale = isOmni
-			? (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.6f, 0.65f, 3.2f) : 0.95f)
-			: (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.4f, 0.25f, 3.0f) : 0.32f);
+		const float volScale = RImplementation.o.ssfx_volumetric
+			? (isOmni ? 0.65f : 0.40f)
+			: (isOmni
+				? (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.6f, 0.65f, 3.2f) : 0.95f)
+				: (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.4f, 0.25f, 3.0f) : 0.32f));
 		const float lod = L->get_LOD();
 		if (lod <= 0.01f) continue;
 
@@ -358,7 +361,9 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 		const float lum = lCol.r * 0.3f + lCol.g * 0.59f + lCol.b * 0.11f;
 		if (lum <= 0.01f) return;
 
-		const float volScale = L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.2f, 0.3f, 2.5f) : (isSpot ? 0.55f : 0.45f);
+		const float volScale = RImplementation.o.ssfx_volumetric
+			? (isSpot ? 0.50f : 0.40f)
+			: (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.2f, 0.3f, 2.5f) : (isSpot ? 0.55f : 0.45f));
 		SScoredFroxelLight item;
 		item.score = (lum * r * volScale * (mediaOnly ? 1.5f : 1.0f)) / (1.0f + distSq * 0.04f);
 
