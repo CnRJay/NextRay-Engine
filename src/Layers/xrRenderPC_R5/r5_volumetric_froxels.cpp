@@ -131,7 +131,7 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 	m_prevCamPos = vc.vCameraPos;
 
 	m_curView = vc.mView;
-	m_curProj = vc.mProject;
+	m_curProj = vc.mProj;
 	m_cbData.mViewProj = vc.mViewProj;
 	m_cbData.mInvViewProj = vc.mInvViewProj;
 	m_cbData.mPrevViewProj = m_historyValid ? m_prevViewProj : vc.mViewProj;
