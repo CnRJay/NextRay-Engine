@@ -62,10 +62,12 @@ float4 main(PSIn i) : SV_Target
     if (any(isnan(vol)) || any(isinf(vol)))
         vol = float4(0.0f, 0.0f, 0.0f, 1.0f);
 
-    // Expose volumetric in-scattering with eye adaptation (clamped so shaded foregrounds do not blow out sunlit mist)
+    // Expose volumetric in-scattering with eye adaptation and a soft filmic shoulder so rich
+    // golden sun shafts and campfire halos stay saturated without clipping to white.
     float rawTm = g_Tonemap.Load(int3(0, 0, 0)).x;
-    float tmScale = (isnan(rawTm) || isinf(rawTm)) ? 1.0f : clamp(rawTm, 0.25f, 2.4f);
+    float tmScale = (isnan(rawTm) || isinf(rawTm)) ? 1.0f : clamp(rawTm, 0.25f, 2.2f);
     vol.rgb *= tmScale;
+    vol.rgb = vol.rgb / (1.0f + vol.rgb * 0.45f);
 
     // Soft sky blend preserves clear blue sky luminance while keeping volumetric sunbeams visible against the sky
     if (isSky)

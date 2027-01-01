@@ -408,10 +408,10 @@ void CVolumetricFroxels::BeginFrame(bool sunEnabled)
 		if (lum > 0.002f)
 		{
 			sunActive = 1.0f;
-			if (lum > 0.60f)
+			if (lum > 1.25f)
 			{
-				const float excess = lum - 0.60f;
-				const float compLum = 0.60f + excess / (1.0f + excess * 1.6f);
+				const float excess = lum - 1.25f;
+				const float compLum = 1.25f + excess / (1.0f + excess * 1.4f);
 				sunCol.mul(compLum / lum);
 			}
 		}
@@ -452,7 +452,7 @@ void CVolumetricFroxels::BeginFrame(bool sunEnabled)
 		windVel = desc.wind_velocity;
 	}
 
-	const float sunShaftMod = clampr(0.65f + clampr(sunShaftsInt, 0.0f, 1.5f) * 0.65f, 0.65f, 1.30f);
+	const float sunShaftMod = clampr(0.45f + clampr(sunShaftsInt, 0.0f, 1.5f) * 1.15f, 0.45f, 2.10f);
 
 	m_cbData.vFogColor.set(fogCol.x, fogCol.y, fogCol.z, clampr(ps_r4_volumetric_density, 0.0f, 4.0f));
 	m_cbData.vFogParams.set(fogDens, fogNear, fogFar, rainDens);
@@ -466,8 +466,14 @@ void CVolumetricFroxels::BeginFrame(bool sunEnabled)
 	const float skyFogRate = clampr(fogDens / _max(fogFar, 50.0f), 0.0f, 0.015f);
 	const float skyVolScale = clampr(0.08f + skyFogRate * 14.0f + clampr(rainDens, 0.0f, 1.0f) * 0.14f, 0.08f, 0.26f);
 	m_cbData.vSunCascadeUVClip.set(1.0f / float(_max(RImplementation.o.smapsize, 512)), 0.0008f, 0.f, skyVolScale);
-	// Froxels v2: dual-octave multi-scattering, valley/swamp mist, and Atmospherics ssfx_* CVar hookup
-	const float ssfxVolMult = (ps_ssfx_volumetric.y > 0.01f) ? clampr(ps_ssfx_volumetric.y, 0.35f, 2.5f) : 1.0f;
+	// Froxels v2: dual-octave multi-scattering, valley/swamp mist, and Atmospherics ssfx_* CVar hookup.
+	// Note: SSS24/GAMMA authors ps_ssfx_volumetric.y around 0.12 (per-step density), whereas vanilla uses 1.0;
+	// normalize around 0.12 for SSS-scale values so GAMMA defaults aren't crushed down to 0.35x.
+	const float ssfxVolMult = (ps_ssfx_volumetric.y > 0.005f)
+		? (ps_ssfx_volumetric.y <= 0.45f
+			? clampr(ps_ssfx_volumetric.y / 0.12f, 0.45f, 2.0f)
+			: clampr(ps_ssfx_volumetric.y, 0.50f, 2.0f))
+		: 1.0f;
 	const float ssfxFogMult = (ps_ssfx_fog_scattering > 0.01f) ? clampr(ps_ssfx_fog_scattering, 0.35f, 2.5f) : 1.0f;
 	m_cbData.vFroxelV2.set(
 		clampr(ps_r4_volumetric_multiscatter, 0.0f, 2.0f),

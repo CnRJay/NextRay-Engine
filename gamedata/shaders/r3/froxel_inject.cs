@@ -38,9 +38,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float rainRaw = saturate(vFogParams.w);
     float fogScatterHook = lerp(1.0f, vFroxelV2.w, 0.45f);
     // Heavy storms create genuine atmospheric downpour haze and rolling visibility squalls,
-    // while crystal-clear mornings stay clean instead of adding a milky veil over combine_1's distance fog.
+    // while dry dusk/clear air stays crisp instead of adding a cold grey veil over combine_1's distance fog.
     float rainExtinction = rainRaw * 0.0014f + rainRaw * rainRaw * 0.0085f;
-    float baseExtinction = (0.00008f + weatherFogRate * 0.20f + rainExtinction) * vFogColor.w * fogScatterHook;
+    float baseExtinction = (0.00003f + weatherFogRate * 0.08f + rainExtinction) * vFogColor.w * fogScatterHook;
 
     // Height-stratified valley & swamp mist (world elevation + camera-relative ground hug)
     float relHeight = worldPos.y - (vCameraPos.y - 1.6f);
@@ -120,15 +120,15 @@ void main(uint3 id : SV_DispatchThreadID)
                     }
                 }
                 // Warm low-lying atmospheric mist pocket around the campfire so firelight glows into nearby air
-                float hazeRad = clamp(range * 0.48f, 1.8f, 4.8f);
-                float hazeDist = length(d * float3(1.0f, 1.35f, 1.0f));
+                float hazeRad = clamp(range * 0.65f, 2.4f, 7.2f);
+                float hazeDist = length(d * float3(1.0f, 1.30f, 1.0f));
                 if (hazeDist < hazeRad)
                 {
                     float falloff = 1.0f - saturate(hazeDist / hazeRad);
                     float drift = Fbm3D(worldPos * 0.35f - float3(vWindAndJitter.x * 0.25f, tSec * 0.25f, vWindAndJitter.y * 0.25f));
-                    float addH = falloff * falloff * lerp(0.55f, 1.15f, drift) * 0.010f * min(vFogColor.w, 1.8f);
+                    float addH = falloff * falloff * lerp(0.55f, 1.15f, drift) * 0.018f * min(vFogColor.w, 1.8f);
                     localExt += addH;
-                    localTint += float3(1.0f, 0.86f, 0.72f) * addH;
+                    localTint += float3(1.0f, 0.80f, 0.58f) * addH;
                     tintWeight += addH;
                 }
             }
