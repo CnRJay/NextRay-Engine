@@ -184,8 +184,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 endScr = ProjectViewPosToUV(float3(rayEndTrue.xy / hs, rayEndTrue.z));
     float2 rayDeltaUV = endScr.xy - startScr.xy;
 
-    // Cap extreme screen-space travel when looking directly toward/away from the sun
-    float maxScreenTravel = isHud ? 0.18f : 0.28f;
+    // Cap extreme screen-space travel when looking directly toward/away from the sun,
+    // while giving foreground grass & terrain enough reach to cast full-length contact shadows.
+    float maxScreenTravel = isHud ? 0.18f : ((isFlora || isTerrain) ? 0.55f : 0.28f);
     float screenLen = length(rayDeltaUV);
     float travelScale = (screenLen > maxScreenTravel) ? (maxScreenTravel / screenLen) : 1.0f;
     if (travelScale < 1.0f)
@@ -229,7 +230,7 @@ void main(uint3 id : SV_DispatchThreadID)
     [loop]
     for (uint s = 0; s < numSteps; ++s)
     {
-        float t = (float(s) + 0.20f + jitter * 0.70f) * invSteps;
+        float t = (float(s) + 0.05f + jitter * 0.90f) * invSteps;
         float2 curUV = startScr.xy + rayDeltaUV * t;
 
         if (any(curUV < 0.0005f) || any(curUV > 0.9995f))
@@ -318,9 +319,9 @@ void main(uint3 id : SV_DispatchThreadID)
                     if (delta > detail && delta < thick && !canopyOwn)
                     {
                         float rayFade = 1.0f - smoothstep(0.55f, 1.0f, t);
-                        float edgeW = saturate((delta - detail) / 0.015f);
+                        float edgeW = saturate((delta - detail) / 0.008f);
                         if (floraThin)
-                            edgeW *= saturate((thick - delta) / max(0.015f, (thick - detail) * 0.35f));
+                            edgeW = max(edgeW * saturate((thick - delta) / max(0.010f, (thick - detail) * 0.30f)), 0.72f);
                         occlusion = max(occlusion, rayFade * edgeW);
                         if (occlusion > 0.98f)
                             break;
@@ -332,7 +333,7 @@ void main(uint3 id : SV_DispatchThreadID)
         prevRayZ = curZ;
     }
 
-    float grazingFade = (isFlora || isHud) ? 1.0f : smoothstep(0.005f, 0.10f, nDotL);
+    float grazingFade = (isFlora || isTerrain || isHud) ? 1.0f : smoothstep(0.005f, 0.10f, nDotL);
     float distFade = isHud ? 1.0f : (1.0f - smoothstep(180.0f, 240.0f, viewZ));
     float shadow = 1.0f - saturate(occlusion * vMisc.w * grazingFade * distFade);
     g_ContactOut[pix] = shadow;

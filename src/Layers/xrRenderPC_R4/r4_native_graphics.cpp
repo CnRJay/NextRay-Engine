@@ -1593,7 +1593,7 @@ bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* po
 	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
 	UploadFrameCB();
 
-	static const float kExtStepsByQuality[3] = { 6.0f, 6.0f, 8.0f };
+	static const float kExtStepsByQuality[3] = { 8.0f, 10.0f, 12.0f };
 	const int q = clampr(ps_r4_native_contact_shadows_quality, 0, 2);
 	const float userLen = clampr(ps_r4_native_contact_shadows_len, 0.2f, 2.0f);
 	const float compatOmniLen = (ps_ssfx_sss.y > 0.05f) ? clampr(ps_ssfx_sss.y, 0.35f, 2.0f) : 1.0f;

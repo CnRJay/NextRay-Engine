@@ -65,12 +65,6 @@ float TraceDynamicLight(
     float distL = sqrt(distSq);
     float3 toLight = deltaL / distL;
 
-    // Two-sided flora (grass/ferns/foliage) is lit on both sides by accum_base.ps,
-    // so never skip backfacing flora pixels.
-    float nDotL = dot(viewN, toLight);
-    if (!isFlora && nDotL <= 0.002f)
-        return 1.0f;
-
     float rayLen = min(nearLen * lenMul, distL * 0.92f);
     if (rayLen <= 0.01f)
         return 1.0f;
@@ -78,8 +72,8 @@ float TraceDynamicLight(
     // Prevent ray from crossing behind the camera near plane
     if (toLight.z < -1e-4f)
     {
-        float maxToNear = max((viewPos.z - 0.06f) / (-toLight.z), 0.005f);
-        rayLen = min(rayLen, maxToNear * 0.90f);
+        float maxToNear = max((viewPos.z - 0.05f) / (-toLight.z), 0.005f);
+        rayLen = min(rayLen, maxToNear * 0.92f);
     }
 
     float normalPush = isFlora ? 0.0f : 0.002f;
@@ -89,16 +83,6 @@ float TraceDynamicLight(
     float3 startScr = ProjectViewPosToUV(rayOrigin);
     float3 endScr = ProjectViewPosToUV(rayEnd);
     float2 rayDeltaUV = endScr.xy - startScr.xy;
-
-    // Cap extreme screen-space travel when close to the camera
-    float maxScreenTravel = 0.30f;
-    float screenLen = length(rayDeltaUV);
-    if (screenLen > maxScreenTravel)
-    {
-        rayEnd = lerp(rayOrigin, rayEnd, maxScreenTravel / screenLen);
-        endScr = ProjectViewPosToUV(rayEnd);
-        rayDeltaUV = endScr.xy - startScr.xy;
-    }
 
     float zStart = max(startScr.z, 1e-4f);
     float zEnd = max(endScr.z, 1e-4f);
@@ -117,7 +101,7 @@ float TraceDynamicLight(
     [loop]
     for (uint s = 0u; s < numSteps; ++s)
     {
-        float t = (float(s) + 0.18f + jitter * 0.72f) * invSteps;
+        float t = (float(s) + jitter) * invSteps;
         float2 curUV = startScr.xy + rayDeltaUV * t;
         if (any(curUV < 0.0005f) || any(curUV > 0.9995f))
             break;
@@ -164,13 +148,10 @@ float TraceDynamicLight(
             bool canopyOwn = isPbrGrass && (abs(sMvB + 0.54f) < 0.015f) && (t * curZ * canopyScale < canopyH);
             if (delta > detail && delta < thick && !canopyOwn)
             {
-                float rayFade = 1.0f - smoothstep(0.50f, 1.0f, t);
-                float edgeW = saturate((delta - detail) / 0.014f);
-                if (floraThin)
-                    edgeW *= saturate((thick - delta) / max(0.014f, (thick - detail) * 0.35f));
-                occlusion = max(occlusion, rayFade * edgeW);
-                if (occlusion > 0.98f)
-                    break;
+                // Match Atmospherics/SSS24 Omni mode (!soft): take full bold shadow immediately on first
+                // valid occluder hit without edge-ramp dilution so thin grass stalks cast deep dark shadows.
+                occlusion = 1.0f - smoothstep(0.50f, 1.0f, t);
+                break;
             }
         }
 
