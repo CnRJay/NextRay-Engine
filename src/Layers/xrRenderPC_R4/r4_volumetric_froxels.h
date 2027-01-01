@@ -68,6 +68,8 @@ private:
 		Fvector4 vSunCascadeUVClip;
 		Fvector4 vFroxelV2; // x = multiScatter, y = heightFog, z = ssfxVolMult, w = ssfxFogMult
 		Fvector4 vWindFieldOrigin; // xy = worldOriginXZ, z = invWorldSize, w = active (0/1)
+		Fvector4 vSpotGridMin; // xyz = inclusive min froxel coord for spot-shadow dispatch
+		Fvector4 vSpotGridMax; // xyz = inclusive max froxel coord for spot-shadow dispatch
 	};
 
 	struct SFroxelLightGPU
@@ -112,6 +114,8 @@ private:
 	u32 m_frameCounter = 0;
 
 	Fmatrix m_prevViewProj = Fidentity;
+	Fmatrix m_curView = Fidentity;
+	Fmatrix m_curProj = Fidentity;
 	Fvector m_prevCamPos{ 0.f, 0.f, 0.f };
 	SFroxelFrameCB m_cbData{};
 	xr_vector<SScoredFroxelLight> m_collectedLights;

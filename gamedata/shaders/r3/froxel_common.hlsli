@@ -26,6 +26,8 @@ cbuffer FroxelFrameCB : register(b0)
     float4 vSunCascadeUVClip; // x = 1/smapSize, y = depthBias, z = cascadeIndex, w = skyFactor
     float4 vFroxelV2;         // x = multiScatter, y = heightFog, z = ssfxVolMult, w = ssfxFogMult
     float4 vWindFieldOrigin;  // xy = worldOriginXZ, z = invWorldSize (1/128), w = active (0/1)
+    float4 vSpotGridMin;      // xyz = inclusive min froxel coord for spot-shadow sub-volume dispatch, w = unused
+    float4 vSpotGridMax;      // xyz = inclusive max froxel coord for spot-shadow sub-volume dispatch, w = unused
 };
 
 struct SFroxelLight

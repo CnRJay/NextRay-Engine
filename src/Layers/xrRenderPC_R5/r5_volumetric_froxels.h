@@ -71,6 +71,8 @@ private:
 		Fvector4 vSunCascadeUVClip;
 		Fvector4 vFroxelV2;
 		Fvector4 vWindFieldOrigin;
+		Fvector4 vSpotGridMin;
+		Fvector4 vSpotGridMax;
 	};
 
 	struct SFroxelLightGPU
@@ -112,6 +114,8 @@ private:
 	u32 m_frameCounter = 0;
 
 	Fmatrix m_prevViewProj = Fidentity;
+	Fmatrix m_curView = Fidentity;
+	Fmatrix m_curProj = Fidentity;
 	Fvector m_prevCamPos{ 0.f, 0.f, 0.f };
 	SFroxelFrameCB m_cbData{};
 	xr_vector<SScoredFroxelLight> m_collectedLights;

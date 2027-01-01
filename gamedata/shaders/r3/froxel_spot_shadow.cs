@@ -9,15 +9,18 @@ RWTexture3D<float4> g_SpotAccum : register(u0);
 void main(uint3 id : SV_DispatchThreadID)
 {
     uint3 dims = uint3(vGridParams.xyz);
-    if (any(id >= dims))
+    uint3 minCoord = uint3(vSpotGridMin.xyz);
+    uint3 maxCoord = uint3(vSpotGridMax.xyz);
+    uint3 fid = id + minCoord;
+    if (any(fid > maxCoord) || any(fid >= dims))
         return;
 
     uint spotCount = uint(vCascadeAndLights.w);
     if (spotCount == 0)
         return;
 
-    float jitter = FroxelIGN(id, vWindAndJitter.w);
-    float3 worldPos = FroxelToWorldPos(id, jitter);
+    float jitter = FroxelIGN(fid, vWindAndJitter.w);
+    float3 worldPos = FroxelToWorldPos(fid, jitter);
     float3 viewDir = normalize(worldPos - vCameraPos.xyz);
     float g = vSunColor.w;
 
@@ -95,7 +98,7 @@ void main(uint3 id : SV_DispatchThreadID)
         accum = float3(0.0f, 0.0f, 0.0f);
     if (any(accum > 0.0f))
     {
-        float4 prev = g_SpotAccum[id];
-        g_SpotAccum[id] = float4(prev.rgb + accum, 0.0f);
+        float4 prev = g_SpotAccum[fid];
+        g_SpotAccum[fid] = float4(prev.rgb + accum, 0.0f);
     }
 }

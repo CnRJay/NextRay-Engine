@@ -130,10 +130,14 @@ void CVolumetricFroxels::BeginFrame(const SR5ViewContext& vc, bool sunEnabled)
 		m_historyValid = false;
 	m_prevCamPos = vc.vCameraPos;
 
+	m_curView = vc.mView;
+	m_curProj = vc.mProject;
 	m_cbData.mViewProj = vc.mViewProj;
 	m_cbData.mInvViewProj = vc.mInvViewProj;
 	m_cbData.mPrevViewProj = m_historyValid ? m_prevViewProj : vc.mViewProj;
 	m_cbData.mSunCascadeXform = Fidentity;
+	m_cbData.vSpotGridMin.set(0.0f, 0.0f, 0.0f, 0.0f);
+	m_cbData.vSpotGridMax.set(float(m_gridW - 1u), float(m_gridH - 1u), float(m_gridD - 1u), 0.0f);
 
 	const float zNear = 0.45f;
 	const float zFar = clampr(ps_r4_volumetric_range, 30.0f, 250.0f);
@@ -263,7 +267,14 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 	const float smapSize = float(_max(RImplementation.o.smapsize, 512));
 	const float fTexelOffs = 0.5f / smapSize;
 	const Fvector& camPos = Device.m_rt_view.vCameraPosition;
+	const float zNear = m_cbData.vCameraPos.w;
 	const float maxRange = m_cbData.vCameraDir.w;
+	const float invDepthSpan = 1.0f / _max(maxRange - zNear, 1e-3f);
+	const float invPower = 1.0f / _max(m_cbData.vGridParams.w, 1e-3f);
+
+	u32 batchMinX = m_gridW - 1u, batchMaxX = 0u;
+	u32 batchMinY = m_gridH - 1u, batchMaxY = 0u;
+	u32 batchMinZ = m_gridD - 1u, batchMaxZ = 0u;
 
 	for (light* L : spots)
 	{
@@ -273,7 +284,65 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		if (L->X.S.size == 0) continue;
 		const Fvector& lPos = L->rt_position();
 		const float lRange = L->rt_range();
-		if (camPos.distance_to(lPos) > maxRange + lRange) continue;
+		const float effRange = _max(lRange, 0.5f);
+		if (camPos.distance_to(lPos) > maxRange + effRange) continue;
+
+		// Compute conservative froxel sub-volume AABB for this light's sphere in view/NDC space.
+		Fvector vp;
+		m_curView.transform_tiny(vp, lPos);
+		if (vp.z + effRange <= zNear || vp.z - effRange >= maxRange)
+			continue;
+
+		const float zLo = _max(vp.z - effRange, zNear);
+		const float zHi = _min(vp.z + effRange, maxRange);
+		const float sLo = powf(clampr((zLo - zNear) * invDepthSpan, 0.0f, 1.0f), invPower) * float(m_gridD);
+		const float sHi = powf(clampr((zHi - zNear) * invDepthSpan, 0.0f, 1.0f), invPower) * float(m_gridD);
+		const u32 lz0 = u32(clampr(int(floorf(sLo)) - 1, 0, int(m_gridD) - 1));
+		const u32 lz1 = u32(clampr(int(floorf(sHi)) + 1, 0, int(m_gridD) - 1));
+
+		u32 lx0 = 0u, lx1 = m_gridW - 1u;
+		u32 ly0 = 0u, ly1 = m_gridH - 1u;
+		if (vp.z - effRange > zNear + 0.05f)
+		{
+			float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+			bool validProj = true;
+			for (int cx = 0; cx < 2 && validProj; ++cx)
+			{
+				const float vx = vp.x + (cx ? effRange : -effRange);
+				for (int cy = 0; cy < 2 && validProj; ++cy)
+				{
+					const float vy = vp.y + (cy ? effRange : -effRange);
+					for (int cz = 0; cz < 2; ++cz)
+					{
+						const float vz = vp.z + (cz ? effRange : -effRange);
+						const float clipX = vx * m_curProj._11 + vy * m_curProj._21 + vz * m_curProj._31 + m_curProj._41;
+						const float clipY = vx * m_curProj._12 + vy * m_curProj._22 + vz * m_curProj._32 + m_curProj._42;
+						const float clipW = vx * m_curProj._14 + vy * m_curProj._24 + vz * m_curProj._34 + m_curProj._44;
+						if (clipW <= 1e-4f)
+						{
+							validProj = false;
+							break;
+						}
+						const float invW = 1.0f / clipW;
+						const float u = (clipX * invW) * 0.5f + 0.5f;
+						const float v = 0.5f - (clipY * invW) * 0.5f;
+						minU = _min(minU, u);
+						maxU = _max(maxU, u);
+						minV = _min(minV, v);
+						maxV = _max(maxV, v);
+					}
+				}
+			}
+			if (validProj)
+			{
+				if (maxU < -1e-4f || minU > 1.0001f || maxV < -1e-4f || minV > 1.0001f)
+					continue;
+				lx0 = u32(clampr(int(floorf(minU * float(m_gridW))) - 1, 0, int(m_gridW) - 1));
+				lx1 = u32(clampr(int(ceilf(maxU * float(m_gridW))) + 1, 0, int(m_gridW) - 1));
+				ly0 = u32(clampr(int(floorf(minV * float(m_gridH))) - 1, 0, int(m_gridH) - 1));
+				ly1 = u32(clampr(int(ceilf(maxV * float(m_gridH))) + 1, 0, int(m_gridH) - 1));
+			}
+		}
 
 		const bool isOmni = (L->flags.type == IRender_Light::OMNIPART);
 		const float volScale = RImplementation.o.ssfx_volumetric
@@ -311,7 +380,6 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		}
 		SFroxelShadowSpotGPU& dst = gpuSpots[count++];
 		dst.mWorldToShadow.mul(xfProject, L->rt_s_view());
-		const float effRange = _max(lRange, 0.5f);
 		dst.posRange.set(lPos.x, lPos.y, lPos.z, 1.0f / (effRange * effRange));
 		dst.colorVol.set(lr, lg, lb, effRange);
 		Fvector dir = L->rt_direction();
@@ -319,15 +387,25 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		dst.dirCone.set(dir.x, dir.y, dir.z, isOmni ? -2.0f : _cos(L->rt_cone() * 0.5f));
 		dst.atlasBounds.set(view_sx + fTexelOffs, view_sy + fTexelOffs,
 			view_sx + view_dim - fTexelOffs, view_sy + view_dim - fTexelOffs);
+
+		batchMinX = _min(batchMinX, lx0); batchMaxX = _max(batchMaxX, lx1);
+		batchMinY = _min(batchMinY, ly0); batchMaxY = _max(batchMaxY, ly1);
+		batchMinZ = _min(batchMinZ, lz0); batchMaxZ = _max(batchMaxZ, lz1);
 	}
 
 	if (count == 0)
 		return;
 
+	const u32 subW = (batchMaxX - batchMinX) + 1u;
+	const u32 subH = (batchMaxY - batchMinY) + 1u;
+	const u32 subD = (batchMaxZ - batchMinZ) + 1u;
+
 	auto& dev = xrDX12::CDx12Device::Instance();
 	m_shadowSpotBuf.UploadData(dev.GetCommandList(), dev.GetFrameIndex(), gpuSpots, count * sizeof(SFroxelShadowSpotGPU));
 	m_cbData.vCascadeAndLights.w = float(count);
 	m_cbData.vSunCascadeUVClip.x = 1.0f / smapSize;
+	m_cbData.vSpotGridMin.set(float(batchMinX), float(batchMinY), float(batchMinZ), 0.0f);
+	m_cbData.vSpotGridMax.set(float(batchMaxX), float(batchMaxY), float(batchMaxZ), 0.0f);
 
 	using namespace xrDX12::NativePass;
 	const auto cbSlice = UploadCB(&m_cbData, sizeof(m_cbData));
@@ -335,7 +413,7 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 	const SUavBind uavs[1] = { SUavBind::FromTex3D(m_spotAccumTex) };
 	const xrDX12::SDescriptorIndex smp[1] = { SmpShadowCmp() };
 	DispatchCS(m_csSpotShadow.get(), cbSlice, {}, srvs, 2, uavs, 1, smp, 1,
-		(m_gridW + 7u) / 8u, (m_gridH + 7u) / 8u, (m_gridD + 3u) / 4u);
+		(subW + 7u) / 8u, (subH + 7u) / 8u, (subD + 3u) / 4u);
 }
 
 void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots,
