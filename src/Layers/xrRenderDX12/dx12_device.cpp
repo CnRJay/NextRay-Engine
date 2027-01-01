@@ -691,6 +691,13 @@ namespace xrDX12
 		if (m_device)
 		{
 			FlushAllQueues();
+#if XRCORE_PROFILER == PROFILER_OPTICK
+			// Shut down Optick's D3D12 GPU profiler while m_device, queues, and Streamline
+			// are still alive instead of letting Optick's static atexit destructor release
+			// D3D12 query heaps, fences, and command lists after device/DLL teardown.
+			::Optick::StopCapture(true);
+			OPTICK_SHUTDOWN();
+#endif
 			CDx12DirectStorage::Instance().Shutdown();
 			// Release FSR device contexts while device & allocator are alive;
 			// defer destroying m_fgSwapChainContext + FreeLibrary until after m_backBuffers & m_swapChain are released.

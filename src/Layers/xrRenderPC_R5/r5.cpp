@@ -393,6 +393,7 @@ void CRender::destroy()
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	CTextureStreamerDX12::Instance().DrainAndShutdown();
+	CDxrManagerDX12::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	CGpuGrassCuller::Instance().Destroy();
 	CGpuTreeInstancer::Instance().Destroy();
