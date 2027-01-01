@@ -33,6 +33,34 @@ namespace
 		return x ^ (x >> 31);
 	}
 
+	// Keep the OS window queue responsive during cold startup/loading shader compilation
+	// so Alt-Tab works immediately without waiting for the shader cache to finish building.
+	void PumpShaderCacheMessages()
+	{
+#if !defined(DEDICATED_SERVER)
+		if (g_dedicated_server)
+			return;
+		if (Device.m_hWnd && GetWindowThreadProcessId(Device.m_hWnd, nullptr) != GetCurrentThreadId())
+			return;
+
+		static std::atomic<u64> s_lastPumpQpc{ 0 };
+		const u64 nowQpc = CPU::QPC();
+		const u64 prevQpc = s_lastPumpQpc.load(std::memory_order_relaxed);
+		if (prevQpc && nowQpc > prevQpc && CPU::qpc_freq)
+		{
+			const double elapsedMs = double(nowQpc - prevQpc) * 1000.0 / double(CPU::qpc_freq);
+			if (elapsedMs < 20.0)
+				return;
+		}
+		s_lastPumpQpc.store(nowQpc, std::memory_order_relaxed);
+
+		if (!Device.b_is_Ready || !Device.m_bStartupComplete)
+			Device.PumpStartupMessages();
+		else
+			Device.PumpLoadingMessages();
+#endif
+	}
+
 	void EnsureParentDirs(LPCSTR filePath)
 	{
 		if (!filePath || !filePath[0])
@@ -935,6 +963,8 @@ HRESULT CDX11ShaderCache::CompileOrLoadFromSource(
 	if (!m_initialized)
 		Initialize();
 
+	PumpShaderCacheMessages();
+
 	std::vector<std::string> topIncludes;
 	ParseIncludesFromSource(static_cast<const char*>(pSrcData), srcDataLen, topIncludes);
 
@@ -1114,6 +1144,7 @@ HRESULT CDX11ShaderCache::CompileOrLoadFromSource(
 	}
 
 	_RELEASE(pShaderBuf);
+	PumpShaderCacheMessages();
 	return hr;
 }
 
@@ -1135,6 +1166,8 @@ bool CDX11ShaderCache::CompileOrLoadFromFile(
 
 	if (!m_initialized)
 		Initialize();
+
+	PumpShaderCacheMessages();
 
 	const std::string normPath = ResolveNativeRelPath(relPathOrName);
 	auto file = GetOrLoadSourceFile(normPath);
@@ -1211,6 +1244,7 @@ bool CDX11ShaderCache::CompileOrLoadFromFile(
 		StoreBytecode(key, shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize());
 
 	*ppOutBlob = shaderBlob;
+	PumpShaderCacheMessages();
 	return true;
 }
 
@@ -1492,6 +1526,7 @@ void CDX11ShaderCache::PrewarmManifest(u64 settingsSig)
 	// Preload all needed source + include files on main thread (safe under MO2 USVFS)
 	for (auto& e : matching)
 	{
+		PumpShaderCacheMessages();
 		PreloadFileTree(e.sourceRelPath, visitedFiles);
 		auto f = GetOrLoadSourceFile(e.sourceRelPath);
 		if (!f || !f->exists)
@@ -1713,6 +1748,10 @@ void CDX11ShaderCache::PrewarmManifest(u64 settingsSig)
 				lastDraw = now;
 				lastDrawnDone = done;
 			}
+		}
+		else
+		{
+			PumpShaderCacheMessages();
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(15));
 	}

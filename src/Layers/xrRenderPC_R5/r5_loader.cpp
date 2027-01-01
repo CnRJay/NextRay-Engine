@@ -339,6 +339,7 @@ void CRender::level_Load(IReader* fs)
 		Shaders.resize(count);
 		for (u32 i = 0; i < count; ++i)
 		{
+			Device.PumpLoadingMessages();
 			string512 n_sh, n_tlist;
 			LPCSTR n = LPCSTR(chunk->pointer());
 			chunk->skip_stringZ();

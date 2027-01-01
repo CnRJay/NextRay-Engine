@@ -240,18 +240,22 @@ PROTECT_API void CRenderDevice::Create()
 	GetClientRect(m_hWnd, &winRect);
 	clientWidth = winRect.right;
 	clientHeight = winRect.bottom;
-	if (GetForegroundWindow() == m_hWnd)
-	{
-		MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-		ClipCursor(&winRect);
-		SetActiveWindow(m_hWnd);
-	}
 
 	string_path fname;
 	FS.update_path(fname, "$game_data$", "shaders.xr");
 
 	//////////////////////////////////////////////////////////////////////////
 	_Create(fname);
+
+	// Defer cursor clipping until after startup shader/device creation finishes so the player
+	// can Alt-Tab freely during cold shader cache generation without being trapped or yanked back.
+	if (GetForegroundWindow() == m_hWnd)
+	{
+		GetClientRect(m_hWnd, &winRect);
+		MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
+		ClipCursor(&winRect);
+		SetActiveWindow(m_hWnd);
+	}
 
 	PreCache(0, false, false);
 

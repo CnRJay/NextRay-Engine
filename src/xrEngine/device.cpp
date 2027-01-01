@@ -1808,6 +1808,13 @@ void CRenderDevice::PumpStartupMessages()
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
 			break;
+		case WM_SYSCOMMAND:
+			if ((msg.wParam & 0xFFF0) != SC_CLOSE)
+			{
+				TranslateMessage(&msg);
+				DispatchMessage(&msg);
+			}
+			break;
 		default:
 			break;
 		}
@@ -1870,6 +1877,11 @@ void CRenderDevice::PumpLoadingMessages()
 		case WM_NCPAINT:
 		case WM_ERASEBKGND:
 		case WM_SYNCPAINT:
+		case WM_ACTIVATE:
+		case WM_ACTIVATEAPP:
+		case WM_NCACTIVATE:
+		case WM_SETFOCUS:
+		case WM_KILLFOCUS:
 		case WM_SETCURSOR:
 		case WM_GETMINMAXINFO:
 		case WM_WINDOWPOSCHANGING:

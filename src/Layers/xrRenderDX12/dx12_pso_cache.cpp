@@ -1033,21 +1033,45 @@ namespace xrDX12
 			}
 		}
 
-		tbb::parallel_for(size_t(0), graphics.size() + compute.size(), [&](size_t i)
+		const size_t totalJobs = graphics.size() + compute.size();
+		if (totalJobs > 0)
 		{
-			if (i >= graphics.size())
+			std::atomic<bool> workerDone{ false };
+			std::thread worker([&]()
 			{
-				const uint64_t cs = compute[i - graphics.size()];
-				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-				desc.pRootSignature = m_modCompatComputeRootSig.Get();
-				desc.CS = byHash.at(cs);
-				GetOrCreateComputePso({ cs, false }, desc);
-				return;
+				struct SDoneGuard
+				{
+					std::atomic<bool>& flag;
+					~SDoneGuard() { flag.store(true, std::memory_order_release); }
+				} doneGuard{ workerDone };
+
+				tbb::parallel_for(size_t(0), totalJobs, [&](size_t i)
+				{
+					if (i >= graphics.size())
+					{
+						const uint64_t cs = compute[i - graphics.size()];
+						D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+						desc.pRootSignature = m_modCompatComputeRootSig.Get();
+						desc.CS = byHash.at(cs);
+						GetOrCreateComputePso({ cs, false }, desc);
+						return;
+					}
+					SGraphicsRecipe& r = graphics[i];
+					const auto code = [&](uint64_t h) { return h ? byHash.at(h) : D3D12_SHADER_BYTECODE{}; };
+					BuildRecipe(r, { code(r.key.vsHash), code(r.key.psHash), code(r.key.gsHash), code(r.key.hsHash), code(r.key.dsHash) });
+				});
+			});
+
+			while (!workerDone.load(std::memory_order_acquire))
+			{
+				if (!Device.b_is_Ready || !Device.m_bStartupComplete)
+					Device.PumpStartupMessages();
+				else
+					Device.PumpLoadingMessages();
+				std::this_thread::sleep_for(std::chrono::milliseconds(15));
 			}
-			SGraphicsRecipe& r = graphics[i];
-			const auto code = [&](uint64_t h) { return h ? byHash.at(h) : D3D12_SHADER_BYTECODE{}; };
-			BuildRecipe(r, { code(r.key.vsHash), code(r.key.psHash), code(r.key.gsHash), code(r.key.hsHash), code(r.key.dsHash) });
-		});
+			worker.join();
+		}
 
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_builtAtFirstUse = builtBefore;
