@@ -674,8 +674,12 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
     renderdoc_set_active_window(pDevice, m_hWnd);
 
-    // Initialize NVIDIA Streamline DX11 (DLSS 4.5 / Reflex / PCL) via manual hooking if sl.interposer.dll is present
-    CStreamlineManager::Instance().Init(pDevice, m_pAdapter, reinterpret_cast<void**>(&m_pSwapChain));
+    // Initialize NVIDIA Streamline DX11 (DLSS 4.5 / Reflex / PCL) via manual hooking if sl.interposer.dll is present.
+    // Skip Streamline when RenderDoc is active: vendor NGX/Streamline hooks break RenderDoc capture and replay.
+    if (renderdoc_api_live())
+        Msg("* [RDC] RenderDoc active; skipping NVIDIA Streamline DX11 interposer for clean capture/replay.");
+    else
+        CStreamlineManager::Instance().Init(pDevice, m_pAdapter, reinterpret_cast<void**>(&m_pSwapChain));
     CFsr3Manager::Instance().Init(pDevice);
 
 #else

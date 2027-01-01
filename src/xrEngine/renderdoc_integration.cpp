@@ -34,10 +34,29 @@ namespace
 
 		module = LoadLibraryExW(path, nullptr,
 			LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-		if (!module)
-			Msg("~ [RDC] renderdoc.dll not loaded from the game bin folder (%lu), capture disabled",
-				GetLastError());
-		return module;
+		if (module)
+			return module;
+
+		// Fallback to standard RenderDoc installation under %ProgramFiles%\RenderDoc\renderdoc.dll
+		wchar_t progFiles[MAX_PATH * 2] = {};
+		const DWORD pfLen = GetEnvironmentVariableW(L"ProgramFiles", progFiles, DWORD(std::size(progFiles)));
+		wchar_t fallbackPath[MAX_PATH * 4] = {};
+		if (pfLen > 0 && pfLen < std::size(progFiles))
+			swprintf_s(fallbackPath, L"%s\\RenderDoc\\renderdoc.dll", progFiles);
+		else
+			wcscpy_s(fallbackPath, L"C:\\Program Files\\RenderDoc\\renderdoc.dll");
+
+		module = LoadLibraryExW(fallbackPath, nullptr,
+			LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+		if (module)
+		{
+			Msg("* [RDC] loaded renderdoc.dll from RenderDoc install folder");
+			return module;
+		}
+
+		Msg("~ [RDC] renderdoc.dll not found in game bin folder or Program Files\\RenderDoc (%lu), capture disabled",
+			GetLastError());
+		return nullptr;
 	}
 
 	// GetAPI answers 1 only for a version it implements, so walk down until one is accepted

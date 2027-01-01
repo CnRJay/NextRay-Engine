@@ -6,6 +6,7 @@
 #include "../xrRenderPC_R5/r5_fsr3.h"
 #include "../xrRenderPC_R5/r5_console.h"
 #include "../../xrCore/profiler.h"
+#include "../../xrEngine/renderdoc_integration.h"
 
 extern int ps_r4_hdr10_on;
 
@@ -531,8 +532,12 @@ namespace xrDX12
 		if (!SelectAdapterAndOutput(GetStartupMonitor()))
 			return false;
 
-		// Pre-initialize NVIDIA Streamline interposer on NVIDIA GPUs before creating D3D12 device/swapchain
-		if (m_caps.vendorId == 0x10DEu)
+		// Pre-initialize NVIDIA Streamline interposer on NVIDIA GPUs before creating D3D12 device/swapchain.
+		// Skip Streamline/FSR-FG swapchain wrappers when RenderDoc is active so capture and replay stay clean.
+		const bool rdcLive = renderdoc_api_live();
+		if (rdcLive)
+			Msg("* [RDC] RenderDoc active; skipping DX12 Streamline and FSR-FG swapchain wrappers for clean capture/replay.");
+		else if (m_caps.vendorId == 0x10DEu)
 			CStreamlineManager::Instance().InitInterposer(m_adapterDesc);
 
 		hr = D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&m_device));
@@ -622,6 +627,8 @@ namespace xrDX12
 		}
 		sc1.Reset();
 
+		renderdoc_set_active_window(m_device.Get(), hwnd);
+
 #if XRCORE_PROFILER == PROFILER_OPTICK
 		{
 			// Optick takes a second queue for a second GPU and crashes. Async passes are timed through this one.
@@ -632,7 +639,7 @@ namespace xrDX12
 #endif
 
 		// Attach D3D12 device and upgrade swapchain for Streamline DLSS 4.5 / DLSS-FG / Reflex
-		if (m_caps.vendorId == 0x10DEu)
+		if (!rdcLive && m_caps.vendorId == 0x10DEu)
 		{
 			CStreamlineManager::Instance().AttachDeviceAndSwapChain(
 				m_device.Get(), m_adapterDesc,
@@ -641,7 +648,7 @@ namespace xrDX12
 		}
 
 		// Wrap swapchain with AMD FSR SDK v2.4.0 Frame Generation when Streamline DLSS-G did not claim the swapchain
-		if (!CStreamlineManager::Instance().IsDlssGSupported())
+		if (!rdcLive && !CStreamlineManager::Instance().IsDlssGSupported())
 		{
 			CFsr3Manager::Instance().AttachSwapChain(
 				m_device.Get(), m_swapChain.GetAddressOf(), m_queues[int(EQueueType::Direct)].queue.Get());

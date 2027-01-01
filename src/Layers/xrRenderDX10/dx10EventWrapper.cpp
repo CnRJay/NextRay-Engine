@@ -124,7 +124,7 @@ void dx10_annotate_frame()
 
 dxPixEventScope::dxPixEventScope(const char* fmt, ...) : active(false)
 {
-    if (!r__gpu_markers || !HW.pAnnotation)
+    if ((!r__gpu_markers && !renderdoc_api_live()) || !HW.pAnnotation)
         return;
 
     char nbuf[256];
@@ -151,7 +151,7 @@ static const GUID kD3DDebugObjectName =
 
 void dx10_set_debug_name(ID3D11DeviceChild* res, const char* name)
 {
-    if (!r__gpu_markers || !res || !name || !name[0])
+    if ((!r__gpu_markers && !renderdoc_api_live()) || !res || !name || !name[0])
         return;
 
     res->SetPrivateData(kD3DDebugObjectName, (UINT)xr_strlen(name), name);
