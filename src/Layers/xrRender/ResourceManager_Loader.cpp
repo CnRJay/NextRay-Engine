@@ -22,7 +22,9 @@ void CResourceManager::OnDeviceDestroy(BOOL)
 	extern xr_dedicated_task_group textures_load_tasks;
 	textures_load_tasks.shutdown();
 #if defined(USE_DX11)
+	extern void dx10ClearFallbackTextureCache();
 	CTextureStreamer::Instance().DrainAndShutdown();
+	dx10ClearFallbackTextureCache();
 	CGpuGrassCuller::Instance().Destroy();
 	CMeshletManager::Instance().Destroy();
 	xrShaderCompiler::ShutdownDXC();

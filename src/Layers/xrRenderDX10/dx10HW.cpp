@@ -801,6 +801,8 @@ void CHW::DestroyDevice()
     _SHOW_REF("refCount:SECRET_P_BASE_ZB", SECRET_P_BASE_ZB);
     _RELEASE(SECRET_P_BASE_ZB);
 #if defined(USE_DX11)
+    extern void dx10ClearFallbackTextureCache();
+    dx10ClearFallbackTextureCache();
     _RELEASE(secret_pBaseDepthSRV);
     _RELEASE(secret_pBaseDepthTex);
     CFsr3Manager::Instance().Shutdown();

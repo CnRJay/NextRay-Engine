@@ -15,6 +15,10 @@
 #if defined(USE_DX11)
 #include "../xrRenderPC_R4/r4_image_io.h"
 #include "../xrRenderPC_R4/r4_texture_compressor.h"
+#include <cctype>
+#include <mutex>
+#include <string>
+#include <unordered_set>
 #endif
 
 // #include "std_classes.h"
@@ -111,6 +115,141 @@ static u32* dds_swap_red_blue(const void* file, u32 size)
 		dst[i] = (src[i] & 0xff00ff00) | ((src[i] >> 16) & 0xff) | ((src[i] & 0xff) << 16);
 	CopyMemory(dst + count, src + count, size % sizeof(u32));
 	return dst;
+}
+
+// ============================================================================
+// Thread-Safe Per-Device Immutable Fallback Texture Cache (DX11)
+// ============================================================================
+// Missing bumps (ed_dummy_bump / ed_dummy_bump#) and missing textures
+// (ed_not_existing_texture) previously reopened VFS files and ran legacy
+// D3DX11CreateTextureFromMemory on every missing texture name. Caching one
+// immutable ID3D11Texture2D per placeholder avoids repeated disk I/O, D3DX11
+// overhead, staging copies, and duplicate GPU allocations across large modpacks.
+namespace
+{
+	enum class EFallbackTex : u8
+	{
+		DummyBump = 0,
+		DummyBumpHash = 1,
+		NotExisting = 2,
+		Count = 3
+	};
+
+	struct SFallbackSlot
+	{
+		ID3D11Device* device = nullptr;
+		ID3DBaseTexture* tex = nullptr;
+		u32 memBytes = 0;
+	};
+
+	struct SFallbackTextureCache
+	{
+		std::mutex mutex;
+		SFallbackSlot slots[static_cast<size_t>(EFallbackTex::Count)]{};
+		std::unordered_set<std::string> loggedMissing;
+
+		bool ShouldLogOnce(LPCSTR name)
+		{
+			if (!name || !name[0])
+				return false;
+			std::string key;
+			key.reserve(strlen(name));
+			for (const unsigned char* p = reinterpret_cast<const unsigned char*>(name); *p; ++p)
+				key.push_back(*p == '/' ? '\\' : static_cast<char>(std::tolower(*p)));
+			std::lock_guard<std::mutex> lock(mutex);
+			return loggedMissing.emplace(std::move(key)).second;
+		}
+
+		ID3DBaseTexture* Acquire(EFallbackTex kind, LPCSTR relPath, LPCSTR assertTag, u32& ret_msize)
+		{
+			ret_msize = 0;
+			if (!HW.pDevice)
+				return nullptr;
+
+			std::lock_guard<std::mutex> lock(mutex);
+			SFallbackSlot& slot = slots[static_cast<size_t>(kind)];
+			if (slot.tex && slot.device == HW.pDevice)
+			{
+				slot.tex->AddRef();
+				// Shared immutable texture is already resident; do not inflate MemoryUsage N times.
+				ret_msize = 0;
+				return slot.tex;
+			}
+
+			// Device changed or first load for this placeholder: release any stale ref first.
+			_RELEASE(slot.tex);
+			slot.device = nullptr;
+			slot.memBytes = 0;
+
+			string_path fn{};
+			R_ASSERT2(FS.exist(fn, "$game_textures$", relPath, ".dds"), assertTag);
+			IReader* S = FS.r_open(fn);
+			R_ASSERT2(S, fn);
+
+			ID3DBaseTexture* created = nullptr;
+			u32 mips = 0;
+			u32 bytes = 0;
+			created = xrImageIO::CreateDdsTextureFromMemory(
+				HW.pDevice, S->pointer(), S->length(), /*skipTopMips=*/0, /*bStaging=*/false, mips, bytes);
+
+			if (!created)
+			{
+				D3DX11_IMAGE_INFO IMG{};
+				R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
+
+				D3DX11_IMAGE_LOAD_INFO LoadInfo;
+				LoadInfo.FirstMipLevel = 0;
+				LoadInfo.MipLevels = IMG.MipLevels;
+				LoadInfo.Width = IMG.Width;
+				LoadInfo.Height = IMG.Height;
+				LoadInfo.Usage = D3D_USAGE_IMMUTABLE;
+				LoadInfo.BindFlags = D3D_BIND_SHADER_RESOURCE;
+				LoadInfo.pSrcInfo = &IMG;
+
+				u32* swapped = dds_swap_red_blue(S->pointer(), S->length());
+				const HRESULT loadHr = D3DX11CreateTextureFromMemory(
+					HW.pDevice, swapped ? swapped : S->pointer(), S->length(), &LoadInfo, 0, &created, 0);
+				xr_free(swapped);
+				R_CHK2(loadHr, fn);
+				bytes = calc_texture_size(0, IMG.MipLevels, S->length());
+			}
+
+			FS.r_close(S);
+
+			if (!created)
+				return nullptr;
+
+			slot.device = HW.pDevice;
+			slot.tex = created;
+			slot.memBytes = bytes;
+			slot.tex->AddRef();
+			ret_msize = bytes;
+			return slot.tex;
+		}
+
+		void Clear()
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			for (SFallbackSlot& slot : slots)
+			{
+				_RELEASE(slot.tex);
+				slot.device = nullptr;
+				slot.memBytes = 0;
+			}
+			loggedMissing.clear();
+		}
+	};
+
+	SFallbackTextureCache& GetFallbackTextureCache()
+	{
+		static SFallbackTextureCache s_cache;
+		return s_cache;
+	}
+}
+
+void dx10ClearFallbackTextureCache()
+{
+	GetFallbackTextureCache().Clear();
 }
 #endif
 
@@ -384,17 +523,18 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 			goto _BUMP_from_base;
 		else if (Core.ParamsData.test(ECoreParams::no_bump_mode2))
 		{
+#ifdef USE_DX11
+			if (strstr(fname, "_bump#"))
+				return GetFallbackTextureCache().Acquire(EFallbackTex::DummyBumpHash, "ed\\ed_dummy_bump#", "ed_dummy_bump#", ret_msize);
+			return GetFallbackTextureCache().Acquire(EFallbackTex::DummyBump, "ed\\ed_dummy_bump", "ed_dummy_bump", ret_msize);
+#else
 			if (strstr(fname, "_bump#"))
 			{
 				R_ASSERT2(FS.exist(fn,"$game_textures$", "ed\\ed_dummy_bump#", ".dds"), "ed_dummy_bump#");
 				S = FS.r_open(fn);
 				R_ASSERT2(S, fn);
 				img_size = S->length();
-#ifdef USE_DX11
-				R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#else
 				R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#endif
 				goto _DDS_2D;
 			}
 
@@ -404,25 +544,22 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 			R_ASSERT2(S, fn);
 
 			img_size = S->length();
-#ifdef USE_DX11
-			R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#else
 			R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#endif
 			goto _DDS_2D;
+#endif
 		}
 		else if (Core.ParamsData.test(ECoreParams::no_bump_mode1) && strstr(fname, "_bump#"))
 		{
+#ifdef USE_DX11
+			return GetFallbackTextureCache().Acquire(EFallbackTex::DummyBumpHash, "ed\\ed_dummy_bump#", "ed_dummy_bump#", ret_msize);
+#else
 			R_ASSERT2(FS.exist(fn,"$game_textures$", "ed\\ed_dummy_bump#", ".dds"), "ed_dummy_bump#");
 			S = FS.r_open(fn);
 			R_ASSERT2(S, fn);
 			img_size = S->length();
-#ifdef USE_DX11
-			R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#else
 			R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#endif
 			goto _DDS_2D;
+#endif
 		}
 	}
 	if (FS.exist(fn, "$level$", fname, ".dds")) goto _DDS;
@@ -434,10 +571,15 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 	ELog.Msg(mtError,"Can't find texture '%s'",fname);
 	return 0;
 #else
-
+#ifdef USE_DX11
+	if (GetFallbackTextureCache().ShouldLogOnce(fname))
+		Msg("! Can't find texture '%s'", fname);
+	return GetFallbackTextureCache().Acquire(EFallbackTex::NotExisting, "ed\\ed_not_existing_texture", "ed_not_existing_texture", ret_msize);
+#else
 	Msg("! Can't find texture '%s'", fname);
 	R_ASSERT(FS.exist(fn,"$game_textures$", "ed\\ed_not_existing_texture",".dds"));
 	goto _DDS;
+#endif
 
 	//	Debug.fatal(DEBUG_INFO,"Can't find texture '%s'",fname);
 
@@ -643,6 +785,14 @@ _DDS:
 
 _BUMP_from_base:
 	{
+#ifdef USE_DX11
+		if (GetFallbackTextureCache().ShouldLogOnce(fname))
+			Msg("! Fallback to default bump map: %s", fname);
+		if (strstr(fname, "_bump#"))
+			return GetFallbackTextureCache().Acquire(EFallbackTex::DummyBumpHash, "ed\\ed_dummy_bump#", "ed_dummy_bump#", ret_msize);
+		if (strstr(fname, "_bump"))
+			return GetFallbackTextureCache().Acquire(EFallbackTex::DummyBump, "ed\\ed_dummy_bump", "ed_dummy_bump", ret_msize);
+#else
 		//Msg			("! auto-generated bump map: %s",fname);
 		Msg("! Fallback to default bump map: %s", fname);
 		//////////////////
@@ -652,11 +802,7 @@ _BUMP_from_base:
 			S = FS.r_open(fn);
 			R_ASSERT2(S, fn);
 			img_size = S->length();
-#ifdef USE_DX11
-			R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#else
 			R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#endif
 			goto _DDS_2D;
 		}
 		if (strstr(fname, "_bump"))
@@ -667,14 +813,11 @@ _BUMP_from_base:
 			R_ASSERT2(S, fn);
 
 			img_size = S->length();
-#ifdef USE_DX11
-			R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#else
 			R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
-#endif
 			goto _DDS_2D;
 		}
 		//////////////////
+#endif
 	}
 
 	return 0;
