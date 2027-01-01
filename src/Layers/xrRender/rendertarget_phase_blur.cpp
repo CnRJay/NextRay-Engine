@@ -5,7 +5,7 @@ IC bool SortLights(light* i, light* j)
 {
 	if (i->sss_priority != j->sss_priority)
 		return i->sss_priority < j->sss_priority;
-	return i->distance < j->distance;
+	return i->distance_lpos < j->distance_lpos;
 }
 
 void CRenderTarget::phase_blur()

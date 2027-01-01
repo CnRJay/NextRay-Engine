@@ -90,7 +90,8 @@ void CRenderTarget::smap_cache_triangle(ID3D11DepthStencilView* dsv, ID3D11Pixel
 	context->PSGetConstantBuffers(0, 1, &cb);
 
 	ID3D11ShaderResourceView* null_srv = nullptr;
-	if (SrvAliasesDsv(srv, dsv))
+	const bool srvAliasesTarget = SrvAliasesDsv(srv, dsv) || SrvAliasesDsv(srv, dsv_old);
+	if (srvAliasesTarget)
 		context->PSSetShaderResources(0, 1, &null_srv);
 
 	context->OMSetRenderTargets(0, nullptr, dsv);
@@ -120,8 +121,10 @@ void CRenderTarget::smap_cache_triangle(ID3D11DepthStencilView* dsv, ID3D11Pixel
 	context->RSSetState(raster);
 	context->PSSetConstantBuffers(0, 1, &cb);
 	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv_old);
-	if (!SrvAliasesDsv(srv, dsv_old))
+	if (!srvAliasesTarget)
 		context->PSSetShaderResources(0, 1, &srv);
+	else
+		SRVSManager.SetPSResource(0, nullptr);
 
 	for (ID3D11RenderTargetView*& rtv : rtvs)
 		_RELEASE(rtv);

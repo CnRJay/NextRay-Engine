@@ -63,10 +63,6 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool isSkinned = (!isHud) && (abs(rawMv.z + 0.7f) < 0.05f);
     bool isWater = (abs(rawMv.z + 0.2f) < 0.05f); // SSFX_MAT_WATER = -0.2
     bool isFlora = (!isHud) && (IsAtmosFloraTag(rawMv.z) || IsFloraMtl(UnpackGBufMtl(gpos.w)));
-    // Exclude flora (grass/foliage) from the rawMv.w < -0.5 reactive branch: deffer_grass.ps also writes
-    // TAAMask = -1 on blades, and injecting reactive masks under camera motion breaks DLSS/FSR history
-    // lock on hashed-alpha grass cutouts.
-    bool isTreeBranch = (!isHud) && (!isFlora) && (rawMv.w < -0.5f);
     bool isWorldGeom = (!isHud) && (gpos.z > 0.01f && gpos.z < HIZ_SKY_DEPTH);
 
     // Exact camera-only static world reprojection motion vector.
@@ -118,16 +114,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     float reactive = max(lensMask, effectDelta);
     float comp = max(lensMask, saturate(effectDelta * 0.90f));
 
-    // 2. Alpha-tested swaying tree branches & leaves (SSS/Atmos write TAAMask = -1 and omit wind delta in vel_prev):
-    //    Only apply gentle motion-gated reactivity when actually moving so stationary branches keep full FSR 3.1
-    //    thin-feature pixel locks without shimmering. Never put grass (isFlora) in reactive or comp masks:
-    //    grass writes real depth and per-vertex wind/bender motion vectors, and non-zero reactive/comp masks
-    //    destroy FSR 3.1's pixel lock and make sub-pixel grass blades dance across Halton jitter phases.
-    if (isTreeBranch)
-    {
-        float branchR = 0.25f * smoothstep(0.35f, 2.5f, mvPx);
-        reactive = max(reactive, branchR);
-    }
+    // 2. Grass & tree foliage (isFlora):
+    //    Never put grass or foliage in reactive or comp masks: grass writes real depth and per-vertex
+    //    wind/bender motion vectors, and non-zero reactive/comp masks destroy DLSS/FSR pixel locks on
+    //    hashed-alpha grass cutouts during camera movement.
 
     // 3. Water surfaces (animated ripples/refraction/reflections)
     if (isWater)
@@ -140,7 +130,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     //    Use object-space motion (mv - camMv) so moving mid-range stalkers (~0.5-2.5 px/frame) break stale
     //    background history under DLSS Transformer / FSR 3.1 even without Atmospherics' -0.7 skinned tag,
     //    while static walls and stationary NPCs stay at 0. Flora/grass/trees are excluded above.
-    if (isWorldGeom && !isFlora && !isTreeBranch && !isWater)
+    if (isWorldGeom && !isFlora && !isWater)
     {
         float objMotion = smoothstep(0.25f, 1.60f, objDeltaPx);
         float dynR = (isSkinned ? 0.55f : 0.45f) * objMotion;

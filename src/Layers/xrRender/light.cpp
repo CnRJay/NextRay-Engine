@@ -681,6 +681,7 @@ void light::export_()
 					L->SpatialComponent->spatial.sector = SpatialComponent->spatial.sector;
 					L->set_range(range);
 					L->set_color(color);
+					L->distance = distance;
 					L->omnipart_num = f;
 					L->omipart_parent = omnipart[0];
 
