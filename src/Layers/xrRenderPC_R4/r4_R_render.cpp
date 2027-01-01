@@ -1286,12 +1286,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			g_svp_defer_detail_clear = false;
 		}
 		// SSS24: Snapshot world+grass depth/position (pre-HUD) into rt_Accumulator for phase_ssfx_special_pos()
-		// Skip both the copy and pack pass when Native GTAO and Native Contact Shadows both supersede their consumers.
+		// Keep active whenever ssfx_ao, sun ssfx_sss, OR per-light ssfx_sss_ext (ps_ssfx_sss_quality.w) runs,
+		// since ssfx_sss_ext samples s_pos_special to trace campfire/lamp contact shadows on grass and terrain.
 		const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && Target->m_native_gfx);
 		const bool nativeContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && Target->m_native_gfx);
 		const bool need_ssfx_special_pos = (RImplementation.o.ssfx_special_pos && Target->s_ssfx_special_pos && Target->rt_ssfx_pos_special)
 			&& ((!nativeGtaoHere && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f)
-				|| (!nativeContactHere && RImplementation.o.ssfx_sss && (ps_ssfx_sss_quality.z > 0.0f || ps_ssfx_sss_quality.w > 0.0f)));
+				|| (RImplementation.o.ssfx_sss && ((!nativeContactHere && ps_ssfx_sss_quality.z > 0.0f) || ps_ssfx_sss_quality.w > 0.0f)));
 		if (need_ssfx_special_pos && Target->rt_Position && Target->rt_Accumulator)
 			HW.pContext->CopyResource(Target->rt_Accumulator->pSurface, Target->rt_Position->pSurface);
 		if (Target == TargetMain) // pip weapon HUD only in the main view, not the scope image
@@ -1428,13 +1429,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		Target->mark_msaa_edges();
 	}
 
-	// SSS24: Build packed No-HUD depth + MatID buffer only when an active consumer (ssfx_ao / ssfx_sss) needs it
+	// SSS24: Build packed No-HUD depth + MatID buffer only when an active consumer (ssfx_ao / ssfx_sss / ssfx_sss_ext) needs it
 	{
 		const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && Target->m_native_gfx);
 		const bool nativeContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && Target->m_native_gfx);
 		const bool need_ssfx_special_pos = (RImplementation.o.ssfx_special_pos && Target->s_ssfx_special_pos && Target->rt_ssfx_pos_special)
 			&& ((!nativeGtaoHere && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f)
-				|| (!nativeContactHere && RImplementation.o.ssfx_sss && (ps_ssfx_sss_quality.z > 0.0f || ps_ssfx_sss_quality.w > 0.0f)));
+				|| (RImplementation.o.ssfx_sss && ((!nativeContactHere && ps_ssfx_sss_quality.z > 0.0f) || ps_ssfx_sss_quality.w > 0.0f)));
 		if (need_ssfx_special_pos)
 			Target->phase_ssfx_special_pos();
 	}
