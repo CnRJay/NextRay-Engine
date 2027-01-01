@@ -77,6 +77,11 @@ public:
 	// Copy resolved contact shadow into an existing RT (e.g. rt_ssfx_sss)
 	void ExportContactShadows(ID3D11RenderTargetView* dstRtv, u32 width, u32 height);
 
+	// Direct-to-RT Native Hi-Z Per-Light Dynamic Contact Shadows (replaces phase_ssfx_special_pos + phase_ssfx_sss_ext)
+	bool DispatchDynamicContactShadows(ID3D11ShaderResourceView* posSrv, ID3D11ShaderResourceView* motionVecSrv,
+		ID3D11RenderTargetView* dstSssTmpRtv, const Fvector4 posFade[8], const float range[8],
+		bool anySlot03, bool anySlot47, u32 width, u32 height, bool msaa);
+
 	// Standalone multiplicative apply of contact shadows directly onto the direct sun accumulator
 	void ApplyContactShadowsToAccumulator(ID3D11RenderTargetView* accumRtv, u32 width, u32 height);
 
@@ -176,6 +181,13 @@ private:
 		Fvector4 vExposureParams;
 	};
 
+	struct SNativeDynContactCB
+	{
+		Fvector4 vDynLightPosFade[8];
+		Fvector4 vDynLightRange[8];
+		Fvector4 vDynExtParams;
+	};
+
 	bool EnsureShaders();
 	bool ShareImmutableFrom(const CNativeGraphics* master);
 	bool EnsureSTBN();
@@ -239,6 +251,9 @@ private:
 	ID3D11ComputeShader* m_csContactMsaa = nullptr;
 	ID3D11ComputeShader* m_csContactDenoise = nullptr;
 	ID3D11ComputeShader* m_csContactDenoiseMsaa = nullptr;
+	ID3D11PixelShader* m_psContactExt = nullptr;
+	ID3D11PixelShader* m_psContactExtMsaa = nullptr;
+	ID3D11Buffer* m_cbDynContact = nullptr;
 
 	ID3D11VertexShader* m_vsApply = nullptr;
 	ID3D11PixelShader* m_psApply = nullptr;

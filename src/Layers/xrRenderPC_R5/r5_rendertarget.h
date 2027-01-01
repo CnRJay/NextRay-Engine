@@ -554,6 +554,7 @@ public:
 	void phase_ssfx_rain();
 	void phase_ssfx_bloom();
 	void phase_ssfx_sss();
+	bool collect_ssfx_sss_ext_lights(light_Package& LP, Fvector4 outPosFade[8], float outRange[8], bool& outAny03, bool& outAny47);
 	bool phase_ssfx_sss_ext(light_Package& LP);
 	void phase_ssfx_ssr();
 	void phase_ssfx_volumetric_blur();

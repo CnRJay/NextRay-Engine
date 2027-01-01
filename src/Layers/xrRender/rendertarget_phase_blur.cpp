@@ -933,25 +933,273 @@ void CRenderTarget::phase_ssfx_sss()
 
 };
 
-bool CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
+bool CRenderTarget::collect_ssfx_sss_ext_lights(light_Package& LP, Fvector4 outPosFade[8], float outRange[8], bool& outAny03, bool& outAny47)
 {
-	PIX_EVENT(SSFX_SSS_EXT);
-	static shared_str strLights("lights_data");
 	static xrCriticalSection s_sss_light_slot_cs;
 	static light* LightSlot[8];
 	static u32 sss_currentframe;
 
-    static auto OnLightDestroy = [](light* l)
-    {
-        xrCriticalSectionGuard guard(s_sss_light_slot_cs);
-        for (int i = 0; i < 8; i++)
-        {
-            if (LightSlot[i] == l)
-                LightSlot[i] = nullptr;
-        }
-    };
+	static auto OnLightDestroy = [](light* l)
+	{
+		xrCriticalSectionGuard guard(s_sss_light_slot_cs);
+		for (int i = 0; i < 8; i++)
+		{
+			if (LightSlot[i] == l)
+				LightSlot[i] = nullptr;
+		}
+	};
 
-	void* LightData;
+	xrCriticalSectionGuard slot_guard(s_sss_light_slot_cs);
+	for (int slot = 0; slot < 8; slot++)
+	{
+		outPosFade[slot].set(0.f, 0.f, 0.f, 0.f);
+		outRange[slot] = 0.f;
+	}
+	outAny03 = false;
+	outAny47 = false;
+
+	static xr_vector<light*> LightsSort;
+	LightsSort.clear();
+	bool CheckPackage = true;
+
+	// Canonical group key so all 6 OMNIPART cube faces of one point light share a single LightSlot
+	// regardless of which faces survive omnipart_vischeck or ordering in LP.v_shadowed.
+	auto lightGroupKey = [](const light* L) -> const light*
+	{
+		if (!L)
+			return nullptr;
+		if (L->flags.type == IRender_Light::OMNIPART)
+		{
+			if (L->m_parent)
+				return L->m_parent;
+			if (L->omipart_parent)
+				return L->omipart_parent;
+		}
+		return L;
+	};
+
+	// Immediately propagate sss_id across all 6 OMNIPART faces so sibling faces never desync
+	// or read an empty slot while waiting for a deferred sss_refresh pass.
+	auto setOmniGroupSssId = [](light* L, int slotId)
+	{
+		if (!L)
+			return;
+		L->sss_id = slotId;
+		L->sss_refresh = 0;
+		if (L->flags.type == IRender_Light::OMNIPART && L->m_parent)
+		{
+			for (light* part : L->m_parent->omnipart)
+			{
+				if (part)
+				{
+					part->sss_id = slotId;
+					part->sss_refresh = 0;
+				}
+			}
+		}
+	};
+
+	// Shadows must render for each viewport
+	const u32 cur_vp = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwViewport : Device.dwViewport;
+	if (cur_vp > sss_currentframe)
+	{
+		sss_currentframe = cur_vp + 2;
+
+		xr_vector<light*>& source = LP.v_shadowed;
+
+		static xr_unordered_flat_set<const light*> omni_parents;
+		omni_parents.clear();
+		for (u32 it = 0; it < source.size(); it++)
+		{
+			light* L = source[it];
+			const float l_range = L->rt_range();
+			const float stable_range = (L->m_smap_range > 0.f) ? _max(L->m_smap_range, l_range) : l_range;
+
+			if (stable_range > 1.5f)
+			{
+				const light* groupKey = lightGroupKey(L);
+				if (L->flags.type == IRender_Light::OMNIPART && !omni_parents.insert(groupKey).second)
+					continue;
+
+				if (L->rt_distance() < 800 && L->rt_active())
+				{
+					L->distance_lpos = Device.m_rt_view.vCameraPosition.distance_to(L->rt_position());
+
+					if (L->distance_lpos <= stable_range)
+						L->sss_priority = 0;
+					else
+						L->sss_priority = 1;
+
+					LightsSort.push_back(L);
+				}
+			}
+		}
+
+		// Sort Distance
+		std::sort(LightsSort.begin(), LightsSort.end(), SortLights);
+
+		for (int x = 0; x < LightsSort.size(); x++)
+		{
+			light* L = LightsSort[x];
+			const light* groupKey = lightGroupKey(L);
+
+			bool Add = true;
+			int FreeSlot = -1;
+			int FarSlot = -1; // furthest low priority light
+
+			for (int slot = 0; slot < 8; slot++)
+			{
+				if (LightSlot[slot])
+				{
+					if (lightGroupKey(LightSlot[slot]) == groupKey)
+					{
+						// Same omni/spot light already owns this slot; keep it bound to the currently visible face.
+						if (LightSlot[slot] != L)
+						{
+							LightSlot[slot]->sss_on_light_destroy.clear();
+							LightSlot[slot] = L;
+							L->sss_on_light_destroy.bind(OnLightDestroy);
+						}
+						setOmniGroupSssId(L, slot);
+						L->sss_remove_latency = 0;
+						Add = false;
+						break;
+					}
+					if (LightSlot[slot]->sss_priority > 0 && (FarSlot < 0 || LightSlot[slot]->distance_lpos > LightSlot[FarSlot]->distance_lpos))
+						FarSlot = slot;
+				}
+				else
+					FreeSlot = slot;
+			}
+
+			// All slots taken, a light that reaches the camera replaces the furthest one that does not
+			if (Add && FreeSlot < 0 && FarSlot > -1 && L->sss_priority == 0)
+			{
+				light* Far = LightSlot[FarSlot];
+				setOmniGroupSssId(Far, -1);
+				Far->sss_on_light_destroy.clear();
+				FreeSlot = FarSlot;
+			}
+
+			if (Add && FreeSlot > -1)
+			{
+				LightSlot[FreeSlot] = L;
+				setOmniGroupSssId(L, FreeSlot);
+				L->sss_remove_latency = 0;
+				L->sss_on_light_destroy.bind(OnLightDestroy);
+			}
+		}
+	}
+	else
+	{
+		// Don't check the sorted package when the frame is skipped
+		CheckPackage = false;
+	}
+
+	for (int slot = 0; slot < 8; slot++)
+	{
+		if (LightSlot[slot])
+		{
+			light* SL = LightSlot[slot];
+			const Fvector sl_pos = SL->rt_position();
+			const float sl_range = SL->rt_range();
+			const float sl_stable_range = (SL->m_smap_range > 0.f) ? _max(SL->m_smap_range, sl_range) : sl_range;
+			const bool sl_active = SL->rt_active();
+			const float sl_dist = SL->rt_distance();
+
+			// Check if the light still exists in the sorted Light Package
+			bool Remove = true;
+
+			if (CheckPackage)
+			{
+				const light* slKey = lightGroupKey(SL);
+				for (int x = 0; x < LightsSort.size(); x++)
+				{
+					light* L = LightsSort[x];
+
+					if (lightGroupKey(L) == slKey)
+					{
+						Remove = false;
+						break;
+					}
+				}
+			}
+			else
+			{
+				// The distance calc was skipped, check here instead
+				SL->distance_lpos = Device.m_rt_view.vCameraPosition.distance_to(sl_pos);
+				Remove = false;
+			}
+
+			float Dist = SL->distance_lpos;
+
+			if (Dist > (sl_stable_range * 2.0f))
+				Remove = true;
+
+			// Remove Light
+			if (!sl_active || Remove)
+			{
+				// demonized: keep the light pointer for some frames to eliminate flicker, but also check if its actually been disabled
+				SL->sss_remove_latency++;
+				if (!sl_active || SL->sss_remove_latency > 5)
+				{
+					setOmniGroupSssId(SL, -1);
+					SL->sss_on_light_destroy.clear();
+					LightSlot[slot] = NULL;
+				}
+			}
+			else
+			{
+				SL->sss_remove_latency = 0;
+
+				// Update Light
+				Fvector L_pos;
+				Device.m_rt_view.mView.transform_tiny(L_pos, sl_pos);
+
+				// Distance Atte ( Use MaxAtte if the light range is bigger than the max sort range )
+				float MaxAtte = 1.0f - (clampr((sl_dist - 780) / -100, 0.f, 1.f));
+				float Atte = 1.0f - (clampr((Dist - sl_stable_range * 1.9f) / -(sl_stable_range / 2.0f), 0.f, 1.f));
+				const float fadeAtten = std::max(MaxAtte, Atte);
+
+				// ( Reminder ) The value is inverted ( 1.0 = Fadeout ~ 0.0 = Full Visible )
+				outPosFade[slot].set(L_pos.x, L_pos.y, L_pos.z, fadeAtten);
+				outRange[slot] = sl_stable_range * 1.05f;
+				if (fadeAtten < 1.0f && (_abs(L_pos.x) + _abs(L_pos.y) + _abs(L_pos.z) + _abs(fadeAtten)) > 0.0f)
+				{
+					if (slot < 4) outAny03 = true;
+					else          outAny47 = true;
+				}
+			}
+		}
+	}
+
+	return (outAny03 || outAny47);
+}
+
+bool CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
+{
+	PIX_EVENT(SSFX_SSS_EXT);
+	static shared_str strLights("lights_data");
+
+	Fvector4 savedLights[8];
+	float savedRanges[8];
+	bool anySlot03 = false;
+	bool anySlot47 = false;
+	const bool anyLight = collect_ssfx_sss_ext_lights(LP, savedLights, savedRanges, anySlot03, anySlot47);
+
+	// Buffer must be cleared for svp scissor hack
+	FLOAT ColorRGBA[4] = { 1.0, 1.0, 1.0, 1.0 };
+	SSFX_CLEAR_RT(rt_ssfx_sss_tmp, ColorRGBA);
+
+	// Fast-path: when no dynamic lights are active in any slot, clear history buffers to neutral
+	// white {1,1,1,1} so stale disocclusion history never bleeds when a new light enters a slot,
+	// and skip all three fullscreen passes and both RT copies.
+	if (!anyLight)
+	{
+		SSFX_CLEAR_RT(rt_ssfx_sss_ext, ColorRGBA);
+		SSFX_CLEAR_RT(rt_ssfx_sss_ext2, ColorRGBA);
+		return false;
+	}
 
 	//Constants
 	u32 Offset = 0;
@@ -966,286 +1214,35 @@ bool CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 	p0.set(0.0f, 0.0f);
 	p1.set(1.0f, 1.0f);
 
-	// Buffer must be cleared for svp scissor hack
-	FLOAT ColorRGBA[4] = { 1.0, 1.0, 1.0, 1.0 };
-	SSFX_CLEAR_RT(rt_ssfx_sss_tmp, ColorRGBA);
-	u_setrt(rt_ssfx_sss_tmp, nullptr, nullptr, nullptr);
-
-	RCache.set_CullMode(CULL_NONE);
-	RCache.set_Stencil(FALSE);
-
-	// Fill vertex buffer
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, h, d_Z, d_W, C, p0.x, p1.y); pv++;
-	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(w, h, d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(w, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
-	RCache.Vertex.Unlock(4, g_combine->vb_stride);
-
-	// Draw COLOR
-	RCache.set_Element(s_ssfx_sss_ext->E[0]);
-
-	RCache.set_c("m_current", Matrix_current);
-	RCache.set_c("m_previous", Matrix_previous);
-	RCache.set_c("ssfx_sss", ps_ssfx_sss);
-	RCache.set_c("id_offset", 0);
-
-	Fvector4* Lights_Array;
-	{
-		RCache.get_ConstantDirect(strLights, 4 * sizeof(Fvector4) * 2, 0, 0, &LightData);
-		Lights_Array = (Fvector4*)LightData;
-	}
-
-	VERIFY(Lights_Array);
-
-	if (Lights_Array)
-	{
-		xrCriticalSectionGuard slot_guard(s_sss_light_slot_cs);
-		for (int slot = 0; slot < 8; slot++)
-			Lights_Array[slot].set(0, 0, 0, 0);
-
-		static xr_vector<light*> LightsSort;
-        LightsSort.clear();
-		bool CheckPackage = true;
-
-		// Canonical group key so all 6 OMNIPART cube faces of one point light share a single LightSlot
-		// regardless of which faces survive omnipart_vischeck or ordering in LP.v_shadowed.
-		auto lightGroupKey = [](const light* L) -> const light*
-		{
-			if (!L)
-				return nullptr;
-			if (L->flags.type == IRender_Light::OMNIPART)
-			{
-				if (L->m_parent)
-					return L->m_parent;
-				if (L->omipart_parent)
-					return L->omipart_parent;
-			}
-			return L;
-		};
-
-		// Immediately propagate sss_id across all 6 OMNIPART faces so sibling faces never desync
-		// or read an empty slot while waiting for a deferred sss_refresh pass.
-		auto setOmniGroupSssId = [](light* L, int slotId)
-		{
-			if (!L)
-				return;
-			L->sss_id = slotId;
-			L->sss_refresh = 0;
-			if (L->flags.type == IRender_Light::OMNIPART && L->m_parent)
-			{
-				for (light* part : L->m_parent->omnipart)
-				{
-					if (part)
-					{
-						part->sss_id = slotId;
-						part->sss_refresh = 0;
-					}
-				}
-			}
-		};
-
-		// Shadows must render for each viewport
-		const u32 cur_vp = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwViewport : Device.dwViewport;
-		if (cur_vp > sss_currentframe)
-		{
-			sss_currentframe = cur_vp + 2;
-
-			xr_vector<light*>& source = LP.v_shadowed;
-
-			static xr_unordered_flat_set<const light*> omni_parents;
-			omni_parents.clear();
-			for (u32 it = 0; it < source.size(); it++)
-			{
-				light* L = source[it];
-				const float l_range = L->rt_range();
-				const float stable_range = (L->m_smap_range > 0.f) ? _max(L->m_smap_range, l_range) : l_range;
-
-				if (stable_range > 1.5f)
-				{
-					const light* groupKey = lightGroupKey(L);
-					if (L->flags.type == IRender_Light::OMNIPART && !omni_parents.insert(groupKey).second)
-						continue;
-
-					if (L->rt_distance() < 800 && L->rt_active())
-					{
-						L->distance_lpos = Device.m_rt_view.vCameraPosition.distance_to(L->rt_position());
-
-						if (L->distance_lpos <= stable_range)
-							L->sss_priority = 0;
-						else
-							L->sss_priority = 1;
-
-						LightsSort.push_back(L);
-					}
-				}
-			}
-
-			// Sort Distance
-			std::sort(LightsSort.begin(), LightsSort.end(), SortLights);
-
-			for (int x = 0; x < LightsSort.size(); x++)
-			{
-				light* L = LightsSort[x];
-				const light* groupKey = lightGroupKey(L);
-
-				bool Add = true;
-				int FreeSlot = -1;
-				int FarSlot = -1; // furthest low priority light
-
-				for (int slot = 0; slot < 8; slot++)
-				{
-					if (LightSlot[slot])
-					{
-						if (lightGroupKey(LightSlot[slot]) == groupKey)
-						{
-							// Same omni/spot light already owns this slot; keep it bound to the currently visible face.
-							if (LightSlot[slot] != L)
-							{
-								LightSlot[slot]->sss_on_light_destroy.clear();
-								LightSlot[slot] = L;
-								L->sss_on_light_destroy.bind(OnLightDestroy);
-							}
-							setOmniGroupSssId(L, slot);
-							L->sss_remove_latency = 0;
-							Add = false;
-							break;
-						}
-						if (LightSlot[slot]->sss_priority > 0 && (FarSlot < 0 || LightSlot[slot]->distance_lpos > LightSlot[FarSlot]->distance_lpos))
-							FarSlot = slot;
-					}
-					else
-						FreeSlot = slot;
-				}
-
-				// All slots taken, a light that reaches the camera replaces the furthest one that does not
-				if (Add && FreeSlot < 0 && FarSlot > -1 && L->sss_priority == 0)
-				{
-					light* Far = LightSlot[FarSlot];
-					setOmniGroupSssId(Far, -1);
-					Far->sss_on_light_destroy.clear();
-					FreeSlot = FarSlot;
-				}
-
-				if (Add && FreeSlot > -1)
-				{
-					LightSlot[FreeSlot] = L;
-					setOmniGroupSssId(L, FreeSlot);
-					L->sss_remove_latency = 0;
-					L->sss_on_light_destroy.bind(OnLightDestroy);
-				}
-			}
-		}
-		else
-		{
-			// Don't check the sorted package when the frame is skipped
-			CheckPackage = false;
-		}
-
-		for (int slot = 0; slot < 8; slot++)
-		{
-			if (LightSlot[slot])
-			{
-				light* SL = LightSlot[slot];
-				const Fvector sl_pos = SL->rt_position();
-				const float sl_range = SL->rt_range();
-				const float sl_stable_range = (SL->m_smap_range > 0.f) ? _max(SL->m_smap_range, sl_range) : sl_range;
-				const bool sl_active = SL->rt_active();
-				const float sl_dist = SL->rt_distance();
-
-				// Check if the light still exists in the sorted Light Package
-				bool Remove = true;
-
-				if (CheckPackage)
-				{
-					const light* slKey = lightGroupKey(SL);
-					for (int x = 0; x < LightsSort.size(); x++)
-					{
-						light* L = LightsSort[x];
-
-						if (lightGroupKey(L) == slKey)
-						{
-							Remove = false;
-							break;
-						}
-					}
-				}
-				else
-				{
-					// The distance calc was skipped, check here instead
-					SL->distance_lpos = Device.m_rt_view.vCameraPosition.distance_to(sl_pos);
-					Remove = false;
-				}
-
-				float Dist = SL->distance_lpos;
-
-				if (Dist > (sl_stable_range * 2.0f))
-					Remove = true;
-
-				// Remove Light
-				if (!sl_active || Remove)
-				{
-					// demonized: keep the light pointer for some frames to eliminate flicker, but also check if its actually been disabled
-					SL->sss_remove_latency++;
-					if (!sl_active || SL->sss_remove_latency > 5)
-					{
-						setOmniGroupSssId(SL, -1);
-						SL->sss_on_light_destroy.clear();
-						LightSlot[slot] = NULL;
-					}
-				}
-				else
-				{
-					SL->sss_remove_latency = 0;
-
-					// Update Light
-					Fvector L_pos;
-
-					Device.m_rt_view.mView.transform_tiny(L_pos, sl_pos);
-
-					// Distance Atte ( Use MaxAtte if the light range is bigger than the max sort range )
-					float MaxAtte = 1.0f - (clampr((sl_dist - 780) / -100, 0.f, 1.f));
-					float Atte = 1.0f - (clampr((Dist - sl_stable_range * 1.9f) / -(sl_stable_range / 2.0f), 0.f, 1.f));
-
-					// ( Reminder ) The value is inverted ( 1.0 = Fadeout ~ 0.0 = Full Visible )
-					Lights_Array[slot].set(L_pos.x, L_pos.y, L_pos.z, std::max(MaxAtte, Atte));
-				}
-			}
-		}
-	}
-
-	Fvector4 savedLights[8];
-	bool anySlot03 = false;
-	bool anySlot47 = false;
-	if (Lights_Array)
-	{
-		CopyMemory(savedLights, Lights_Array, sizeof(savedLights));
-		for (int s = 0; s < 4; ++s)
-		{
-			const Fvector4& lk = savedLights[s];
-			if (lk.w < 1.0f && (_abs(lk.x) + _abs(lk.y) + _abs(lk.z) + _abs(lk.w)) > 0.0f)
-				anySlot03 = true;
-		}
-		for (int s = 4; s < 8; ++s)
-		{
-			const Fvector4& lk = savedLights[s];
-			if (lk.w < 1.0f && (_abs(lk.x) + _abs(lk.y) + _abs(lk.z) + _abs(lk.w)) > 0.0f)
-				anySlot47 = true;
-		}
-	}
-
-	// Fast-path: when no dynamic lights are active in any slot, clear history buffers to neutral
-	// white {1,1,1,1} so stale disocclusion history never bleeds when a new light enters a slot,
-	// and skip all three fullscreen passes and both RT copies.
-	if (!anySlot03 && !anySlot47)
-	{
-		SSFX_CLEAR_RT(rt_ssfx_sss_ext, ColorRGBA);
-		SSFX_CLEAR_RT(rt_ssfx_sss_ext2, ColorRGBA);
-		return false;
-	}
+	FVF::TL* pv = nullptr;
 
 	if (anySlot03)
 	{
+		u_setrt(rt_ssfx_sss_tmp, nullptr, nullptr, nullptr);
+		RCache.set_CullMode(CULL_NONE);
+		RCache.set_Stencil(FALSE);
+
+		// Fill vertex buffer
+		pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
+		pv->set(0, h, d_Z, d_W, C, p0.x, p1.y); pv++;
+		pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
+		pv->set(w, h, d_Z, d_W, C, p1.x, p1.y); pv++;
+		pv->set(w, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+		RCache.Vertex.Unlock(4, g_combine->vb_stride);
+
+		// Draw COLOR
+		RCache.set_Element(s_ssfx_sss_ext->E[0]);
+
+		RCache.set_c("m_current", Matrix_current);
+		RCache.set_c("m_previous", Matrix_previous);
+		RCache.set_c("ssfx_sss", ps_ssfx_sss);
+		RCache.set_c("id_offset", 0);
+
+		void* LightData = nullptr;
+		RCache.get_ConstantDirect(strLights, 4 * sizeof(Fvector4) * 2, 0, 0, &LightData);
+		if (LightData)
+			CopyMemory(LightData, savedLights, sizeof(savedLights));
+
 		RCache.set_Geometry(g_combine);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 

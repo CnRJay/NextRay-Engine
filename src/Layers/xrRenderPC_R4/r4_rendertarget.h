@@ -645,6 +645,7 @@ public:
 	void phase_ssfx_rain(); // Bloom PP
 	void phase_ssfx_bloom(); // Bloom PP
 	void phase_ssfx_sss(); // SSS
+	bool collect_ssfx_sss_ext_lights(light_Package& LP, Fvector4 outPosFade[8], float outRange[8], bool& outAny03, bool& outAny47);
 	bool phase_ssfx_sss_ext(light_Package& LP); // SSS Spot lights (returns true if any slot had an active light)
 
 	void phase_ssfx_ssr(); // SSR Phase

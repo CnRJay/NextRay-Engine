@@ -1,0 +1,283 @@
+#include "native_common.hlsli"
+
+// Native Hi-Z Per-Light Dynamic Contact Shadows (up to 8 shadowed point/spot lights packed
+// directly into rt_ssfx_sss_tmp: left half = slots 0..3, right half = slots 4..7).
+// Eliminates phase_ssfx_special_pos(), both full-res RT copies, and the combine pass while
+// providing sharper 6-8 step Hi-Z raymarching on grass, mud, rocks, and characters.
+
+cbuffer NativeDynContactCB : register(b1)
+{
+    float4 vDynLightPosFade[8]; // xyz = view-space light pos, w = fadeAtten (0 = full, 1 = faded out)
+    float4 vDynLightRange[8];   // x = rangeSq, y = range, z = active (0/1), w = unused
+    float4 vDynExtParams;       // x = lenMul, y = numSteps, z = strength, w = unused
+};
+
+Texture2D<float2>   g_HiZ           : register(t0);
+#ifdef USE_MSAA
+Texture2DMS<float4> g_Position      : register(t1);
+Texture2DMS<float4> g_MotionVectors : register(t3);
+#else
+Texture2D<float4>   g_Position      : register(t1);
+Texture2D<float4>   g_MotionVectors : register(t3);
+#endif
+Texture3D<float4>   g_STBN          : register(t2);
+
+SamplerState g_SmpPoint : register(s0);
+
+struct PSIn
+{
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+float4 LoadPos(int2 p)
+{
+#ifdef USE_MSAA
+    return g_Position.Load(p, 0);
+#else
+    return g_Position.Load(int3(p, 0));
+#endif
+}
+
+float LoadMvB(int2 p)
+{
+#ifdef USE_MSAA
+    return g_MotionVectors.Load(p, 0).b;
+#else
+    return g_MotionVectors.Load(int3(p, 0)).b;
+#endif
+}
+
+float TraceDynamicLight(
+    float3 viewPos, float3 viewN, float viewZ,
+    float dzPx, bool isFlora, bool isTerrain,
+    float nearLen, float nearThick, float slopeTol,
+    float3 lightViewPos, float lightRangeSq, float fadeAtten,
+    float lenMul, uint numSteps, float invSteps, float jitter, float strength,
+    uint2 dims, int2 maxPix)
+{
+    float3 deltaL = lightViewPos - viewPos;
+    float distSq = dot(deltaL, deltaL);
+    // Immediate sphere-range early-out skips ~70-85% of pixels outside the light's radius
+    if (distSq >= lightRangeSq || distSq < 1e-4f)
+        return 1.0f;
+
+    float distL = sqrt(distSq);
+    float3 toLight = deltaL / distL;
+
+    // Two-sided flora (grass/ferns/foliage) is lit on both sides by accum_base.ps,
+    // so never skip backfacing flora pixels.
+    float nDotL = dot(viewN, toLight);
+    if (!isFlora && nDotL <= 0.002f)
+        return 1.0f;
+
+    float rayLen = min(nearLen * lenMul, distL * 0.92f);
+    if (rayLen <= 0.01f)
+        return 1.0f;
+
+    // Prevent ray from crossing behind the camera near plane
+    if (toLight.z < -1e-4f)
+    {
+        float maxToNear = max((viewPos.z - 0.06f) / (-toLight.z), 0.005f);
+        rayLen = min(rayLen, maxToNear * 0.90f);
+    }
+
+    float normalPush = isFlora ? 0.0f : 0.002f;
+    float3 rayOrigin = viewPos + viewN * normalPush;
+    float3 rayEnd = rayOrigin + toLight * rayLen;
+
+    float3 startScr = ProjectViewPosToUV(rayOrigin);
+    float3 endScr = ProjectViewPosToUV(rayEnd);
+    float2 rayDeltaUV = endScr.xy - startScr.xy;
+
+    // Cap extreme screen-space travel when close to the camera
+    float maxScreenTravel = 0.30f;
+    float screenLen = length(rayDeltaUV);
+    if (screenLen > maxScreenTravel)
+    {
+        rayEnd = lerp(rayOrigin, rayEnd, maxScreenTravel / screenLen);
+        endScr = ProjectViewPosToUV(rayEnd);
+        rayDeltaUV = endScr.xy - startScr.xy;
+    }
+
+    float zStart = max(startScr.z, 1e-4f);
+    float zEnd = max(endScr.z, 1e-4f);
+    float zProd = zStart * zEnd;
+    float2 stepDxyScale = (rayDeltaUV * invSteps) * float2(
+        2.0f / max(abs(vProjParams.x), 1e-5f),
+        2.0f / max(abs(vProjParams.y), 1e-5f));
+
+    float baseDetail = 0.003f + dzPx * slopeTol;
+    float maxThickBand = max(nearThick, 0.24f);
+    float prevRayZ = zStart;
+    float occlusion = 0.0f;
+
+    [loop]
+    for (uint s = 0u; s < numSteps; ++s)
+    {
+        float t = (float(s) + 0.18f + jitter * 0.72f) * invSteps;
+        float2 curUV = startScr.xy + rayDeltaUV * t;
+        if (any(curUV < 0.0005f) || any(curUV > 0.9995f))
+            break;
+
+        float curZ = zProd / lerp(zEnd, zStart, t);
+        if (curZ <= 0.02f)
+            break;
+
+        // Always sample Hi-Z Mip 0 (HUD-excluded) so thin grass stalks and small mud clumps stay razor-sharp
+        float sampleZ = g_HiZ.SampleLevel(g_SmpPoint, curUV, 0.0f).x;
+        if (sampleZ >= HIZ_SKY_THRESHOLD)
+        {
+            prevRayZ = curZ;
+            continue;
+        }
+
+        float delta = curZ - sampleZ;
+        if (delta > baseDetail && delta < maxThickBand)
+        {
+            int2 sp = clamp(int2(curUV * float2(dims)), int2(0, 0), maxPix);
+            float4 sPos = LoadPos(sp);
+            float sMvB = LoadMvB(sp);
+            if (abs(sMvB + 0.1f) <= 0.05f) // ignore ice occluders
+            {
+                prevRayZ = curZ;
+                continue;
+            }
+
+            float3 sN = UnpackGBufNormal(sPos.xy);
+            float stepDz = abs(curZ - prevRayZ);
+            float2 dxy = sampleZ * stepDxyScale;
+            float slopeTerm = abs(dot(sN.xy, dxy)) / max(abs(sN.z), 0.25f);
+            float thick = min(nearThick, 0.18f + stepDz + slopeTerm);
+
+            float mz = max(max(viewZ, sampleZ), 1e-4f);
+            float detail = baseDetail + mz * 0.00095f;
+
+            float sMtl = UnpackGBufMtl(sPos.w);
+            bool hitFlora = IsFloraMtl(sMtl) || IsAtmosFloraTag(sMvB);
+            bool floraThin = !isFlora && hitFlora;
+            if (floraThin)
+                thick = min(thick, detail + max(0.055f, stepDz * 1.05f));
+
+            if (delta > detail && delta < thick)
+            {
+                float rayFade = 1.0f - smoothstep(0.50f, 1.0f, t);
+                float edgeW = saturate((delta - detail) / 0.014f);
+                if (floraThin)
+                    edgeW *= saturate((thick - delta) / max(0.014f, (thick - detail) * 0.35f));
+                occlusion = max(occlusion, rayFade * edgeW);
+                if (occlusion > 0.98f)
+                    break;
+            }
+        }
+
+        prevRayZ = curZ;
+    }
+
+    float shadow = 1.0f - saturate(occlusion * strength);
+    return saturate(shadow + fadeAtten);
+}
+
+float4 main(PSIn i) : SV_Target
+{
+    uint2 dims = uint2(vScreenParams.xy);
+    int2 maxPix = int2(dims) - 1;
+
+    // rt_ssfx_sss_tmp packs slots 0..3 into left half [0..0.5) and slots 4..7 into right half [0.5..1.0).
+    // Compute scene UV directly from SV_Position so both half-width and full-width viewports stay bit-exact.
+    float uRt = i.pos.x * vScreenParams.z;
+    bool rightHalf = (uRt >= 0.5f);
+    uint slotBase = rightHalf ? 4u : 0u;
+
+    // Quick active-slot check for this half
+    bool anyActive = (vDynLightRange[slotBase + 0u].z > 0.5f) ||
+                     (vDynLightRange[slotBase + 1u].z > 0.5f) ||
+                     (vDynLightRange[slotBase + 2u].z > 0.5f) ||
+                     (vDynLightRange[slotBase + 3u].z > 0.5f);
+    if (!anyActive)
+        return float4(1.0f, 1.0f, 1.0f, 1.0f);
+
+    float2 sceneUV = float2(
+        saturate(rightHalf ? ((uRt - 0.5f) * 2.0f) : (uRt * 2.0f)),
+        saturate(i.pos.y * vScreenParams.w));
+    int2 ipix = clamp(int2(sceneUV * float2(dims)), int2(0, 0), maxPix);
+
+    float4 gpos = LoadPos(ipix);
+    float viewZ = gpos.z;
+    if (viewZ <= 0.001f || viewZ > 180.0f || isnan(viewZ) || isinf(viewZ))
+        return float4(1.0f, 1.0f, 1.0f, 1.0f);
+
+    float mvB = LoadMvB(ipix);
+    bool isHud = IsAtmosHudTag(mvB);
+    bool isIce = !isHud && (abs(mvB + 0.1f) <= 0.05f);
+    // HUD weapon dynamic shadows are handled directly by atmos_sss_point_hud in accum_base.ps
+    if (isHud || isIce)
+        return float4(1.0f, 1.0f, 1.0f, 1.0f);
+
+    bool isTerrain = IsSsfxTerrainTag(mvB);
+    float mtl = UnpackGBufMtl(gpos.w);
+    bool isFlora = !isTerrain && (IsFloraMtl(mtl) || IsAtmosFloraTag(mvB));
+
+    // Reconstruct true view-space position & normal (vProjParams.zw automatically handles TAA jitter)
+    float2 pixUV = (float2(ipix) + 0.5f) * vScreenParams.zw;
+    float3 viewPos = ReconstructViewPos(pixUV, viewZ);
+    float3 viewN = UnpackGBufNormal(gpos.xy);
+
+    // Per-pixel depth slope (matches ddx_fine/ddy_fine tolerance so mud & grass stay acne-free)
+    float zR = LoadPos(min(ipix + int2(1, 0), maxPix)).z;
+    float zD = LoadPos(min(ipix + int2(0, 1), maxPix)).z;
+    float dzX = (zR > 0.001f) ? abs(zR - viewZ) : 0.0f;
+    float dzY = (zD > 0.001f) ? abs(zD - viewZ) : 0.0f;
+    float dzPx = min(length(float2(dzX, dzY)), viewZ * 0.02f);
+
+    // Omni material parameters matched to Atmospherics v2.69 SSS_SETUP_GET (Omni mode):
+    // - Flora:   0.75 m reach, 1.00 m thickness -> deep, bold campfire shadows on grass tufts & bushes
+    // - Terrain: 0.75 m reach, 0.20 m thickness -> crisp shadows behind dirt mounds, rocks, and grass roots
+    // - Scene:   0.12 m reach, 0.055 m thickness -> tight prop/character contact grounding without blob halos
+    float nearLen, nearThick, slopeTol;
+    if (isFlora)
+    {
+        nearLen = 0.75f;
+        nearThick = 1.00f;
+        slopeTol = 0.10f;
+    }
+    else if (isTerrain)
+    {
+        nearLen = 0.75f;
+        nearThick = 0.20f;
+        slopeTol = 0.50f;
+    }
+    else
+    {
+        nearLen = 0.12f;
+        nearThick = 0.055f;
+        slopeTol = 0.50f;
+    }
+
+    float lenMul = vDynExtParams.x;
+    uint numSteps = uint(clamp(vDynExtParams.y, 4.0f, 12.0f));
+    float invSteps = 1.0f / float(numSteps);
+    float strength = vDynExtParams.z;
+
+    // Deterministic spatial STBN (frame 0) keeps 1-2 px grass blades rock-steady with zero ghost trails
+    float jitter = SampleSTBN(g_STBN, uint2(ipix), 0u).z;
+
+    float4 result = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        uint slot = slotBase + k;
+        if (vDynLightRange[slot].z > 0.5f && vDynLightPosFade[slot].w < 0.999f)
+        {
+            result[k] = TraceDynamicLight(
+                viewPos, viewN, viewZ,
+                dzPx, isFlora, isTerrain,
+                nearLen, nearThick, slopeTol,
+                vDynLightPosFade[slot].xyz, vDynLightRange[slot].x, vDynLightPosFade[slot].w,
+                lenMul, numSteps, invSteps, jitter, strength,
+                dims, maxPix);
+        }
+    }
+
+    return result;
+}

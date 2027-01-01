@@ -1286,13 +1286,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			g_svp_defer_detail_clear = false;
 		}
 		// SSS24: Snapshot world+grass depth/position (pre-HUD) into rt_Accumulator for phase_ssfx_special_pos()
-		// Keep active whenever ssfx_ao, sun ssfx_sss, OR per-light ssfx_sss_ext (ps_ssfx_sss_quality.w) runs,
-		// since ssfx_sss_ext samples s_pos_special to trace campfire/lamp contact shadows on grass and terrain.
+		// Skip both the copy and pack pass when Native GTAO and Native Contact Shadows supersede their consumers
+		// (Native Hi-Z per-light contact shadows reads g_HiZ + rt_Position directly without s_pos_special).
 		const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && Target->m_native_gfx);
 		const bool nativeContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && Target->m_native_gfx);
 		const bool need_ssfx_special_pos = (RImplementation.o.ssfx_special_pos && Target->s_ssfx_special_pos && Target->rt_ssfx_pos_special)
 			&& ((!nativeGtaoHere && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f)
-				|| (RImplementation.o.ssfx_sss && ((!nativeContactHere && ps_ssfx_sss_quality.z > 0.0f) || ps_ssfx_sss_quality.w > 0.0f)));
+				|| (!nativeContactHere && RImplementation.o.ssfx_sss && (ps_ssfx_sss_quality.z > 0.0f || ps_ssfx_sss_quality.w > 0.0f)));
 		if (need_ssfx_special_pos && Target->rt_Position && Target->rt_Accumulator)
 			HW.pContext->CopyResource(Target->rt_Accumulator->pSurface, Target->rt_Position->pSurface);
 		if (Target == TargetMain) // pip weapon HUD only in the main view, not the scope image
@@ -1429,13 +1429,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		Target->mark_msaa_edges();
 	}
 
-	// SSS24: Build packed No-HUD depth + MatID buffer only when an active consumer (ssfx_ao / ssfx_sss / ssfx_sss_ext) needs it
+	// SSS24: Build packed No-HUD depth + MatID buffer only when an active legacy consumer (ssfx_ao / ssfx_sss) needs it
 	{
 		const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && Target->m_native_gfx);
 		const bool nativeContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && Target->m_native_gfx);
 		const bool need_ssfx_special_pos = (RImplementation.o.ssfx_special_pos && Target->s_ssfx_special_pos && Target->rt_ssfx_pos_special)
 			&& ((!nativeGtaoHere && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f)
-				|| (RImplementation.o.ssfx_sss && ((!nativeContactHere && ps_ssfx_sss_quality.z > 0.0f) || ps_ssfx_sss_quality.w > 0.0f)));
+				|| (!nativeContactHere && RImplementation.o.ssfx_sss && (ps_ssfx_sss_quality.z > 0.0f || ps_ssfx_sss_quality.w > 0.0f)));
 		if (need_ssfx_special_pos)
 			Target->phase_ssfx_special_pos();
 	}
@@ -1564,13 +1564,46 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 			if (ps_ssfx_sss_quality.w > 0)
 			{
-				// Per-light screen-space shadows for up to 8 dynamic point/spot lights (campfires, lamps, flashlights).
-				// Native Hi-Z Contact Shadows replaces sun contact shadows (phase_ssfx_sss) above, not per-light sss_ext.
-				const bool ranExt = Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
-				Target->m_ssfx_sss_ext_valid = ranExt;
-				Target->m_ssfx_sss_ext_rendered = ranExt;
-				if (ranExt)
-					Target->m_ssfx_sss_used_this_frame = true;
+				if (native_contact_handled && Target->m_native_gfx && Target->m_native_gfx->HasHiZThisFrame() && Target->rt_ssfx_sss_tmp)
+				{
+					// Native Hi-Z per-light contact shadows directly into rt_ssfx_sss_tmp: zero special_pos, zero copies, zero combine pass.
+					Fvector4 dynPosFade[8];
+					float dynRange[8];
+					bool any03 = false, any47 = false;
+					const bool hasLights = Target->collect_ssfx_sss_ext_lights(RImplementation.LP_normal, dynPosFade, dynRange, any03, any47);
+					if (hasLights)
+					{
+						ID3D11ShaderResourceView* posSrv = Target->rt_Position ? Target->rt_Position->pTexture->get_SRView() : nullptr;
+						ID3D11ShaderResourceView* mvSrv = Target->rt_ssfx_motion_vectors ? Target->rt_ssfx_motion_vectors->pTexture->get_SRView() : nullptr;
+						const bool ranNativeExt = Target->m_native_gfx->DispatchDynamicContactShadows(
+							posSrv, mvSrv, Target->rt_ssfx_sss_tmp->pRT,
+							dynPosFade, dynRange, any03, any47,
+							Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0);
+						Target->m_ssfx_sss_ext_valid = ranNativeExt;
+						Target->m_ssfx_sss_ext_rendered = ranNativeExt;
+						if (ranNativeExt)
+							Target->m_ssfx_sss_used_this_frame = true;
+					}
+					else
+					{
+						if (Target->m_ssfx_sss_ext_rendered)
+						{
+							FLOAT ColorRGBA[4] = { 1,1,1,1 };
+							HW.pContext->ClearRenderTargetView(Target->rt_ssfx_sss_tmp->pRT, ColorRGBA);
+							Target->m_ssfx_sss_ext_rendered = false;
+						}
+						Target->m_ssfx_sss_ext_valid = false;
+					}
+				}
+				else
+				{
+					// Legacy per-light screen-space shadows when Native Contact Shadows is off
+					const bool ranExt = Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
+					Target->m_ssfx_sss_ext_valid = ranExt;
+					Target->m_ssfx_sss_ext_rendered = ranExt;
+					if (ranExt)
+						Target->m_ssfx_sss_used_this_frame = true;
+				}
 			}
 			else if (Target->m_ssfx_sss_ext_rendered)
 			{

@@ -1486,13 +1486,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	}
 
 	const bool dxrReadyHere = (!svp_pass && ps_r4_native_graphics && ps_r5_dxr && CDxrManagerDX12::Instance().IsReady());
-	const bool dxrDynLightsHere = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights && CDxrManagerDX12::Instance().IsReady());
 	const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && Target->m_native_gfx) || (dxrReadyHere && ps_r5_dxr_ao);
 	const bool nativeContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && Target->m_native_gfx) || (dxrReadyHere && ps_r5_dxr_shadows);
 	const bool need_ssfx_special_pos = (o.ssfx_special_pos && Target->s_ssfx_special_pos && Target->rt_ssfx_pos_special)
 		&& ((!nativeGtaoHere && o.ssfx_ao && ps_ssfx_ao.y > 0.0f)
-			|| (o.ssfx_sss && ((!nativeContactHere && ps_ssfx_sss_quality.z > 0.0f)
-				|| (!dxrDynLightsHere && ps_ssfx_sss_quality.w > 0.0f && Target->s_ssfx_sss_ext))));
+			|| (!nativeContactHere && o.ssfx_sss && (ps_ssfx_sss_quality.z > 0.0f || ps_ssfx_sss_quality.w > 0.0f)));
 
 	{
 		PIX_EVENT(DEFER_PART1_SPLIT);
@@ -1912,13 +1910,49 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 		const bool dxr_dyn_lights_handled = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights &&
 			CDxrManagerDX12::Instance().IsReady());
-		if (!dxr_dyn_lights_handled && ps_ssfx_sss_quality.w > 0.0f && Target->s_ssfx_sss_ext)
+		if (!dxr_dyn_lights_handled && ps_ssfx_sss_quality.w > 0.0f)
 		{
-			const bool ranExt = Target->phase_ssfx_sss_ext(LP_normal);
-			Target->m_ssfx_sss_ext_valid = ranExt;
-			Target->m_ssfx_sss_ext_rendered = ranExt;
-			if (ranExt)
-				Target->m_ssfx_sss_used_this_frame = true;
+			if (native_contact_handled && Target->m_native_gfx && Target->m_native_gfx->HasHiZThisFrame() &&
+				Target->rt_ssfx_sss_tmp && Target->rt_ssfx_sss_tmp->pSurface)
+			{
+				Fvector4 dynPosFade[8];
+				float dynRange[8];
+				bool any03 = false, any47 = false;
+				const bool hasLights = Target->collect_ssfx_sss_ext_lights(LP_normal, dynPosFade, dynRange, any03, any47);
+				if (hasLights)
+				{
+					xrDX12::CDx12RenderTarget* posRt = (Target->rt_Position && Target->rt_Position->pSurface) ? Target->rt_Position->pSurface->renderTarget : nullptr;
+					xrDX12::CDx12RenderTarget* mvRt = (Target->rt_ssfx_motion_vectors && Target->rt_ssfx_motion_vectors->pSurface) ? Target->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
+					const bool ranNativeExt = Target->m_native_gfx->DispatchDynamicContactShadows(
+						posRt, mvRt, Target->rt_ssfx_sss_tmp->pSurface->renderTarget,
+						dynPosFade, dynRange, any03, any47, Target->Width, Target->Height);
+					Target->m_ssfx_sss_ext_valid = ranNativeExt;
+					Target->m_ssfx_sss_ext_rendered = ranNativeExt;
+					if (ranNativeExt)
+						Target->m_ssfx_sss_used_this_frame = true;
+				}
+				else
+				{
+					if (Target->m_ssfx_sss_ext_rendered)
+					{
+						Target->clear_rt_neutral(Target->rt_ssfx_sss_tmp, 1.0f, 1.0f, 1.0f, 1.0f);
+						Target->m_ssfx_sss_ext_rendered = false;
+					}
+					Target->m_ssfx_sss_ext_valid = false;
+				}
+			}
+			else if (Target->s_ssfx_sss_ext)
+			{
+				const bool ranExt = Target->phase_ssfx_sss_ext(LP_normal);
+				Target->m_ssfx_sss_ext_valid = ranExt;
+				Target->m_ssfx_sss_ext_rendered = ranExt;
+				if (ranExt)
+					Target->m_ssfx_sss_used_this_frame = true;
+			}
+			else
+			{
+				Target->m_ssfx_sss_ext_valid = false;
+			}
 		}
 		else if (Target->m_ssfx_sss_ext_rendered)
 		{

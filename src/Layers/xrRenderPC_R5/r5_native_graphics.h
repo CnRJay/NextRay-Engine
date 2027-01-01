@@ -85,6 +85,9 @@ public:
 	void DispatchContactShadows(xrDX12::CDx12RenderTarget* posRt, xrDX12::CDx12RenderTarget* mvRt,
 		bool sunEnabled, bool isSVP);
 	void ExportContactShadows(xrDX12::CDx12RenderTarget* dstRt, u32 width, u32 height);
+	bool DispatchDynamicContactShadows(xrDX12::CDx12RenderTarget* posRt, xrDX12::CDx12RenderTarget* mvRt,
+		xrDX12::CDx12RenderTarget* dstSssTmpRt, const Fvector4 posFade[8], const float range[8],
+		bool anySlot03, bool anySlot47, u32 width, u32 height);
 	void ApplyContactShadowsToAccumulator(xrDX12::CDx12RenderTarget* accumRt, u32 width, u32 height);
 	void ExportExternalContactShadow(xrDX12::CDx12RenderTarget* dstRt, const xrDX12::NativePass::SSrvBind& srcBind, u32 width, u32 height);
 	void ApplyExternalContactShadowToAccumulator(xrDX12::CDx12RenderTarget* accumRt, const xrDX12::NativePass::SSrvBind& srcBind, u32 width, u32 height);
@@ -180,6 +183,13 @@ private:
 		Fvector4 vExposureParams;
 	};
 
+	struct alignas(16) SNativeDynContactCB
+	{
+		Fvector4 vDynLightPosFade[8];
+		Fvector4 vDynLightRange[8];
+		Fvector4 vDynExtParams;
+	};
+
 	// Shared immutable shaders & GPU tables across TargetMain and TargetSVP (zero mid-ADS stutter)
 	struct SSharedState
 	{
@@ -191,6 +201,7 @@ private:
 
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csContact;
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csContactDenoise;
+		std::unique_ptr<xrDX12::CDx12ShaderModule> psContactExt;
 
 		std::unique_ptr<xrDX12::CDx12ShaderModule> vsApply;
 		std::unique_ptr<xrDX12::CDx12ShaderModule> psApply;

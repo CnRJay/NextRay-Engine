@@ -390,6 +390,7 @@ bool CNativeGraphics::EnsureShaders()
 	st->vsApply           = CompileShader("native_apply.vs", EShaderStage::Vertex);
 
 	st->psApply           = CompileShader("native_apply.ps", EShaderStage::Pixel);
+	st->psContactExt      = CompileShader("native_contact_shadows_ext.ps", EShaderStage::Pixel);
 	st->psSsrApply        = CompileShader("native_ssr_apply.ps", EShaderStage::Pixel);
 	st->psRcasApply       = CompileShader("native_rcas_apply.ps", EShaderStage::Pixel);
 	st->psPosHeatUpscale  = CompileShader("native_pos_heat_upscale.ps", EShaderStage::Pixel);
@@ -407,7 +408,7 @@ bool CNativeGraphics::EnsureShaders()
 		!st->csContact || !st->csContactDenoise ||
 		!st->csSsrTrace || !st->csSsrResolve || !st->csTaa || !st->csMvPrepare || !st->csReactiveDelta ||
 		!st->csBloomDown || !st->csBloomUp || !st->csHistBuild || !st->csHistAdapt ||
-		!st->vsApply || !st->psApply || !st->psSsrApply ||
+		!st->vsApply || !st->psApply || !st->psContactExt || !st->psSsrApply ||
 		!st->psRcasApply || !st->psPosHeatUpscale || !st->psDepthUpscale ||
 		!st->psBloomExport || !st->psExposureExport || !st->psHudStamp)
 	{
@@ -847,9 +848,9 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 		}
 	}
 
-	// Night / Underground fallback when per-light sss_ext has no shadowed lights
+	// Night / Underground fallback when per-light dynamic contact shadows have no shadowed lights
 	const bool ssfxExtHandlesDyn = (RImplementation.o.ssfx_sss && ps_ssfx_sss_quality.w > 0.0f &&
-		RImplementation.Target && RImplementation.Target->s_ssfx_sss_ext &&
+		RImplementation.Target && RImplementation.Target->rt_ssfx_sss_tmp &&
 		!RImplementation.LP_normal.v_shadowed.empty());
 	if (sunActive < 0.5f && !isSVP && !ssfxExtHandlesDyn)
 	{
@@ -1104,6 +1105,64 @@ void CNativeGraphics::ExportContactShadows(CDx12RenderTarget* dstRt, u32 width, 
 		return;
 	DrawFullscreenApply(dstRt, SSrvBind::FromTex2D(m_contactResolvedTex[m_contactCurrentIdx]),
 		SSrvBind::Null(), SSrvBind::Null(), SSrvBind::Null(), width, height, 2, EBlendMode::Replace);
+}
+
+bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CDx12RenderTarget* mvRt,
+	CDx12RenderTarget* dstSssTmpRt, const Fvector4 posFade[8], const float range[8],
+	bool anySlot03, bool anySlot47, u32 width, u32 height)
+{
+	PIX_EVENT(NATIVE_DYNAMIC_CONTACT_SHADOWS);
+	if (!m_hizBuiltThisFrame || !m_shadersReady || !m_shared || !m_shared->vsApply || !m_shared->psContactExt ||
+		!posRt || !posRt->IsValid() || !mvRt || !mvRt->IsValid() || !dstSssTmpRt || !dstSssTmpRt->IsValid() ||
+		(!anySlot03 && !anySlot47) || width == 0 || height == 0)
+		return false;
+
+	auto& dev = CDx12Device::Instance();
+	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	if (!cmd)
+		return false;
+
+	// Fast-clear full RT to neutral white so any untouched half stays 1.0
+	dstSssTmpRt->TransitionTo(cmd, D3D12_RESOURCE_STATE_RENDER_TARGET);
+	const float whiteRGBA[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	cmd->ClearRenderTargetView(dstSssTmpRt->GetRTV(), whiteRGBA, 0, nullptr);
+
+	const auto& RV = Device.m_rt_view;
+	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
+	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
+	const SCbvSlice cb0 = UploadFrameCB();
+
+	static const float kExtStepsByQuality[3] = { 6.0f, 6.0f, 8.0f };
+	const int q = clampr(ps_r4_native_contact_shadows_quality, 0, 2);
+	const float userLen = clampr(ps_r4_native_contact_shadows_len, 0.2f, 2.0f);
+	const float compatOmniLen = (ps_ssfx_sss.y > 0.05f) ? clampr(ps_ssfx_sss.y, 0.35f, 2.0f) : 1.0f;
+	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
+
+	SNativeDynContactCB cbDyn{};
+	for (int s = 0; s < 8; ++s)
+	{
+		cbDyn.vDynLightPosFade[s] = posFade[s];
+		const float r = _max(range[s], 0.0f);
+		const bool active = (r > 0.01f && posFade[s].w < 1.0f &&
+			(_abs(posFade[s].x) + _abs(posFade[s].y) + _abs(posFade[s].z) + _abs(posFade[s].w)) > 0.0f);
+		cbDyn.vDynLightRange[s].set(r * r, r, active ? 1.0f : 0.0f, 0.0f);
+	}
+	cbDyn.vDynExtParams.set(userLen * compatOmniLen, kExtStepsByQuality[q], userStrength, 0.0f);
+	const SCbvSlice cb1 = UploadCB(&cbDyn, sizeof(cbDyn));
+
+	// Half-viewport optimization when only slots 0..3 are active (95% of scenes)
+	const u32 drawW = (anySlot03 && !anySlot47) ? ((width + 1u) / 2u) : width;
+	CDx12RenderTarget* outRts[1] = { dstSssTmpRt };
+	SSrvBind srvs[4] = {
+		SSrvBind::FromTex2D(m_hizTex),
+		SSrvBind::FromRT(posRt),
+		SSrvBind::FromTex3D(m_shared->stbnTex),
+		SSrvBind::FromRT(mvRt)
+	};
+	SDescriptorIndex smps[1] = { SmpPointClamp() };
+	DrawFullscreenPS(m_shared->vsApply.get(), m_shared->psContactExt.get(), cb0, cb1,
+		outRts, 1, nullptr, drawW, height, srvs, 4, smps, 1, EBlendMode::Replace);
+	return true;
 }
 
 void CNativeGraphics::ApplyContactShadowsToAccumulator(CDx12RenderTarget* accumRt, u32 width, u32 height)
