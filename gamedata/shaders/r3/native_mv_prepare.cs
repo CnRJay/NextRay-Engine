@@ -61,9 +61,12 @@ void main(uint3 tid : SV_DispatchThreadID)
 
     bool isHud = IsAtmosHudTag(rawMv.z);
     bool isSkinned = (!isHud) && (abs(rawMv.z + 0.7f) < 0.05f);
-    bool isTreeBranch = (rawMv.w < -0.5f); // SSS24 / Atmos deffer_tree_branch_aref_*.ps tags TAAMask = -1 (zero-wind MV + alpha cutout)
     bool isWater = (abs(rawMv.z + 0.2f) < 0.05f); // SSFX_MAT_WATER = -0.2
     bool isFlora = (!isHud) && (IsAtmosFloraTag(rawMv.z) || IsFloraMtl(UnpackGBufMtl(gpos.w)));
+    // Exclude flora (grass/foliage) from the rawMv.w < -0.5 reactive branch: deffer_grass.ps also writes
+    // TAAMask = -1 on blades, and injecting reactive masks under camera motion breaks DLSS/FSR history
+    // lock on hashed-alpha grass cutouts.
+    bool isTreeBranch = (!isHud) && (!isFlora) && (rawMv.w < -0.5f);
     bool isWorldGeom = (!isHud) && (gpos.z > 0.01f && gpos.z < HIZ_SKY_DEPTH);
 
     // Exact camera-only static world reprojection motion vector.

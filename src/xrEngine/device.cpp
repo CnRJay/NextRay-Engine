@@ -1021,15 +1021,6 @@ void CRenderDevice::on_idle()
 		if (true_pip_on)
 			Device.matrices[0].mProjectHud = mProjectHud;
 
-		IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
-		GData.prev_pos[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
-		GData.prev_dir[0].set(0.0f, -99.0f, 0.0f, 1.0f);
-		for (int pBend = 1; pBend < _min(16, ps_ssfx_grass_interactive.y + 1); pBend++)
-		{
-			GData.prev_pos[pBend].set(GData.pos[pBend].x, GData.pos[pBend].y, GData.pos[pBend].z, GData.radius_curr[pBend]);
-			GData.prev_dir[pBend].set(GData.dir[pBend].x, GData.dir[pBend].y, GData.dir[pBend].z, GData.str[pBend]);
-		}
-
 		wind_anim_prev = wind_anim_saved;
 		wind_anim_saved = g_pGamePersistent->Environment().wind_anim;
 		D3DXMatrixInverse((D3DXMATRIX*)&mInvFullTransform, 0, (D3DXMATRIX*)&mFullTransform);
@@ -1069,6 +1060,20 @@ void CRenderDevice::on_idle()
 		secondary_tasks.wait();
 		// Re-snapshot after ExtractFrame so SVP camera matrices[1] and latched viewport state are captured.
 		SnapshotRenderFrame();
+
+		// Latch Frame N grass bender positions for Frame N+1 AFTER SnapshotRenderFrame() has copied
+		// Frame N-1's prev_pos/prev_dir into m_rt_env, matching the non-decoupled path's timing.
+		if (g_pGamePersistent)
+		{
+			IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
+			GData.prev_pos[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
+			GData.prev_dir[0].set(0.0f, -99.0f, 0.0f, 1.0f);
+			for (int pBend = 1; pBend < _min(16, ps_ssfx_grass_interactive.y + 1); pBend++)
+			{
+				GData.prev_pos[pBend].set(GData.pos[pBend].x, GData.pos[pBend].y, GData.pos[pBend].z, GData.radius_curr[pBend]);
+				GData.prev_dir[pBend].set(GData.dir[pBend].x, GData.dir[pBend].y, GData.dir[pBend].z, GData.str[pBend]);
+			}
+		}
 
 		// Run deferred ImGui OnFrame() now that Render Thread is quiescent and before CaptureFrame().
 		m_imgui.FlushDeferredFrame();

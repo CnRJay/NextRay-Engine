@@ -122,7 +122,12 @@ void main(uint3 id : SV_DispatchThreadID)
     // Sample g_Current at the exact unjittered UV (uv + vTaaParams.zw) so jittered scope lens
     // geometry (scope_vertex.vs) and 3D PDA screens stay rock-solid with zero sub-pixel vibration.
     float4 mvCenter = LoadMV(pix);
-    float centerDepth = LoadDepth(pix);
+#ifdef USE_MSAA
+    float4 centerPos = g_Position.Load(pix, 0);
+#else
+    float4 centerPos = g_Position.Load(int3(pix, 0));
+#endif
+    float centerDepth = (centerPos.z <= 0.001f || isnan(centerPos.z) || isinf(centerPos.z)) ? HIZ_SKY_DEPTH : centerPos.z;
     bool centerIsHud = IsAtmosHudTag(mvCenter.z);
     bool pdaHudBypass = (vMisc.w > 0.5f) && centerIsHud;
     if (vTaaParams.x < 0.5f || mvCenter.w >= 0.25f || pdaHudBypass)
@@ -167,6 +172,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 vel = mvDilated.xy;
     bool isHud = centerIsHud;
     bool isSkinned = (!isHud) && ((abs(mvCenter.z + 0.7f) < 0.05f) || (abs(mvDilated.z + 0.7f) < 0.05f));
+    bool isFlora = (!isHud) && (IsAtmosFloraTag(mvCenter.z) || IsFloraMtl(UnpackGBufMtl(centerPos.w)));
     bool isPureSky = (!isHud) && (centerDepth >= HIZ_SKY_THRESHOLD) && (skyCount == 9);
     bool skyBorder = (!isHud) && (skyCount > 0 && skyCount < 9);
 
@@ -264,7 +270,9 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         float gamma = (isHud || isSkinned)
             ? lerp(1.20f, 0.75f, velAcc)
-            : lerp(1.65f, 1.05f, velAcc);
+            : (isFlora
+                ? lerp(1.65f, 1.35f, velAcc)
+                : lerp(1.65f, 1.05f, velAcc));
         float3 aabbMin = max(minRound, min(yC, m1 - gamma * sigma));
         float3 aabbMax = min(maxRound, max(yC, m1 + gamma * sigma));
         clippedYcc = ClipTowardCurrent(aabbMin, aabbMax, yC, histYcc);
@@ -272,17 +280,19 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // Smooth velocity-adaptive temporal blend:
     // - Static sky-border thin geometry: ~88% history (reconstructs thin wires without tree canopy smear)
-    // - Static world surfaces/foliage:   ~87% history, decaying smoothly with camera speed
+    // - Static world surfaces:           ~87% history, decaying smoothly with camera speed
+    // - Grass & flora (hashed alpha):    ~87% still, gentler motion drop (~65% floor) so moving blades stay smooth
     // - Pure open sky:                   ~50% cap to prevent bird/rain/smoke trails
     // - HUD weapons & skinned NPCs:      ~82% still, shedding briskly under motion
     float velDrop = min(velAcc * 0.60f, 0.60f);
+    float floraVelDrop = min(velAcc * 0.22f, 0.22f);
     float baseWeight = (isHud || isSkinned)
         ? (0.82f - min(velAcc * 0.62f, 0.60f))
         : (isPureSky
             ? (0.50f - min(velAcc * 0.35f, 0.30f))
             : (skyBorder
                 ? (0.88f - velDrop)
-                : (0.87f - velDrop)));
+                : (0.87f - (isFlora ? floraVelDrop : velDrop))));
 
     float histWeight = saturate(baseWeight - saturate(mvCenter.w * 4.0f));
 
