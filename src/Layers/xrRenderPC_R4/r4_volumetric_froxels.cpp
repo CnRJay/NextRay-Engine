@@ -300,7 +300,7 @@ bool CVolumetricFroxels::EnsureVolumeResources(int quality)
 	static const u32 kGridSizes[3][3] = {
 		{ 128, 72, 48 },
 		{ 160, 90, 64 },
-		{ 240, 135, 96 },
+		{ 192, 112, 80 },
 	};
 
 	const u32 w = kGridSizes[quality][0];
