@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
 
 **Fixes**
+- Fixed glossy blood stains on flat ground reflecting bright sky like water puddles with Native SSR and DXR reflections
+- Fixed animated Shader Bus scene effects like sparks, low mist, and water anomalies ghosting under DLSS and FSR
 - Fixed a crash in the Screen Space Shaders ImGui menu and other ImGui scripts when a widget label or text string is missing
 - Fixed dead or turned-off left-hand devices like the RF receiver still showing their 3D screen display when a weapon is equipped in the right hand
 - Fixed classic Screen Space Shaders contact shadows, ambient occlusion, and legacy sun shadows reading stale camera or previous-position data when NextRay Advanced Graphics is turned off
