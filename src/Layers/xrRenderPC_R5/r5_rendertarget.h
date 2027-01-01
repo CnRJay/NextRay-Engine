@@ -412,6 +412,8 @@ public:
 	bool     m_bHasActiveVolumetric = false;
 	bool     m_bHasActiveVolumetric_spot = false;
 	bool     m_ssfx_sss_ext_valid = false;
+	bool     m_ssfx_sss_rendered = false;
+	bool     m_ssfx_sss_ext_rendered = false;
 	bool     m_ssfx_sss_used_this_frame = false;
 	bool     m_lean_water_cleared = false;
 	bool     m_neutralRTsCleared = false;
@@ -552,7 +554,7 @@ public:
 	void phase_ssfx_rain();
 	void phase_ssfx_bloom();
 	void phase_ssfx_sss();
-	void phase_ssfx_sss_ext(light_Package& LP);
+	bool phase_ssfx_sss_ext(light_Package& LP);
 	void phase_ssfx_ssr();
 	void phase_ssfx_volumetric_blur();
 	void phase_ssfx_water_blur();

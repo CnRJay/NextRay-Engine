@@ -645,7 +645,7 @@ public:
 	void phase_ssfx_rain(); // Bloom PP
 	void phase_ssfx_bloom(); // Bloom PP
 	void phase_ssfx_sss(); // SSS
-	void phase_ssfx_sss_ext(light_Package& LP); // SSS Spot lights
+	bool phase_ssfx_sss_ext(light_Package& LP); // SSS Spot lights (returns true if any slot had an active light)
 
 	void phase_ssfx_ssr(); // SSR Phase
 	void phase_ssfx_volumetric_blur(); // Volumetric Blur

@@ -847,9 +847,10 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 		}
 	}
 
-	// Night / Underground fallback when per-light sss_ext is not active
+	// Night / Underground fallback when per-light sss_ext has no shadowed lights
 	const bool ssfxExtHandlesDyn = (RImplementation.o.ssfx_sss && ps_ssfx_sss_quality.w > 0.0f &&
-		RImplementation.Target && RImplementation.Target->s_ssfx_sss_ext);
+		RImplementation.Target && RImplementation.Target->s_ssfx_sss_ext &&
+		!RImplementation.LP_normal.v_shadowed.empty());
 	if (sunActive < 0.5f && !isSVP && !ssfxExtHandlesDyn)
 	{
 		if (!m_hasDomDynLight)
@@ -870,6 +871,12 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 		{
 			m_hasPrevDomDynLight = false;
 		}
+	}
+
+	if (sunActive < 0.5f)
+	{
+		m_contactHistoryValid = false;
+		return;
 	}
 
 	static const float kStepsByQuality[3] = { 10.0f, 12.0f, 18.0f };

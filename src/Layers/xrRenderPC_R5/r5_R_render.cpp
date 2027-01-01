@@ -1856,8 +1856,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
 				{
 					Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
-					if (Target->m_native_gfx->HasContactShadowsThisFrame())
-						native_contact_handled = true;
+					native_contact_handled = true;
 				}
 			}
 
@@ -1871,14 +1870,15 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 						CDxrManagerDX12::Instance().GetShadowSrvBind(),
 						Target->Width, Target->Height);
 				}
-				else if (Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
-				{
-					Target->clear_rt_neutral(Target->rt_ssfx_sss, 1.0f, 1.0f, 1.0f, 1.0f);
-				}
-				else if (Target->m_native_gfx->HasContactShadowsThisFrame())
+				else if (Target->m_native_gfx->HasContactShadowsThisFrame() &&
+					!Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
 				{
 					Target->m_native_gfx->ExportContactShadows(
 						Target->rt_ssfx_sss->pSurface->renderTarget, Target->Width, Target->Height);
+				}
+				else
+				{
+					Target->clear_rt_neutral(Target->rt_ssfx_sss, 1.0f, 1.0f, 1.0f, 1.0f);
 				}
 			}
 		}
@@ -1893,20 +1893,17 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	Target->m_ssfx_sss_used_this_frame = false;
 	if (o.ssfx_sss && allow_contact_vp && Target->s_ssfx_sss)
 	{
-		static bool sss_rendered = false;
-		static bool sss_extended_rendered = false;
-
 		if (!native_contact_handled)
 		{
 			if (ps_ssfx_sss_quality.z > 0.0f)
 			{
 				Target->phase_ssfx_sss();
 				Target->m_ssfx_sss_used_this_frame = true;
-				sss_rendered = true;
+				Target->m_ssfx_sss_rendered = true;
 			}
-			else if (sss_rendered)
+			else if (Target->m_ssfx_sss_rendered)
 			{
-				sss_rendered = false;
+				Target->m_ssfx_sss_rendered = false;
 				Target->clear_rt_neutral(Target->rt_ssfx_sss, 1.0f, 1.0f, 1.0f, 1.0f);
 			}
 		}
@@ -1915,14 +1912,15 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			CDxrManagerDX12::Instance().IsReady());
 		if (!dxr_dyn_lights_handled && ps_ssfx_sss_quality.w > 0.0f && Target->s_ssfx_sss_ext)
 		{
-			Target->phase_ssfx_sss_ext(LP_normal);
-			Target->m_ssfx_sss_ext_valid = true;
-			Target->m_ssfx_sss_used_this_frame = true;
-			sss_extended_rendered = true;
+			const bool ranExt = Target->phase_ssfx_sss_ext(LP_normal);
+			Target->m_ssfx_sss_ext_valid = ranExt;
+			Target->m_ssfx_sss_ext_rendered = ranExt;
+			if (ranExt)
+				Target->m_ssfx_sss_used_this_frame = true;
 		}
-		else if (sss_extended_rendered)
+		else if (Target->m_ssfx_sss_ext_rendered)
 		{
-			sss_extended_rendered = false;
+			Target->m_ssfx_sss_ext_rendered = false;
 			Target->m_ssfx_sss_ext_valid = false;
 			Target->clear_rt_neutral(Target->rt_ssfx_sss_tmp, 1.0f, 1.0f, 1.0f, 1.0f);
 		}

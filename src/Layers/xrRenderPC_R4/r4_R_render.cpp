@@ -1517,23 +1517,21 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				{
 					const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && RImplementation.Lights.sun_adapted;
 					Target->m_native_gfx->DispatchContactShadows(posSrv, mvSrv, sunActive, RImplementation.o.dx10_msaa != 0, svp_pass);
-					if (Target->m_native_gfx->HasContactShadowsThisFrame())
+					native_contact_handled = true;
+					if (RImplementation.o.ssfx_sss && Target->rt_ssfx_sss)
 					{
-						native_contact_handled = true;
-						if (RImplementation.o.ssfx_sss && Target->rt_ssfx_sss)
+						if (Target->m_native_gfx->HasContactShadowsThisFrame() &&
+							!Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
 						{
-							if (Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
-							{
-								// Dynamic-light mode applies via ApplyNightContactShadowsToScene; keep rt_ssfx_sss neutral white
-								// so dim dusk/moonlight sun accumulation never samples campfire-direction contact shadows.
-								FLOAT WhiteRGBA[4] = { 1.f, 1.f, 1.f, 1.f };
-								HW.pContext->ClearRenderTargetView(Target->rt_ssfx_sss->pRT, WhiteRGBA);
-							}
-							else
-							{
-								Target->m_native_gfx->ExportContactShadows(Target->rt_ssfx_sss->pRT,
-									Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight);
-							}
+							Target->m_native_gfx->ExportContactShadows(Target->rt_ssfx_sss->pRT,
+								Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight);
+						}
+						else
+						{
+							// Night / dynamic-light mode: keep rt_ssfx_sss neutral white so dim dusk/moonlight
+							// sun accumulation never samples stale or dynamic-light-direction contact shadows.
+							FLOAT WhiteRGBA[4] = { 1.f, 1.f, 1.f, 1.f };
+							HW.pContext->ClearRenderTargetView(Target->rt_ssfx_sss->pRT, WhiteRGBA);
 						}
 					}
 				}
@@ -1567,10 +1565,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			{
 				// Per-light screen-space shadows for up to 8 dynamic point/spot lights (campfires, lamps, flashlights).
 				// Native Hi-Z Contact Shadows replaces sun contact shadows (phase_ssfx_sss) above, not per-light sss_ext.
-				Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
-				Target->m_ssfx_sss_ext_valid = true;
-				Target->m_ssfx_sss_ext_rendered = true;
-				Target->m_ssfx_sss_used_this_frame = true;
+				const bool ranExt = Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
+				Target->m_ssfx_sss_ext_valid = ranExt;
+				Target->m_ssfx_sss_ext_rendered = ranExt;
+				if (ranExt)
+					Target->m_ssfx_sss_used_this_frame = true;
 			}
 			else if (Target->m_ssfx_sss_ext_rendered)
 			{

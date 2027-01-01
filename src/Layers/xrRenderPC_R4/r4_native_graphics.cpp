@@ -1272,8 +1272,9 @@ void CNativeGraphics::DispatchContactShadows(ID3D11ShaderResourceView* posSrv, I
 	}
 
 	// Night / Underground fallback: trace crisp contact shadows from the dominant nearby dynamic light
-	// (player headlamp/flashlight, campfire, or overhead bunker lamp) when per-light sss_ext is not active.
-	const bool ssfxExtHandlesDyn = (RImplementation.o.ssfx_sss && ps_ssfx_sss_quality.w > 0.0f);
+	// (player headlamp/flashlight, campfire, or overhead bunker lamp) when per-light sss_ext has no shadowed lights.
+	const bool ssfxExtHandlesDyn = (RImplementation.o.ssfx_sss && ps_ssfx_sss_quality.w > 0.0f &&
+		!RImplementation.LP_normal.v_shadowed.empty());
 	if (sunActive < 0.5f && !isSVP && !ssfxExtHandlesDyn)
 	{
 		if (!m_hasDomDynLight)
@@ -1294,6 +1295,12 @@ void CNativeGraphics::DispatchContactShadows(ID3D11ShaderResourceView* posSrv, I
 		{
 			m_hasPrevDomDynLight = false;
 		}
+	}
+
+	if (sunActive < 0.5f)
+	{
+		m_contactHistoryValid = false;
+		return;
 	}
 
 	static const float kStepsByQuality[3] = { 10.0f, 12.0f, 18.0f };

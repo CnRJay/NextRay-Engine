@@ -933,7 +933,7 @@ void CRenderTarget::phase_ssfx_sss()
 
 };
 
-void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
+bool CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 {
 	PIX_EVENT(SSFX_SSS_EXT);
 	static shared_str strLights("lights_data");
@@ -1234,10 +1234,15 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 		}
 	}
 
-	// Fast-path: when no dynamic lights are active in any slot, rt_ssfx_sss_tmp is already cleared
-	// to neutral white {1,1,1,1}, so skip all three fullscreen passes and both RT copies.
+	// Fast-path: when no dynamic lights are active in any slot, clear history buffers to neutral
+	// white {1,1,1,1} so stale disocclusion history never bleeds when a new light enters a slot,
+	// and skip all three fullscreen passes and both RT copies.
 	if (!anySlot03 && !anySlot47)
-		return;
+	{
+		SSFX_CLEAR_RT(rt_ssfx_sss_ext, ColorRGBA);
+		SSFX_CLEAR_RT(rt_ssfx_sss_ext2, ColorRGBA);
+		return false;
+	}
 
 	if (anySlot03)
 	{
@@ -1317,6 +1322,7 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+	return true;
 }
 
 

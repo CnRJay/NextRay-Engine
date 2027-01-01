@@ -407,6 +407,7 @@ void CRenderTarget::phase_scene_prepare()
 
 	m_bHasActiveVolumetric = false;
 	m_bHasActiveVolumetric_spot = false;
+	m_ssfx_sss_ext_valid = false;
 }
 
 void CRenderTarget::phase_scene_begin()
@@ -1141,7 +1142,7 @@ void CRenderTarget::accum_point(light* L)
 	RCache.set_c("Ldynamic_pos", L_pos.x, L_pos.y, L_pos.z, 1.0f / (L_R * L_R));
 	RCache.set_c("Ldynamic_color", L_clr.x, L_clr.y, L_clr.z, L_spec);
 	RCache.set_c("m_texgen", m_Texgen);
-	RCache.set_c("sss_id", -1);
+	RCache.set_c("sss_id", m_ssfx_sss_ext_valid ? L->sss_id : -1);
 
 	RCache.set_Stencil(TRUE, D3DCMP_EQUAL, dwLightMarkerID, 0xff, 0x00);
 	draw_volume(L);
@@ -1265,7 +1266,7 @@ void CRenderTarget::accum_spot(light* L)
 	RCache.set_c("m_shadow", m_Shadow);
 	RCache.set_ca("m_lmap", 0, m_Lmap._11, m_Lmap._21, m_Lmap._31, m_Lmap._41);
 	RCache.set_ca("m_lmap", 1, m_Lmap._12, m_Lmap._22, m_Lmap._32, m_Lmap._42);
-	RCache.set_c("sss_id", -1);
+	RCache.set_c("sss_id", m_ssfx_sss_ext_valid ? L->sss_id : -1);
 
 	const float fBiasSmap = 1.0f / float(RImplementation.o.smapsize);
 	RCache.set_c("smap_size", float(RImplementation.o.smapsize), fBiasSmap, 0.0f, 0.0f);
