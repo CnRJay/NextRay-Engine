@@ -17,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
 
 **Fixes**
+- Fixed quest NPCs who move between maps staying invisible at their map marker or jumping around until you walk far away
 - Fixed campfire and point-light volumetric fog briefly blowing out too bright after applying options menu changes or on standard Screen Space Shaders volumetric presets
 - Fixed horizontal black lines on 3D PDA screens and wearable watch displays when using DLSS or FSR below native resolution
 - Fixed Screen Space Shaders motion blur being skipped when DLSS or FSR scales resolution
