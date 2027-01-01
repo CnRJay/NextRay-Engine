@@ -32,28 +32,44 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 hemiLin = SafePow3(vHemiColor.rgb, 1.65f);
     float3 ambLin  = SafePow3(vAmbientColor.rgb, 1.65f);
 
-    // 1. Multi-cascade shadowed Sun scattering (god-rays + side-angle golden atmospheric wrap)
+    // 1. Multi-cascade shadowed Sun scattering (edge-gated god-rays + side-angle golden atmospheric wrap)
     if (vSunDir.w > 0.5f)
     {
         float sunVis = g_SunVis[id];
+        // 4-neighbor 3D shadow-boundary contrast (matching Atmospherics accum_volumetric_sun edge gating):
+        // carves crisp golden sun shafts along tree canopies, roofs, and fences while keeping open
+        // sky and unoccluded air free of uniform bright haze washout.
+        uint xL = (id.x > 0u) ? (id.x - 1u) : 0u;
+        uint xR = min(id.x + 1u, dims.x - 1u);
+        uint yD = (id.y > 0u) ? (id.y - 1u) : 0u;
+        uint yU = min(id.y + 1u, dims.y - 1u);
+        float vL = g_SunVis[uint3(xL, id.y, id.z)];
+        float vR = g_SunVis[uint3(xR, id.y, id.z)];
+        float vD = g_SunVis[uint3(id.x, yD, id.z)];
+        float vU = g_SunVis[uint3(id.x, yU, id.z)];
+        float vMin = min(sunVis, min(min(vL, vR), min(vD, vU)));
+        float vMax = max(sunVis, max(max(vL, vR), max(vD, vU)));
+        float edgeContrast = saturate((vMax - vMin) * 2.2f);
+        float edgeGate = lerp(0.28f, 1.40f, edgeContrast);
+
         // vSunDir.xyz points from sun toward scene (same direction as photon travel),
         // so forward scatter peaks when viewDir aligns with -vSunDir (looking toward sun)
         float cosTheta = dot(viewDir, -vSunDir.xyz);
-        float phase1 = min(PhaseDualHG(cosTheta, g), 2.15f);
+        float phase1 = min(PhaseDualHG(cosTheta, g), 1.65f);
         // Side-angle atmospheric wrap (matches Atmospherics PHASE_SIDE) so sunlit trees and dusk air
         // glow warm gold even when looking across the sun direction rather than straight into it.
-        float sideWrap = lerp(0.24f, 0.62f, saturate(cosTheta * 0.5f + 0.5f));
-        float sunPhase = phase1 * 2.40f + sideWrap * 0.52f;
+        float sideWrap = lerp(0.22f, 0.56f, saturate(cosTheta * 0.5f + 0.5f));
+        float sunPhase = phase1 * 2.10f + sideWrap * 0.50f;
         // Second softer scattering octave keeps dense Zone fog & sun shafts rich instead of flat grey
         float phase2 = min(PhaseHG(cosTheta, g * 0.45f), 1.0f);
-        float msWeight = vFroxelV2.x * 0.42f;
+        float msWeight = vFroxelV2.x * 0.40f;
         float msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), 0.35f);
         float sunShaftMod = max(vWindAndJitter.z, 0.45f);
         // Chromaticity-preserving sRGB->linear deepens golden hour & dusk amber warmth without
         // superlinearly blowing out HDR > 1.0 bright midday sun colors.
         float3 sunColLin = LinearChroma(vSunColor.rgb, 2.10f);
         float3 shaftTint = lerp(sunColLin, fogLin, 0.18f);
-        sunLight = shaftTint * (sunVis * sunPhase * 1.85f + msSunVis * phase2 * msWeight * 0.65f) * sunShaftMod;
+        sunLight = shaftTint * (sunVis * sunPhase * 1.75f + msSunVis * phase2 * msWeight * 0.55f) * (sunShaftMod * edgeGate);
     }
 
     // 2. Shadowed spotlights & OMNIPART point lights accumulated from the live shadow atlas
@@ -123,7 +139,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float sunNearFade = smoothstep(0.6f, 4.5f, camDist);
     float sunHeightFade = clamp(exp(-max(worldPos.y - (vCameraPos.y - 1.6f), -4.0f) * 0.025f), 0.35f, 1.15f);
     float sunElev = saturate(-vSunDir.y);
-    float sunExtFloor = lerp(0.0072f, 0.0046f, smoothstep(0.15f, 0.65f, sunElev));
+    float sunExtFloor = lerp(0.0054f, 0.0036f, smoothstep(0.15f, 0.65f, sunElev));
     float sunBeamExt = max(totalExtinction, sunExtFloor * vFogColor.w * sunHeightFade * sunNearFade);
 
     float dynNearFade = smoothstep(0.35f, 2.2f, camDist);

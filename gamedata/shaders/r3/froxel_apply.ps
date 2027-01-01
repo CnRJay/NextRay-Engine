@@ -69,11 +69,11 @@ float4 main(PSIn i) : SV_Target
     vol.rgb *= tmScale;
     vol.rgb = vol.rgb / (1.0f + vol.rgb * 0.45f);
 
-    // Soft sky blend preserves clear blue sky luminance while keeping volumetric sunbeams visible against the sky
+    // Keep overcast and clear skies deep and moody while preserving golden shafts piercing trees
     if (isSky)
     {
         float skyTransScale = vSunCascadeUVClip.w;
-        float skyScatterScale = lerp(0.45f, 0.72f, saturate((skyTransScale - 0.08f) / 0.18f));
+        float skyScatterScale = lerp(0.18f, 0.34f, saturate((skyTransScale - 0.08f) / 0.18f));
         vol.rgb *= skyScatterScale;
         vol.a = lerp(1.0f, vol.a, skyTransScale);
     }
