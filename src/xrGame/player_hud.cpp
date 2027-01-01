@@ -1242,13 +1242,13 @@ void player_hud::render_item_ui()
 	UI().m_currentPointType = IUIRender::pttLIT;
 	UIRender->CacheSetCullMode(IUIRender::cmNONE);
 
-	if (m_attached_items[0])
+	if (m_attached_items[0] && m_attached_items[0]->render_item_ui_query())
 		m_attached_items[0]->render_item_ui();
 
-	if (m_attached_items[1])
+	if (m_attached_items[1] && m_attached_items[1]->render_item_ui_query())
 		m_attached_items[1]->render_item_ui();
 
-	if (m_attached_items[SCOPE_ATTACH_IDX])
+	if (m_attached_items[SCOPE_ATTACH_IDX] && m_attached_items[SCOPE_ATTACH_IDX]->render_item_ui_query())
 		m_attached_items[SCOPE_ATTACH_IDX]->render_item_ui();
 
 	UIRender->CacheSetCullMode(IUIRender::cmCCW);
