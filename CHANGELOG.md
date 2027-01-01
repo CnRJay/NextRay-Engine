@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed classic Screen Space Shaders contact shadows, ambient occlusion, and legacy sun shadows reading stale camera or previous-position data when NextRay Advanced Graphics is turned off
 - Fixed player satiety queries always returning full satiety instead of the actual hunger level
 - Fixed physics objects falling through sloped terrain on first contact
+- Fixed Windows showing App is not responding during slow level transitions and removed redundant full texture list dumps on every map change
 - Fixed mutants and NPCs getting stuck retrying an unreachable path target and spamming warnings to the log
 - Fixed crashes when monsters are hit by deleted objects or die without a killer and stopped sourceless hits from blaming the player
 - Fixed crashes when scripts access invalid game vertices, duplicate PDA contact spots, or HUD and PDA elements during a HUD reload
