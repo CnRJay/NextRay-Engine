@@ -71,14 +71,13 @@ void main(uint3 id : SV_DispatchThreadID)
             continue;
 
         // Smooth physical inverse-square falloff with range windowing.
-        // Convert sRGB X-Ray light color to linear so warm campfires keep their rich amber glow.
-        float3 colLin = pow(max(L.colorVol.rgb, 0.0f), 1.85f);
+        // L.colorVol.rgb is already chromaticity-linearized on CPU before volScale * lod multiplication.
         float window = saturate(1.0f - normDistSq * normDistSq);
         if (isOmniFace)
         {
             float distAtten = (window * window) / (1.0f + distSq * 0.10f);
             float phase = lerp(0.14f, PhaseHG(dot(-viewDir, lightToFroxel), 0.35f), 0.40f);
-            accum += colLin * (vis * distAtten * phase * 5.2f);
+            accum += L.colorVol.rgb * (vis * distAtten * phase * 5.2f);
         }
         else
         {
@@ -88,10 +87,12 @@ void main(uint3 id : SV_DispatchThreadID)
 
             // Dual-direction scattering along beam direction (oncoming glare + player headlamp cone)
             float phase = PhaseSpotDual(viewDir, lightToFroxel, g);
-            accum += colLin * (vis * coneAtten * distAtten * phase * 2.6f);
+            accum += L.colorVol.rgb * (vis * coneAtten * distAtten * phase * 2.6f);
         }
     }
 
+    if (any(isnan(accum)) || any(isinf(accum)))
+        accum = float3(0.0f, 0.0f, 0.0f);
     if (any(accum > 0.0f))
     {
         float4 prev = g_SpotAccum[id];

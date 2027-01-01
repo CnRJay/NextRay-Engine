@@ -47,6 +47,22 @@ struct SFroxelShadowSpot
 
 static const float FROXEL_PI = 3.14159265359f;
 
+// IEEE-strict-safe power (avoids pow(0.0, y) -> NaN under D3DCOMPILE_IEEE_STRICTNESS)
+float3 SafePow3(float3 c, float e)
+{
+    return (c > 1e-5f) ? pow(max(c, 1e-5f), e) : float3(0.0f, 0.0f, 0.0f);
+}
+
+// Chromaticity-preserving sRGB->linear conversion: deepens warm dusk/fire hues without
+// superlinearly amplifying HDR values > 1.0 (which would blow out bright midday sunlight).
+float3 LinearChroma(float3 c, float e)
+{
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= 1e-5f)
+        return float3(0.0f, 0.0f, 0.0f);
+    return SafePow3(c / peak, e) * peak;
+}
+
 float SliceToLinearDepth(float sliceNorm)
 {
     float zNear = vCameraPos.w;

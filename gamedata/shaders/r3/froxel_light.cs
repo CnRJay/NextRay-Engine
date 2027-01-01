@@ -28,9 +28,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 sunLight = float3(0.0f, 0.0f, 0.0f);
     float3 dynLight = float3(0.0f, 0.0f, 0.0f);
 
-    float3 fogLin  = pow(max(vFogColor.rgb, 0.0f), 1.80f);
-    float3 hemiLin = pow(max(vHemiColor.rgb, 0.0f), 1.65f);
-    float3 ambLin  = pow(max(vAmbientColor.rgb, 0.0f), 1.65f);
+    float3 fogLin  = SafePow3(vFogColor.rgb, 1.80f);
+    float3 hemiLin = SafePow3(vHemiColor.rgb, 1.65f);
+    float3 ambLin  = SafePow3(vAmbientColor.rgb, 1.65f);
 
     // 1. Multi-cascade shadowed Sun scattering (god-rays + side-angle golden atmospheric wrap)
     if (vSunDir.w > 0.5f)
@@ -49,9 +49,9 @@ void main(uint3 id : SV_DispatchThreadID)
         float msWeight = vFroxelV2.x * 0.42f;
         float msSunVis = lerp(sunVis, sqrt(saturate(sunVis)), 0.35f);
         float sunShaftMod = max(vWindAndJitter.z, 0.45f);
-        // Convert sRGB sun_color to linear (matching Enhanced Shaders / Atmospherics SRGBToLinear)
-        // so golden hour & dusk sun shafts carry rich amber warmth instead of pale grey-yellow.
-        float3 sunColLin = pow(max(vSunColor.rgb, 0.0f), 2.10f);
+        // Chromaticity-preserving sRGB->linear deepens golden hour & dusk amber warmth without
+        // superlinearly blowing out HDR > 1.0 bright midday sun colors.
+        float3 sunColLin = LinearChroma(vSunColor.rgb, 2.10f);
         float3 shaftTint = lerp(sunColLin, fogLin, 0.18f);
         sunLight = shaftTint * (sunVis * sunPhase * 1.85f + msSunVis * phase2 * msWeight * 0.65f) * sunShaftMod;
     }
@@ -104,7 +104,7 @@ void main(uint3 id : SV_DispatchThreadID)
             ? PhaseSpotDual(viewDir, lightToFroxel, g)
             : 0.14f;
 
-        float3 colLin = pow(max(L.colorVol.rgb, 0.0f), 1.85f);
+        float3 colLin = LinearChroma(L.colorVol.rgb, 1.85f);
         dynLight += colLin * (spotAtten * distAtten * phase * L.spotParams.y * 2.6f * dynVolMult);
     }
 
@@ -118,11 +118,13 @@ void main(uint3 id : SV_DispatchThreadID)
     float totalExtinction = extinction + localDensityBoost;
 
     // Decouple direct sunbeam and 3D dynamic light aerosol scattering from background fog extinction
-    // so dark silhouettes stay deep while golden sun shafts and campfire/flashlight beams glow richly.
+    // so dark silhouettes stay deep while low-sun dusk shafts stay lush and high midday sun stays crisp.
     float camDist = length(worldPos - vCameraPos.xyz);
     float sunNearFade = smoothstep(0.6f, 4.5f, camDist);
     float sunHeightFade = clamp(exp(-max(worldPos.y - (vCameraPos.y - 1.6f), -4.0f) * 0.025f), 0.35f, 1.15f);
-    float sunBeamExt = max(totalExtinction, 0.0085f * vFogColor.w * sunHeightFade * sunNearFade);
+    float sunElev = saturate(-vSunDir.y);
+    float sunExtFloor = lerp(0.0072f, 0.0046f, smoothstep(0.15f, 0.65f, sunElev));
+    float sunBeamExt = max(totalExtinction, sunExtFloor * vFogColor.w * sunHeightFade * sunNearFade);
 
     float dynNearFade = smoothstep(0.35f, 2.2f, camDist);
     float dynBeamExt = max(totalExtinction, 0.020f * vFogColor.w * dynNearFade);

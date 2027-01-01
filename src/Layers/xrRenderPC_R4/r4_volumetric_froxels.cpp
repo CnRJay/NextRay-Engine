@@ -452,7 +452,7 @@ void CVolumetricFroxels::BeginFrame(bool sunEnabled)
 		windVel = desc.wind_velocity;
 	}
 
-	const float sunShaftMod = clampr(0.45f + clampr(sunShaftsInt, 0.0f, 1.5f) * 1.15f, 0.45f, 2.10f);
+	const float sunShaftMod = clampr(0.45f + clampr(sunShaftsInt, 0.0f, 1.5f) * 0.90f, 0.45f, 1.65f);
 
 	m_cbData.vFogColor.set(fogCol.x, fogCol.y, fogCol.z, clampr(ps_r4_volumetric_density, 0.0f, 4.0f));
 	m_cbData.vFogParams.set(fogDens, fogNear, fogFar, rainDens);
@@ -467,12 +467,11 @@ void CVolumetricFroxels::BeginFrame(bool sunEnabled)
 	const float skyVolScale = clampr(0.08f + skyFogRate * 14.0f + clampr(rainDens, 0.0f, 1.0f) * 0.14f, 0.08f, 0.26f);
 	m_cbData.vSunCascadeUVClip.set(1.0f / float(_max(RImplementation.o.smapsize, 512)), 0.0008f, 0.f, skyVolScale);
 	// Froxels v2: dual-octave multi-scattering, valley/swamp mist, and Atmospherics ssfx_* CVar hookup.
-	// Note: SSS24/GAMMA authors ps_ssfx_volumetric.y around 0.12 (per-step density), whereas vanilla uses 1.0;
-	// normalize around 0.12 for SSS-scale values so GAMMA defaults aren't crushed down to 0.35x.
+	// SSS24/GAMMA authors ps_ssfx_volumetric.y around 0.12 (per-step density), whereas vanilla uses 1.0.
 	const float ssfxVolMult = (ps_ssfx_volumetric.y > 0.005f)
-		? (ps_ssfx_volumetric.y <= 0.45f
+		? (RImplementation.o.ssfx_volumetric
 			? clampr(ps_ssfx_volumetric.y / 0.12f, 0.45f, 2.0f)
-			: clampr(ps_ssfx_volumetric.y, 0.50f, 2.0f))
+			: clampr(ps_ssfx_volumetric.y, 0.45f, 2.0f))
 		: 1.0f;
 	const float ssfxFogMult = (ps_ssfx_fog_scattering > 0.01f) ? clampr(ps_ssfx_fog_scattering, 0.35f, 2.5f) : 1.0f;
 	m_cbData.vFroxelV2.set(
@@ -588,11 +587,23 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		xfProject.mul(mTexelAdjust, L->rt_s_project());
 
 		const Fcolor& lCol = L->rt_color();
+		// Chromaticity-preserving sRGB->linear on raw light color BEFORE multiplying volScale * lod
+		// so warm campfires stay rich amber without raising volScale * lod to a power.
+		const float lPeak = _max(_max(lCol.r, lCol.g), lCol.b);
+		float lr = 0.0f, lg = 0.0f, lb = 0.0f;
+		if (lPeak > 1e-5f)
+		{
+			const float invPeak = 1.0f / lPeak;
+			const float gain = lPeak * volScale * lod;
+			lr = (lCol.r > 1e-5f ? powf(lCol.r * invPeak, 1.85f) : 0.0f) * gain;
+			lg = (lCol.g > 1e-5f ? powf(lCol.g * invPeak, 1.85f) : 0.0f) * gain;
+			lb = (lCol.b > 1e-5f ? powf(lCol.b * invPeak, 1.85f) : 0.0f) * gain;
+		}
 		SFroxelShadowSpotGPU& dst = gpuSpots[count++];
 		dst.mWorldToShadow.mul(xfProject, L->rt_s_view());
 		const float effRange = _max(lRange, 0.5f);
 		dst.posRange.set(lPos.x, lPos.y, lPos.z, 1.0f / (effRange * effRange));
-		dst.colorVol.set(lCol.r * volScale * lod, lCol.g * volScale * lod, lCol.b * volScale * lod, effRange);
+		dst.colorVol.set(lr, lg, lb, effRange);
 		Fvector dir = L->rt_direction();
 		dir.normalize_safe();
 		dst.dirCone.set(dir.x, dir.y, dir.z, isOmni ? -2.0f : _cos(L->rt_cone() * 0.5f));
