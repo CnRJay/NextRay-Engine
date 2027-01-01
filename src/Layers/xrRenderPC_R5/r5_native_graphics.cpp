@@ -962,7 +962,7 @@ void CNativeGraphics::DispatchGTAO(CDx12RenderTarget* posRt, CDx12RenderTarget* 
 	const float intensity = clampr(ps_r4_native_gtao_intensity, 0.0f, 3.0f);
 	const float maxDist = (ps_ssfx_ao_setup1.x > 10.0f) ? clampr(ps_ssfx_ao_setup1.x, 30.0f, 300.0f) : 150.0f;
 	const float hudInt = clampr(ps_ssfx_ao_setup1.y, 0.0f, 1.5f);
-	const float minOcc = (ps_ssfx_ao_setup1.w > 0.01f) ? clampr(ps_ssfx_ao_setup1.w, 0.14f, 0.45f) : 0.22f;
+	const float minOcc = (ps_ssfx_ao_setup1.w > 0.01f) ? clampr(ps_ssfx_ao_setup1.w, 0.13f, 0.45f) : 0.22f;
 	const float temporal = (m_historyValid && !isSVP) ? 0.52f : 0.0f;
 
 	const auto& RV = Device.m_rt_view;

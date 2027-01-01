@@ -1955,19 +1955,10 @@ void CRenderTarget::phase_combine()
 				}
 			}
 		}
-		else if (use_dxr_ao || use_native_gtao)
-		{
-			// Native XeGTAO / DXR AO handles multi-bounce ambient occlusion; suppress SSS's heavy
-			// 32-sample screen-space IL pass (and its forced rt_ssfx_prevPos copy) unless the user
-			// disables Native Graphics / Native AO to fall back to SSS.
-			if (rt_ssfx_il && !m_ssfx_il_cleared)
-			{
-				clear_rt_neutral(rt_ssfx_il, 0.0f, 0.0f, 0.0f, 0.0f);
-				m_ssfx_il_cleared = true;
-			}
-		}
 		else if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.0f && s_ssfx_ao)
 		{
+			// Native XeGTAO / DXR AO only replaces ambient occlusion, not colored indirect bounce
+			// lighting (rt_ssfx_il / ATMOS_IL), so keep phase_ssfx_il() active unless DXR GI runs.
 			ssfx_PrevPos_Required = true;
 			m_ssfx_il_cleared = false;
 			phase_ssfx_il();

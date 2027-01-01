@@ -224,19 +224,10 @@ void CRenderTarget::phase_combine()
 				tm_end(svp_stats::SEC_C_AO);
 			}
 
-			if (use_native_gtao)
-			{
-				// Native XeGTAO handles multi-bounce colored ambient occlusion; suppress SSS's
-				// heavy 32-sample screen-space IL pass (and its forced rt_ssfx_prevPos copy)
-				// unless the user disables Native Graphics / Native AO to fall back to SSS.
-				if (rt_ssfx_il && !m_ssfx_il_cleared)
-				{
-					FLOAT ZeroIL[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-					HW.pContext->ClearRenderTargetView(rt_ssfx_il->pRT, ZeroIL);
-					m_ssfx_il_cleared = true;
-				}
-			}
-			else if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
+			// Native XeGTAO provides ambient occlusion (rt_ssfx_temp) and does NOT replace
+			// colored screen-space indirect light bounce (rt_ssfx_il / ATMOS_IL), so keep
+			// phase_ssfx_il() active whenever enabled by the shader pack.
+			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
 			{
 				m_ssfx_il_cleared = false;
 				ssfx_PrevPos_Requiered = true;

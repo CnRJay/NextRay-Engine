@@ -244,11 +244,12 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // Smooth distance fadeout near maxDist so AO never pops out
     float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
-    // Physically grounded AO depth matching SSS/Atmospherics contrast without crushing shaded walls or foliage to black.
-    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.80f : 1.08f));
+    // Physically grounded AO depth matching SSS/Atmospherics contrast on mud crevices and grass roots
+    // without crushing shaded walls or foliage to pitch black.
+    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.95f : 1.18f));
     visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
-    float minOcc = clamp(vMisc.w, 0.14f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.28f) : minOcc);
+    float minOcc = clamp(vMisc.w, 0.13f, 0.45f);
+    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.18f) : minOcc);
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = saturate(visibility);
