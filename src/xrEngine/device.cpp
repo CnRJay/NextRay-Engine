@@ -1815,6 +1815,76 @@ void CRenderDevice::PumpStartupMessages()
 #endif
 }
 
+void CRenderDevice::SetFreezeDetectorLoading(bool loading)
+{
+	g_freezeIsLoading.store(loading, std::memory_order_release);
+	if (loading)
+		g_freezeLastFrameQpc.store(CPU::QPC(), std::memory_order_release);
+}
+
+void CRenderDevice::PumpLoadingMessages()
+{
+#ifdef DEDICATED_SERVER
+	return;
+#else
+	if (g_dedicated_server)
+		return;
+
+	if (m_hWnd && GetWindowThreadProcessId(m_hWnd, nullptr) != GetCurrentThreadId())
+		return;
+
+	// Throttle to at most once every 30ms so frequent checkpoints during teardown/load add zero overhead.
+	static u64 s_lastPumpQpc = 0;
+	const u64 nowQpc = CPU::QPC();
+	if (s_lastPumpQpc && nowQpc > s_lastPumpQpc && CPU::qpc_freq)
+	{
+		const double elapsedMs = double(nowQpc - s_lastPumpQpc) * 1000.0 / double(CPU::qpc_freq);
+		if (elapsedMs < 30.0)
+			return;
+	}
+	s_lastPumpQpc = nowQpc;
+
+	// Keep the message queue responsive to Windows (prevents the 5-second "App isn't responding"
+	// ghost window during slow level transitions) while guarding OnWM_Activate against firing
+	// seqAppActivate/seqAppDeactivate into half-destroyed or half-initialized level subsystems.
+	struct STransitionGuard
+	{
+		bool& flag;
+		bool prev;
+		explicit STransitionGuard(bool& f) : flag(f), prev(f) { flag = true; }
+		~STransitionGuard() { flag = prev; }
+	} guard(m_bInLevelTransition);
+
+	MSG msg{};
+	for (u32 count = 0; count < 32 && PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE); ++count)
+	{
+		if (msg.message == WM_QUIT)
+		{
+			PostQuitMessage(static_cast<int>(msg.wParam));
+			break;
+		}
+
+		switch (msg.message)
+		{
+		case WM_PAINT:
+		case WM_NCPAINT:
+		case WM_ERASEBKGND:
+		case WM_SYNCPAINT:
+		case WM_SETCURSOR:
+		case WM_GETMINMAXINFO:
+		case WM_WINDOWPOSCHANGING:
+		case WM_WINDOWPOSCHANGED:
+		case WM_MOVE:
+			TranslateMessage(&msg);
+			DispatchMessage(&msg);
+			break;
+		default:
+			break;
+		}
+	}
+#endif
+}
+
 void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 {
 	// Drain decoupled Render Thread before mutating b_is_Active or firing seqAppActivate/Deactivate
@@ -1841,9 +1911,9 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 		return;
 	}
 
-	// During CRenderDevice::Reset(), leave Device.b_is_Active untouched so Reset() can
-	// cleanly reconcile activation, input, and inactive-time accounting against its pre-reset state.
-	if (m_bInDeviceReset)
+	// During CRenderDevice::Reset() or level teardown/loading message pumping, leave Device.b_is_Active
+	// untouched so seqAppActivate/seqAppDeactivate never fire into half-destroyed subsystems.
+	if (m_bInDeviceReset || m_bInLevelTransition)
 	{
 		if (!bActive)
 		{

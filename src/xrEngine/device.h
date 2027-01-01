@@ -206,6 +206,8 @@ public:
 	// BOOL b_is_Active;
 	void OnWM_Activate(WPARAM wParam, LPARAM lParam);
 	void PumpStartupMessages();
+	void PumpLoadingMessages();
+	void SetFreezeDetectorLoading(bool loading);
 	void EnsureCursorVisible();
 	void EnsureCursorHidden();
 public:
@@ -686,6 +688,7 @@ public:
 	bool m_pda_3d_active = false;
 	bool m_bStartupComplete = false;
 	bool m_bInDeviceReset = false;
+	bool m_bInLevelTransition = false;
 	double m_vrr_monitor_hz = 0.0;
 	std::atomic<bool> m_rt_needs_reset{ false };
 

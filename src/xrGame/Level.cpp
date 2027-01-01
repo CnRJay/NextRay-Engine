@@ -316,6 +316,7 @@ CLevel::~CLevel()
         destroy_physics_world();
         xr_delete(m_ph_commander_physics_worldstep);
     }
+    Device.PumpLoadingMessages();
     // destroy PSs
     for (POIt p_it = m_StaticParticles.begin(); m_StaticParticles.end() != p_it; ++p_it)
         Particles::Details::Destroy(*p_it);
@@ -330,6 +331,7 @@ CLevel::~CLevel()
         xr_delete(static_Sounds[i]);
     }
     static_Sounds.clear();
+    Device.PumpLoadingMessages();
     xr_delete(m_level_sound_manager);
     xr_delete(m_space_restriction_manager);
     xr_delete(m_seniority_hierarchy_holder);
@@ -342,6 +344,7 @@ CLevel::~CLevel()
         ai().script_engine().remove_script_process(ScriptEngine::eScriptProcessorLevel);
     xr_delete(game);
     xr_delete(game_events);
+    Device.PumpLoadingMessages();
 
 #ifdef SPAWN_ANTIFREEZE
     // The prefetch thread loads models and writes to these queues. Stop it and wait until it has left
@@ -349,8 +352,19 @@ CLevel::~CLevel()
     // torn down, which corrupted the heap on a quit shortly after a load.
     closeSignal = true; // signal ProcessPrefetchEvents thread to exit
     unpausePrefetchThreadSignal();
-    if (prefetch_thread_done && WaitForSingleObject(prefetch_thread_done, 60000) != WAIT_OBJECT_0)
-        Msg("! the model prefetch thread did not stop within a minute");
+    if (prefetch_thread_done)
+    {
+        DWORD waitRes = WAIT_TIMEOUT;
+        for (int waitIter = 0; waitIter < 600; ++waitIter)
+        {
+            waitRes = WaitForSingleObject(prefetch_thread_done, 100);
+            if (waitRes != WAIT_TIMEOUT)
+                break;
+            Device.PumpLoadingMessages();
+        }
+        if (waitRes != WAIT_OBJECT_0)
+            Msg("! the model prefetch thread did not stop within a minute");
+    }
     xr_delete(spawn_events);
     xr_delete(spawn_events_owned);
     xr_delete(spawn_events_data);
@@ -366,6 +380,7 @@ CLevel::~CLevel()
     pObjects4CrPr.clear();
     pActors4CrPr.clear();
     ai().unload();
+    Device.PumpLoadingMessages();
 #ifdef DEBUG
     xr_delete(m_level_debug);
 #endif

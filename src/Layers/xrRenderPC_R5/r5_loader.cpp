@@ -488,6 +488,7 @@ void CRender::level_Unload()
 	extern xr_dedicated_task_group textures_load_tasks;
 	textures_load_tasks.wait();
 	xrDX12::CDx12Device::Instance().FlushAllQueues();
+	Device.PumpLoadingMessages();
 	CMeshletManagerDX12::Instance().UnloadLevel();
 
 	GMBase.clear();
@@ -527,6 +528,8 @@ void CRender::level_Unload()
 	{
 		Visuals[i]->Release();
 		xr_delete(Visuals[i]);
+		if ((i & 255) == 255)
+			Device.PumpLoadingMessages();
 	}
 	Visuals.clear();
 
@@ -557,10 +560,12 @@ void CRender::level_Unload()
 	if (psDeviceFlags2.test(rsClearModels) || clearResources)
 	{
 		if (Models) Models->ClearPool(true);
+		Device.PumpLoadingMessages();
 		Visuals.clear_and_free();
 		if (clearResources)
 		{
 			dxRenderDeviceRender::Instance().Resources->UnloadAllTexturesOnLevelUnload();
+			Device.PumpLoadingMessages();
 			dxRenderDeviceRender::Instance().ResourcesDestroyNecessaryTextures();
 			dxRenderDeviceRender::Instance().Resources->Evict();
 		}

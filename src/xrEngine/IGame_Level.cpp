@@ -30,7 +30,8 @@ IGame_Level::IGame_Level()
 	bReady = false;
 	pCurrentEntity = NULL;
 	pCurrentViewEntity = NULL;
-	Device.DumpResourcesMemoryUsage();
+	if (strstr(Core.Params, "-dump_resources"))
+		Device.DumpResourcesMemoryUsage();
 }
 
 //#include "resourcemanager.h"
@@ -39,13 +40,16 @@ IGame_Level::~IGame_Level()
 {
 	Device.FlushRenderThread();
 	Device.secondary_tasks.wait();
+	Device.PumpLoadingMessages();
 
 	if (Core.ParamsData.test(ECoreParams::nes_texture_storing))
 		Device.m_pRender->ResourcesStoreNecessaryTextures();
 	xr_delete(pLevel);
+	Device.PumpLoadingMessages();
 
 	// Render-level unload
 	Render->level_Unload();
+	Device.PumpLoadingMessages();
 	xr_delete(m_pCameras);
 	// Unregister
 	Device.seqParallel.clear_not_free();
@@ -56,7 +60,8 @@ IGame_Level::~IGame_Level()
 	///////////////////////////////////////////
 	Sound->set_geometry_occ(NULL);
 	Sound->set_handler(NULL);
-	Device.DumpResourcesMemoryUsage();
+	if (strstr(Core.Params, "-dump_resources"))
+		Device.DumpResourcesMemoryUsage();
 
 	u64 m_base = 0, m_lmaps = 0;
 	u32 c_base = 0, c_lmaps = 0;

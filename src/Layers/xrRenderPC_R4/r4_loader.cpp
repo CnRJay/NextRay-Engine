@@ -487,6 +487,7 @@ void CRender::level_Unload()
 
 	extern xr_dedicated_task_group textures_load_tasks;
 	textures_load_tasks.wait();
+	Device.PumpLoadingMessages();
 
 	GMBase.clear();
 	GMRainWet.clear();
@@ -543,6 +544,8 @@ void CRender::level_Unload()
 	{
 		Visuals[I]->Release();
 		xr_delete(Visuals[I]);
+		if ((I & 255) == 255)
+			Device.PumpLoadingMessages();
 	}
 	Visuals.clear();
 
@@ -574,14 +577,17 @@ void CRender::level_Unload()
 	if (psDeviceFlags2.test(rsClearModels) || clearResources)
 	{
 		Models->ClearPool(true);
+		Device.PumpLoadingMessages();
 		Visuals.clear_and_free();
 		if (clearResources)
 		{
 			dxRenderDeviceRender::Instance().Resources->UnloadAllTexturesOnLevelUnload();
+			Device.PumpLoadingMessages();
 			dxRenderDeviceRender::Instance().ResourcesDestroyNecessaryTextures();
 			dxRenderDeviceRender::Instance().Resources->Evict();
 		}
-		dxRenderDeviceRender::Instance().Resources->Dump(false);
+		if (strstr(Core.Params, "-dump_resources"))
+			dxRenderDeviceRender::Instance().Resources->Dump(false);
 		//static int unload_counter = 0;
 		//Msg("The Level Unloaded.======================== %d", ++unload_counter);
 	}

@@ -1847,7 +1847,9 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 	}
 	else if (E == eDisconnect)
 	{
+		Device.SetFreezeDetectorLoading(true);
 		Device.FlushRenderThread();
+		Device.PumpLoadingMessages();
 		ls_header[0] = '\0';
 		ls_tip_number[0] = '\0';
 		ls_tip[0] = '\0';
@@ -1856,7 +1858,9 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 		{
 			Console->Hide();
 			g_pGameLevel->net_Stop();
+			Device.PumpLoadingMessages();
 			DEL_INSTANCE(g_pGameLevel);
+			Device.PumpLoadingMessages();
 			Console->Show();
 
 			if ((FALSE == Engine.Event.Peek("KERNEL:quit")) && (FALSE == Engine.Event.Peek("KERNEL:start")))
@@ -1867,6 +1871,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 		}
 		R_ASSERT(0 != g_pGamePersistent);
 		g_pGamePersistent->Disconnect();
+		Device.PumpLoadingMessages();
 	}
 	else if (E == eConsole)
 	{
@@ -1911,7 +1916,9 @@ extern ENGINE_API BOOL g_bootComplete = FALSE;
 
 void CApplication::LoadBegin()
 {
+	Device.SetFreezeDetectorLoading(true);
 	Device.FlushRenderThread();
+	Device.PumpLoadingMessages();
 	ll_dwReference++;
 	if (1 == ll_dwReference)
 	{
@@ -1971,6 +1978,7 @@ PROTECT_API void CApplication::LoadDraw()
 	PROF_EVENT(PROF_CAT(UI));
 
 	if (g_appLoaded) return;
+	Device.PumpLoadingMessages();
 	Device.dwFrame += 1;
 
 
