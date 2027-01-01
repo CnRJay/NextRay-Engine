@@ -239,10 +239,27 @@ void CRenderTarget::phase_combine()
 			// Native XeGTAO provides ambient occlusion (rt_ssfx_temp) and does NOT replace
 			// colored screen-space indirect light bounce (rt_ssfx_il / ATMOS_IL), so keep
 			// phase_ssfx_il() active whenever enabled by the shader pack.
+			// Only request the full-res rt_ssfx_prevPos copy when the compiled ssfx_il shader
+			// actually binds s_prev_pos (stock SSS24 does; Atmospherics 2.69 packs depth in alpha).
 			if (run_legacy_ssfx_il)
 			{
 				m_ssfx_il_cleared = false;
-				ssfx_PrevPos_Requiered = true;
+				bool ilUsesPrevPos = false;
+				if (s_ssfx_ao && s_ssfx_ao->E[3] && !s_ssfx_ao->E[3]->passes.empty() &&
+					s_ssfx_ao->E[3]->passes[0] && s_ssfx_ao->E[3]->passes[0]->T)
+				{
+					for (const auto& texEntry : *s_ssfx_ao->E[3]->passes[0]->T)
+					{
+						if (texEntry.second && texEntry.second->cName.c_str() &&
+							xr_strcmp(texEntry.second->cName.c_str(), r2_RT_ssfx_prevPos) == 0)
+						{
+							ilUsesPrevPos = true;
+							break;
+						}
+					}
+				}
+				if (ilUsesPrevPos)
+					ssfx_PrevPos_Requiered = true;
 				tm_beg(svp_stats::SEC_C_IL);
 				phase_ssfx_il(); // [SSFX] - New IL Phase
 				tm_end(svp_stats::SEC_C_IL);

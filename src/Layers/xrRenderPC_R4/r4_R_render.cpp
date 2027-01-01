@@ -1585,8 +1585,6 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 							Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0);
 						Target->m_ssfx_sss_ext_valid = ranNativeExt;
 						Target->m_ssfx_sss_ext_rendered = ranNativeExt;
-						if (ranNativeExt)
-							Target->m_ssfx_sss_used_this_frame = true;
 					}
 					else
 					{
