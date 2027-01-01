@@ -505,12 +505,12 @@ void CRenderTarget::phase_combine()
 	// and water refractions see the exact shadowed scene without ever baking terrain SSR puddles
 	// back into rt_Generic_temp ($user$generic_temp / s_rimage).
 	const bool want_night_contact = (ps_r4_native_graphics && ps_r4_native_contact_shadows && !svp_pass &&
-		m_native_gfx && m_native_gfx->HasDynamicContactShadowsThisFrame() && m_native_gfx->HasHiZThisFrame() && rt_Position);
+		m_native_gfx && m_native_gfx->HasDynamicContactShadowsThisFrame() && m_native_gfx->HasHiZThisFrame() && rt_Position && rt_Accumulator);
 	if (want_night_contact)
 	{
 		ID3D11RenderTargetView* targetRtv = RImplementation.o.dx10_msaa ? rt_Generic_0_r->pRT : rt_Generic_0->pRT;
 		m_native_gfx->ApplyNightContactShadowsToScene(targetRtv, rt_Position->pTexture->get_SRView(),
-			Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0);
+			rt_Accumulator->pTexture->get_SRView(), Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0);
 	}
 
 	// Copy pre-SSR scene into rt_Generic_temp ($user$generic_temp / s_rimage) for SSR and water.

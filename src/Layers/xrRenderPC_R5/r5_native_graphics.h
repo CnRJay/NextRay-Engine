@@ -42,6 +42,7 @@ public:
 		m_hizBuiltThisFrame = false;
 		m_gtaoBuiltThisFrame = false;
 		m_contactBuiltThisFrame = false;
+		m_contactUsedDynamicLight = false;
 		m_ssrBuiltThisFrame = false;
 	}
 	bool ConsumeCameraCut() { const bool cut = m_cameraCutThisFrame; m_cameraCutThisFrame = false; return cut; }
@@ -50,6 +51,7 @@ public:
 	bool HasHiZThisFrame() const { return m_hizBuiltThisFrame; }
 	bool HasGtaoThisFrame() const { return m_gtaoBuiltThisFrame; }
 	bool HasContactShadowsThisFrame() const { return m_contactBuiltThisFrame; }
+	bool HasDynamicContactShadowsThisFrame() const { return m_contactBuiltThisFrame && m_contactUsedDynamicLight; }
 	bool HasSsrThisFrame() const { return m_ssrBuiltThisFrame; }
 
 	// Tier 0 shared SRV bindings for downstream native compute passes
@@ -87,7 +89,7 @@ public:
 	void ExportExternalContactShadow(xrDX12::CDx12RenderTarget* dstRt, const xrDX12::NativePass::SSrvBind& srcBind, u32 width, u32 height);
 	void ApplyExternalContactShadowToAccumulator(xrDX12::CDx12RenderTarget* accumRt, const xrDX12::NativePass::SSrvBind& srcBind, u32 width, u32 height);
 	void ApplyNightContactShadowsToScene(xrDX12::CDx12RenderTarget* sceneRt, xrDX12::CDx12RenderTarget* posRt,
-		u32 width, u32 height);
+		xrDX12::CDx12RenderTarget* accumRt, u32 width, u32 height);
 
 	// Dim surfaces that see little sky (multiplicative blend onto scene)
 	void ApplyInteriorDarkness(xrDX12::CDx12RenderTarget* sceneRt, xrDX12::CDx12RenderTarget* posRt,
@@ -235,6 +237,7 @@ private:
 	bool m_hizBuiltThisFrame = false;
 	bool m_gtaoBuiltThisFrame = false;
 	bool m_contactBuiltThisFrame = false;
+	bool m_contactUsedDynamicLight = false;
 	bool m_ssrBuiltThisFrame = false;
 	bool m_prevViewProjValid = false;
 	bool m_historyValid = false;

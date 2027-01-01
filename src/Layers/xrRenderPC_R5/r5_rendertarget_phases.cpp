@@ -2114,14 +2114,13 @@ void CRenderTarget::phase_combine()
 	if (!dxr_gi_replaced_ambient && ps_r4_native_graphics && ps_r4_native_interior_darkness > 0.0f && !_menu_pp && hasHiZ)
 		m_native_gfx->ApplyInteriorDarkness(gen0Rt, posRt, accRt, Width, Height);
 
-	// 2c. Night / underground dominant dynamic-light contact shadow grounding (before pre-SSR snapshot)
+	// 2c. Night / dusk / underground dominant dynamic-light contact shadow grounding (before pre-SSR snapshot)
 	// Mutually exclusive with DXR dynamic light shadows to prevent double-darkening dynamic lights
 	if (!_menu_pp && !svp_pass && ps_r4_native_graphics && ps_r4_native_contact_shadows &&
-		hasHiZ && gen0Rt && posRt && m_native_gfx->HasContactShadowsThisFrame() &&
-		!m_native_gfx->GetViewContext().sunActive &&
+		hasHiZ && gen0Rt && posRt && accRt && m_native_gfx->HasDynamicContactShadowsThisFrame() &&
 		!CDxrManagerDX12::Instance().HasDynLightsThisFrame())
 	{
-		m_native_gfx->ApplyNightContactShadowsToScene(gen0Rt, posRt, Width, Height);
+		m_native_gfx->ApplyNightContactShadowsToScene(gen0Rt, posRt, accRt, Width, Height);
 	}
 
 	// Copy pre-SSR scene snapshot to rt_Generic_temp for SSR and water refraction (matches stock

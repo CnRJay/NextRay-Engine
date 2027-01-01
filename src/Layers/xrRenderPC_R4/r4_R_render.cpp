@@ -1522,8 +1522,18 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 						native_contact_handled = true;
 						if (RImplementation.o.ssfx_sss && Target->rt_ssfx_sss)
 						{
-							Target->m_native_gfx->ExportContactShadows(Target->rt_ssfx_sss->pRT,
-								Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight);
+							if (Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
+							{
+								// Dynamic-light mode applies via ApplyNightContactShadowsToScene; keep rt_ssfx_sss neutral white
+								// so dim dusk/moonlight sun accumulation never samples campfire-direction contact shadows.
+								FLOAT WhiteRGBA[4] = { 1.f, 1.f, 1.f, 1.f };
+								HW.pContext->ClearRenderTargetView(Target->rt_ssfx_sss->pRT, WhiteRGBA);
+							}
+							else
+							{
+								Target->m_native_gfx->ExportContactShadows(Target->rt_ssfx_sss->pRT,
+									Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight);
+							}
 						}
 					}
 				}
@@ -1619,12 +1629,16 @@ void CRender::renderSceneLighting(BOOL bSUN, bool svp, bool preExtracted)
 		// Standalone Hi-Z Contact Shadow apply onto direct sun accumulator when no shader pass reads rt_ssfx_sss
 		if (ps_r4_native_graphics && ps_r4_native_contact_shadows && !RImplementation.o.ssfx_sss)
 		{
-			if (TargetMain && TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasContactShadowsThisFrame() && TargetMain->rt_Accumulator)
+			if (TargetMain && TargetMain->m_native_gfx &&
+				TargetMain->m_native_gfx->HasContactShadowsThisFrame() &&
+				!TargetMain->m_native_gfx->HasDynamicContactShadowsThisFrame() && TargetMain->rt_Accumulator)
 			{
 				TargetMain->m_native_gfx->ApplyContactShadowsToAccumulator(TargetMain->rt_Accumulator->pRT,
 					TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight());
 			}
-			if (svp && TargetSVP && TargetSVP->m_native_gfx && TargetSVP->m_native_gfx->HasContactShadowsThisFrame() && TargetSVP->rt_Accumulator)
+			if (svp && TargetSVP && TargetSVP->m_native_gfx &&
+				TargetSVP->m_native_gfx->HasContactShadowsThisFrame() &&
+				!TargetSVP->m_native_gfx->HasDynamicContactShadowsThisFrame() && TargetSVP->rt_Accumulator)
 			{
 				TargetSVP->m_native_gfx->ApplyContactShadowsToAccumulator(TargetSVP->rt_Accumulator->pRT,
 					TargetSVP->m_native_gfx->GetWidth(), TargetSVP->m_native_gfx->GetHeight());

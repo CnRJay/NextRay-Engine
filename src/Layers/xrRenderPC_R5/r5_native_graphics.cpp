@@ -804,7 +804,7 @@ void CNativeGraphics::ConsiderDynamicLightList(const xr_vector<light*>& list, fl
 		const Fvector& lPos = L->rt_position();
 		const Fcolor& lCol = L->rt_color();
 		const float dSq = camPos.distance_to_sqr(lPos);
-		const float maxR = _min(lRange * 1.15f, 16.0f);
+		const float maxR = _min(lRange * 1.4f, 26.0f);
 		if (dSq > maxR * maxR)
 			continue;
 		const float lum = lCol.r * 0.3f + lCol.g * 0.59f + lCol.b * 0.11f;
@@ -828,6 +828,7 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 {
 	PIX_EVENT(NATIVE_CONTACT_SHADOWS);
 	m_contactBuiltThisFrame = false;
+	m_contactUsedDynamicLight = false;
 
 	if (!ps_r4_native_graphics || !ps_r4_native_contact_shadows || !m_hizBuiltThisFrame || !posRt)
 		return;
@@ -838,7 +839,7 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 	{
 		light* sun = static_cast<light*>(RImplementation.Lights.sun_adapted._get());
 		const float lum = sun->color.r * 0.3f + sun->color.g * 0.59f + sun->color.b * 0.11f;
-		if (lum > 0.002f)
+		if (lum > 0.035f)
 		{
 			Device.m_rt_view.mView.transform_dir(sunDirView, sun->direction);
 			sunDirView.normalize_safe();
@@ -883,6 +884,7 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 		? clampr(worldProj11 / hudProj11, 0.15f, 4.0f) : 1.0f;
 
 	const float contactTemporal = (m_contactHistoryValid && !isSVP) ? 0.35f : 0.0f;
+	m_contactUsedDynamicLight = (sunActive > 1.5f);
 	m_cbData.vSunDirView.set(sunDirView.x, sunDirView.y, sunDirView.z, sunActive);
 	m_cbData.vGtaoExtra.z = contactTemporal;
 	m_cbData.vGtaoExtra.w = float(m_frameCounter & 63u);
@@ -1117,13 +1119,14 @@ void CNativeGraphics::ApplyExternalContactShadowToAccumulator(CDx12RenderTarget*
 	DrawFullscreenApply(accumRt, srcBind, SSrvBind::Null(), SSrvBind::Null(), SSrvBind::Null(), width, height, 3, EBlendMode::Multiply);
 }
 
-void CNativeGraphics::ApplyNightContactShadowsToScene(CDx12RenderTarget* sceneRt, CDx12RenderTarget* posRt, u32 width, u32 height)
+void CNativeGraphics::ApplyNightContactShadowsToScene(CDx12RenderTarget* sceneRt, CDx12RenderTarget* posRt,
+	CDx12RenderTarget* accumRt, u32 width, u32 height)
 {
 	PIX_EVENT(NATIVE_NIGHT_CONTACT_APPLY);
-	if (!m_contactBuiltThisFrame || !sceneRt || !posRt)
+	if (!m_contactBuiltThisFrame || !sceneRt || !posRt || !accumRt)
 		return;
 	DrawFullscreenApply(sceneRt, SSrvBind::FromTex2D(m_contactResolvedTex[m_contactCurrentIdx]),
-		SSrvBind::FromRT(posRt), SSrvBind::Null(), SSrvBind::Null(), width, height, 4, EBlendMode::Multiply);
+		SSrvBind::FromRT(posRt), SSrvBind::Null(), SSrvBind::FromRT(accumRt), width, height, 4, EBlendMode::Multiply);
 }
 
 void CNativeGraphics::ApplyInteriorDarkness(CDx12RenderTarget* sceneRt, CDx12RenderTarget* posRt,

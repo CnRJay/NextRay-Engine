@@ -69,21 +69,25 @@ float4 main(PSIn i) : SV_Target
         return float4(s, s, min(s, 254.0f / 255.0f), 1.0f);
     }
 
-    // Mode 4: Night / Underground dominant dynamic-light contact shadow grounding (multiplicative blend onto scene)
+    // Mode 4: Night / Dusk / Underground dominant dynamic-light contact shadow grounding (multiplicative blend onto scene)
     if (mode == 4)
     {
         int2 pix = int2(i.pos.xy);
 #ifdef USE_MSAA
         float viewZ = g_Position.Load(pix, 0).z;
+        float3 accum = g_Accumulator.Load(pix, 0).rgb;
 #else
         float viewZ = g_Position.Load(int3(pix, 0)).z;
+        float3 accum = g_Accumulator.Load(int3(pix, 0)).rgb;
 #endif
-        if (viewZ <= 0.001f || viewZ >= 16.0f)
+        if (viewZ <= 0.001f || viewZ >= 28.0f)
             return float4(1.0f, 1.0f, 1.0f, 1.0f);
 
         float dynContact = saturate(g_SourceTex.SampleLevel(g_SmpLinear, i.uv, 0.0f).r);
-        float dynFade = 1.0f - smoothstep(8.0f, 15.0f, viewZ);
-        float s = lerp(1.0f, lerp(0.88f, 1.0f, dynContact), dynFade);
+        float dynFade = 1.0f - smoothstep(16.0f, 28.0f, viewZ);
+        float directLum = dot(max(accum, 0.0f), float3(0.3f, 0.59f, 0.11f));
+        float litWeight = smoothstep(0.01f, 0.14f, directLum);
+        float s = lerp(1.0f, lerp(0.60f, 1.0f, dynContact), dynFade * litWeight);
         return float4(s, s, s, 1.0f);
     }
 

@@ -952,14 +952,18 @@ void CRender::RenderSubmit()
 					CDxrManagerDX12::Instance().GetShadowSrvBind(),
 					TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight());
 			}
-			else if (ps_r4_native_contact_shadows && TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasContactShadowsThisFrame() &&
+			else if (ps_r4_native_contact_shadows && TargetMain->m_native_gfx &&
+				TargetMain->m_native_gfx->HasContactShadowsThisFrame() &&
+				!TargetMain->m_native_gfx->HasDynamicContactShadowsThisFrame() &&
 				TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface)
 			{
 				TargetMain->m_native_gfx->ApplyContactShadowsToAccumulator(
 					TargetMain->rt_Accumulator->pSurface->renderTarget,
 					TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight());
 			}
-			if (ps_r4_native_contact_shadows && svp && TargetSVP && TargetSVP->m_native_gfx && TargetSVP->m_native_gfx->HasContactShadowsThisFrame() &&
+			if (ps_r4_native_contact_shadows && svp && TargetSVP && TargetSVP->m_native_gfx &&
+				TargetSVP->m_native_gfx->HasContactShadowsThisFrame() &&
+				!TargetSVP->m_native_gfx->HasDynamicContactShadowsThisFrame() &&
 				TargetSVP->rt_Accumulator && TargetSVP->rt_Accumulator->pSurface)
 			{
 				TargetSVP->m_native_gfx->ApplyContactShadowsToAccumulator(
@@ -1725,6 +1729,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				Target->m_native_wind->Update(Target->m_native_gfx->GetViewContext(), ps_r5_async_compute != 0);
 
 			const bool sunActive = ps_r2_ls_flags.test(R2FLAG_SUN) && Lights.sun_adapted != nullptr;
+			float sunLum = 0.0f;
+			if (sunActive)
+			{
+				const light* sun = static_cast<const light*>(Lights.sun_adapted._get());
+				sunLum = sun->color.r * 0.3f + sun->color.g * 0.59f + sun->color.b * 0.11f;
+			}
+			const bool sunLit = sunActive && (sunLum > 0.035f);
 			const bool anyDxrWanted = (!svp_pass && ps_r5_dxr && Target->m_native_gfx->HasHiZThisFrame() &&
 				CDxrManagerDX12::Instance().IsReady());
 			bool dxrPrepared = false;
@@ -1737,10 +1748,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 					CDxrManagerDX12::Instance().UpdateDynamicTLAS(s_frameDxrDynInsts, Device.m_rt_view.dwFrame);
 				}
 			}
-			const bool wantDxrShadows = (dxrPrepared && allow_contact_vp && sunActive && ps_r5_dxr_shadows);
+			const bool wantDxrShadows = (dxrPrepared && allow_contact_vp && Target->m_native_gfx->GetViewContext().sunActive && ps_r5_dxr_shadows);
 			const bool wantDxrAo = (dxrPrepared && ps_r5_dxr_ao);
-			// Skip night screen-space contact shadows when DXR dynamic light shadows handle dynamic lights
-			const bool skipNightContactForDxr = (!sunActive && dxrPrepared && ps_r5_dxr_dyn_lights);
+			// Skip night/dusk screen-space contact shadows when DXR dynamic light shadows handle dynamic lights
+			const bool skipNightContactForDxr = (!sunLit && dxrPrepared && ps_r5_dxr_dyn_lights);
 			const Fmatrix prevVP = Target->m_native_gfx->GetPrevViewProj();
 			const bool prevValid = Target->m_native_gfx->HasPrevHiZ();
 			const bool dlssRRActive = (ps_r4_upscaler == 2 && ps_r5_dlss_rr > 0 &&
@@ -1782,16 +1793,21 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				if (wantDxrShadows)
 				{
 					xrDX12::NativePass::SSrvBind contactBind = xrDX12::NativePass::SSrvBind::Null();
-					if (ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
+					if (!skipNightContactForDxr && ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
 					{
 						Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
-						if (Target->m_native_gfx->HasContactShadowsThisFrame())
+						if (Target->m_native_gfx->HasContactShadowsThisFrame() &&
+							!Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
 							contactBind = Target->m_native_gfx->GetContactShadowSrvBind();
 					}
 					if (CDxrManagerDX12::Instance().DispatchRayTracedShadows(
 						posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
 						Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive,
 						Target->Width, Target->Height, contactBind))
+					{
+						native_contact_handled = true;
+					}
+					else if (Target->m_native_gfx->HasContactShadowsThisFrame())
 					{
 						native_contact_handled = true;
 					}
@@ -1818,16 +1834,21 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				if (wantDxrShadows)
 				{
 					xrDX12::NativePass::SSrvBind contactBind = xrDX12::NativePass::SSrvBind::Null();
-					if (ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
+					if (!skipNightContactForDxr && ps_r4_native_contact_shadows && Target->m_native_gfx->HasHiZThisFrame())
 					{
 						Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
-						if (Target->m_native_gfx->HasContactShadowsThisFrame())
+						if (Target->m_native_gfx->HasContactShadowsThisFrame() &&
+							!Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
 							contactBind = Target->m_native_gfx->GetContactShadowSrvBind();
 					}
 					if (CDxrManagerDX12::Instance().DispatchRayTracedShadows(
 						posRt, mvRt, Target->m_native_gfx->GetSTBNTex(),
 						Target->m_native_gfx->GetViewContext(), prevVP, prevValid, dlssRRActive,
 						Target->Width, Target->Height, contactBind))
+					{
+						native_contact_handled = true;
+					}
+					else if (Target->m_native_gfx->HasContactShadowsThisFrame())
 					{
 						native_contact_handled = true;
 					}
@@ -1849,6 +1870,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 						Target->rt_ssfx_sss->pSurface->renderTarget,
 						CDxrManagerDX12::Instance().GetShadowSrvBind(),
 						Target->Width, Target->Height);
+				}
+				else if (Target->m_native_gfx->HasDynamicContactShadowsThisFrame())
+				{
+					Target->clear_rt_neutral(Target->rt_ssfx_sss, 1.0f, 1.0f, 1.0f, 1.0f);
 				}
 				else if (Target->m_native_gfx->HasContactShadowsThisFrame())
 				{

@@ -80,9 +80,9 @@ public:
 	// Standalone multiplicative apply of contact shadows directly onto the direct sun accumulator
 	void ApplyContactShadowsToAccumulator(ID3D11RenderTargetView* accumRtv, u32 width, u32 height);
 
-	// Night / Underground dominant dynamic-light contact shadow grounding (multiplicative blend onto scene)
+	// Night / Dusk / Underground dominant dynamic-light contact shadow grounding (multiplicative blend onto scene)
 	void ApplyNightContactShadowsToScene(ID3D11RenderTargetView* sceneRtv, ID3D11ShaderResourceView* posSrv,
-		u32 width, u32 height, bool msaa);
+		ID3D11ShaderResourceView* accumSrv, u32 width, u32 height, bool msaa);
 
 	// Dim surfaces that see little sky (multiplicative blend onto scene)
 	void ApplyInteriorDarkness(ID3D11RenderTargetView* sceneRtv, ID3D11ShaderResourceView* posSrv,

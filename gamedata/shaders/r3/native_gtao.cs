@@ -72,7 +72,7 @@ void main(uint3 id : SV_DispatchThreadID)
         viewNormal = normalize(viewNormal - viewVec * (nDotV - 0.05f));
 
     // World-space radius adapts tightly on HUD weapons/hands and keeps grounded self-occlusion on grass/bushes
-    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.45f : vGtaoParams.x);
+    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.68f : vGtaoParams.x);
     float projScale = 0.5f * (abs(vProjParams.y) / hs) * vScreenParams.y;
     float screenRadiusPx = (worldRadius * projScale) / max(viewZ, 0.15f);
 
@@ -245,10 +245,10 @@ void main(uint3 id : SV_DispatchThreadID)
     // Smooth distance fadeout near maxDist so AO never pops out
     float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
     // Physically grounded AO depth matching SSS/Atmospherics contrast without crushing shaded walls or foliage to black.
-    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.50f : 1.00f));
+    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 0.80f : 1.08f));
     visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
     float minOcc = clamp(vMisc.w, 0.14f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.42f) : minOcc);
+    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.28f) : minOcc);
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = saturate(visibility);

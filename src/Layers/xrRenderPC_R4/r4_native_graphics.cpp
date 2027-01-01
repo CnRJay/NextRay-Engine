@@ -1226,7 +1226,7 @@ void CNativeGraphics::ConsiderDynamicLightList(const xr_vector<light*>& list, fl
 		const Fvector& lPos = L->rt_position();
 		const Fcolor& lCol = L->rt_color();
 		const float dSq = camPos.distance_to_sqr(lPos);
-		const float maxR = _min(lRange * 1.15f, 16.0f);
+		const float maxR = _min(lRange * 1.4f, 26.0f);
 		if (dSq > maxR * maxR)
 			continue;
 		const float lum = lCol.r * 0.3f + lCol.g * 0.59f + lCol.b * 0.11f;
@@ -1263,7 +1263,7 @@ void CNativeGraphics::DispatchContactShadows(ID3D11ShaderResourceView* posSrv, I
 	{
 		light* sun = (light*)RImplementation.Lights.sun_adapted._get();
 		const float lum = sun->color.r * 0.3f + sun->color.g * 0.59f + sun->color.b * 0.11f;
-		if (lum > 0.002f)
+		if (lum > 0.035f)
 		{
 			Device.m_rt_view.mView.transform_dir(sunDirView, sun->direction);
 			sunDirView.normalize_safe();
@@ -1541,12 +1541,12 @@ void CNativeGraphics::ApplyContactShadowsToAccumulator(ID3D11RenderTargetView* a
 }
 
 void CNativeGraphics::ApplyNightContactShadowsToScene(ID3D11RenderTargetView* sceneRtv, ID3D11ShaderResourceView* posSrv,
-	u32 width, u32 height, bool msaa)
+	ID3D11ShaderResourceView* accumSrv, u32 width, u32 height, bool msaa)
 {
-	if (!m_contactBuiltThisFrame || !sceneRtv || !posSrv)
+	if (!m_contactBuiltThisFrame || !sceneRtv || !posSrv || !accumSrv)
 		return;
 	PIX_EVENT(NATIVE_NIGHT_CONTACT_APPLY);
-	DrawFullscreenApply(sceneRtv, m_contactResolvedSrv[m_contactCurrentIdx], posSrv, nullptr, nullptr, width, height, 4, 1, msaa);
+	DrawFullscreenApply(sceneRtv, m_contactResolvedSrv[m_contactCurrentIdx], posSrv, nullptr, accumSrv, width, height, 4, 1, msaa);
 }
 
 void CNativeGraphics::ApplyInteriorDarkness(ID3D11RenderTargetView* sceneRtv, ID3D11ShaderResourceView* posSrv,
