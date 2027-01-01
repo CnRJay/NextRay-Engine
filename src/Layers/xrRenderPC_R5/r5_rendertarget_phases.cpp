@@ -1859,8 +1859,9 @@ void CRenderTarget::phase_combine()
 		const bool use_dxr_gi = (!svp_pass && dxr_gi_enabled && hasHiZ && posRt && colRt && accRt &&
 			m_native_gfx->GetSTBNTex() && m_native_gfx->GetHiZTex());
 		const bool run_legacy_ssfx_ao = (!use_dxr_ao && !use_native_gtao && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f && s_ssfx_ao);
-		const bool run_legacy_ssfx_il = (!use_dxr_gi && !(svp_pass && dxr_gi_enabled) && RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.0f && s_ssfx_ao);
-		if (run_legacy_ssfx_ao || run_legacy_ssfx_il)
+		// combine_1.ps binds r2_RT_ssfx_temp2 as ssfx_il whenever o.ssfx_il is active (even under DXR GI or
+		// ps_ssfx_il.y <= 0), and water blur / SSR / SSS overwrite rt_ssfx_temp2 later in the frame.
+		if (run_legacy_ssfx_ao || RImplementation.o.ssfx_il)
 			clear_rt_neutral(rt_ssfx_temp2, 0.0f, 0.0f, 0.0f, 1.0f);
 
 		bool ao_wrote_ssfx_temp = false;
@@ -1869,7 +1870,7 @@ void CRenderTarget::phase_combine()
 			const auto dxrAoBind = CDxrManagerDX12::Instance().GetAoSrvBind();
 			if (RImplementation.o.ssfx_ao)
 			{
-				if (auto* t = rtPtr(rt_ssfx_temp))
+				if (auto* t = rtPtr(rt_ssfx_temp); t && dxrAoBind.srv.IsValid())
 				{
 					m_native_gfx->ExportExternalAO(t, dxrAoBind, Width, Height);
 					ao_wrote_ssfx_temp = true;

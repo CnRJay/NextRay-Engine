@@ -190,7 +190,9 @@ void CRenderTarget::phase_combine()
 			PIX_EVENT(ambient_and_indirect);
 			const bool run_legacy_ssfx_ao = (!use_native_gtao && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0);
 			const bool run_legacy_ssfx_il = (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0);
-			if (run_legacy_ssfx_ao || run_legacy_ssfx_il)
+			// combine_1.ps binds r2_RT_ssfx_temp2 as ssfx_il whenever o.ssfx_il is active, and later passes
+			// (water blur / SSR / SSS) reuse rt_ssfx_temp2 as scratch, so clear it whenever o.ssfx_il or legacy AO is active.
+			if ((run_legacy_ssfx_ao || RImplementation.o.ssfx_il) && rt_ssfx_temp2)
 				HW.pContext->ClearRenderTargetView(rt_ssfx_temp2->pRT, ColorRGBA);
 
 			bool gtao_wrote_ssfx_temp = false;
