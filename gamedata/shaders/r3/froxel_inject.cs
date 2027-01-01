@@ -40,7 +40,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // Heavy storms create genuine atmospheric downpour haze and rolling visibility squalls,
     // while crystal-clear mornings stay clean instead of adding a milky veil over combine_1's distance fog.
     float rainExtinction = rainRaw * 0.0014f + rainRaw * rainRaw * 0.0085f;
-    float baseExtinction = (0.00010f + weatherFogRate * 0.32f + rainExtinction) * vFogColor.w * fogScatterHook;
+    float baseExtinction = (0.00008f + weatherFogRate * 0.20f + rainExtinction) * vFogColor.w * fogScatterHook;
 
     // Height-stratified valley & swamp mist (world elevation + camera-relative ground hug)
     float relHeight = worldPos.y - (vCameraPos.y - 1.6f);
@@ -96,25 +96,40 @@ void main(uint3 id : SV_DispatchThreadID)
             if (maxC < 0.08f)
                 continue;
 
-            // 1. Warm orange/red fire light -> rising wind-bent 3D volumetric campfire smoke plume above flames
+            // 1. Warm orange/red fire light -> rising wind-bent 3D volumetric campfire smoke plume + warm ground haze
             bool isWarmFire = (lc.r > lc.g * 1.18f && lc.r > lc.b * 1.65f);
-            if (isWarmFire && d.y > 0.85f && d.y < 6.0f)
+            if (isWarmFire)
             {
-                float hNorm = saturate((d.y - 0.85f) / 5.15f);
-                // Plume widens and bends smoothly downwind as it rises
-                float2 windDriftXZ = (vWindAndJitter.xy * clamp(vHemiColor.w * 0.12f, 0.15f, 1.2f) + localWindBend * 0.55f) * (hNorm * 1.85f);
-                float2 relXZ = d.xz - windDriftXZ;
-                float plumeRad = lerp(0.40f, 1.85f, hNorm);
-                float radial = 1.0f - saturate(length(relXZ) / plumeRad);
-                if (radial > 0.01f)
+                if (d.y > 0.85f && d.y < 6.0f)
                 {
-                    float billow = Fbm3D(worldPos * 0.75f - float3(vWindAndJitter.x * 0.4f, tSec * 0.85f, vWindAndJitter.y * 0.4f));
-                    float vertEnv = smoothstep(0.0f, 0.24f, hNorm) * (1.0f - smoothstep(0.42f, 1.0f, hNorm));
-                    float plume = radial * radial * vertEnv * smoothstep(0.32f, 0.84f, billow);
-                    float addE = plume * 0.013f * min(vFogColor.w, 1.8f);
-                    localExt += addE;
-                    localTint += float3(0.86f, 0.87f, 0.90f) * addE;
-                    tintWeight += addE;
+                    float hNorm = saturate((d.y - 0.85f) / 5.15f);
+                    // Plume widens and bends smoothly downwind as it rises
+                    float2 windDriftXZ = (vWindAndJitter.xy * clamp(vHemiColor.w * 0.12f, 0.15f, 1.2f) + localWindBend * 0.55f) * (hNorm * 1.85f);
+                    float2 relXZ = d.xz - windDriftXZ;
+                    float plumeRad = lerp(0.40f, 1.85f, hNorm);
+                    float radial = 1.0f - saturate(length(relXZ) / plumeRad);
+                    if (radial > 0.01f)
+                    {
+                        float billow = Fbm3D(worldPos * 0.75f - float3(vWindAndJitter.x * 0.4f, tSec * 0.85f, vWindAndJitter.y * 0.4f));
+                        float vertEnv = smoothstep(0.0f, 0.24f, hNorm) * (1.0f - smoothstep(0.42f, 1.0f, hNorm));
+                        float plume = radial * radial * vertEnv * smoothstep(0.32f, 0.84f, billow);
+                        float addE = plume * 0.014f * min(vFogColor.w, 1.8f);
+                        localExt += addE;
+                        localTint += float3(0.92f, 0.84f, 0.76f) * addE;
+                        tintWeight += addE;
+                    }
+                }
+                // Warm low-lying atmospheric mist pocket around the campfire so firelight glows into nearby air
+                float hazeRad = clamp(range * 0.48f, 1.8f, 4.8f);
+                float hazeDist = length(d * float3(1.0f, 1.35f, 1.0f));
+                if (hazeDist < hazeRad)
+                {
+                    float falloff = 1.0f - saturate(hazeDist / hazeRad);
+                    float drift = Fbm3D(worldPos * 0.35f - float3(vWindAndJitter.x * 0.25f, tSec * 0.25f, vWindAndJitter.y * 0.25f));
+                    float addH = falloff * falloff * lerp(0.55f, 1.15f, drift) * 0.010f * min(vFogColor.w, 1.8f);
+                    localExt += addH;
+                    localTint += float3(1.0f, 0.86f, 0.72f) * addH;
+                    tintWeight += addH;
                 }
             }
             // 2. Vivid cyan/green/violet anomaly light -> swirling localized 3D anomaly mist pocket

@@ -28,7 +28,8 @@ public:
 
 	void AccumulateShadowedSpots(const xr_vector<light*>& spots, xrDX12::CDx12RenderTarget* atlasRt);
 
-	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots);
+	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots,
+		const xr_vector<light*>* shadowed = nullptr);
 
 	void DispatchVolumePasses(
 		const xrDX12::NativePass::SSrvBind& windFieldSrv = xrDX12::NativePass::SSrvBind::Null(),
@@ -80,6 +81,12 @@ private:
 		Fvector4 spotParams;
 	};
 
+	struct SScoredFroxelLight
+	{
+		float score;
+		SFroxelLightGPU gpu;
+	};
+
 	struct SFroxelShadowSpotGPU
 	{
 		Fmatrix  mWorldToShadow;
@@ -107,7 +114,7 @@ private:
 	Fmatrix m_prevViewProj = Fidentity;
 	Fvector m_prevCamPos{ 0.f, 0.f, 0.f };
 	SFroxelFrameCB m_cbData{};
-	xr_vector<SFroxelLightGPU> m_collectedLights;
+	xr_vector<SScoredFroxelLight> m_collectedLights;
 
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csSunShadow;
 	std::unique_ptr<xrDX12::CDx12ShaderModule> m_csSpotShadow;

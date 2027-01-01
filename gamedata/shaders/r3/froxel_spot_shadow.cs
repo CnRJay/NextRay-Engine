@@ -37,8 +37,19 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 lightToFroxel = toFroxel / dist;
 
         float spotCos = dot(lightToFroxel, L.dirCone.xyz);
-        if (spotCos <= L.dirCone.w)
+        bool isOmniFace = (L.dirCone.w <= -1.5f);
+        if (isOmniFace)
+        {
+            // Partition the 360-degree sphere cleanly across the 6 OMNIPART cube faces by dominant axis
+            // so shadowed campfires/anomalies glow seamlessly without spotlight cone cutouts or seam doubling.
+            float maxAxis = max(abs(lightToFroxel.x), max(abs(lightToFroxel.y), abs(lightToFroxel.z)));
+            if (spotCos < maxAxis - 1e-5f)
+                continue;
+        }
+        else if (spotCos <= L.dirCone.w)
+        {
             continue;
+        }
 
         float4 shadowCoord = mul(float4(worldPos, 1.0f), L.mWorldToShadow);
         if (shadowCoord.w <= 1e-4f)
@@ -59,16 +70,24 @@ void main(uint3 id : SV_DispatchThreadID)
         if (vis <= 0.001f)
             continue;
 
-        float coneAtten = saturate((spotCos - L.dirCone.w) / max(1.0f - L.dirCone.w, 1e-3f));
-        coneAtten = smoothstep(0.0f, 1.0f, coneAtten);
-
         // Smooth physical inverse-square falloff with range windowing
         float window = saturate(1.0f - normDistSq * normDistSq);
-        float distAtten = (window * window) / (1.0f + distSq * 0.35f);
+        if (isOmniFace)
+        {
+            float distAtten = (window * window) / (1.0f + distSq * 0.20f);
+            float phase = lerp(1.0f / (4.0f * FROXEL_PI), PhaseHG(dot(-viewDir, lightToFroxel), 0.35f), 0.45f);
+            accum += L.colorVol.rgb * (vis * distAtten * phase * 3.2f);
+        }
+        else
+        {
+            float coneAtten = saturate((spotCos - L.dirCone.w) / max(1.0f - L.dirCone.w, 1e-3f));
+            coneAtten = smoothstep(0.0f, 1.0f, coneAtten);
+            float distAtten = (window * window) / (1.0f + distSq * 0.35f);
 
-        // Dual-direction scattering along beam direction (oncoming glare + player headlamp cone)
-        float phase = PhaseSpotDual(viewDir, lightToFroxel, g);
-        accum += L.colorVol.rgb * (vis * coneAtten * distAtten * phase * 2.2f);
+            // Dual-direction scattering along beam direction (oncoming glare + player headlamp cone)
+            float phase = PhaseSpotDual(viewDir, lightToFroxel, g);
+            accum += L.colorVol.rgb * (vis * coneAtten * distAtten * phase * 2.2f);
+        }
     }
 
     if (any(accum > 0.0f))

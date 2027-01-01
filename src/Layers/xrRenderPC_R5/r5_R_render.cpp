@@ -3241,6 +3241,8 @@ void CRender::render_lights(light_Package& LP)
 					TargetMain->rt_smap_depth->pSurface && TargetMain->rt_smap_depth->pSurface->renderTarget)
 				{
 					TargetMain->m_froxels->AccumulateShadowedSpots(batchLights, TargetMain->rt_smap_depth->pSurface->renderTarget);
+					static const xr_vector<light*> kEmptyLights;
+					TargetMain->m_froxels->CollectDynamicLights(kEmptyLights, kEmptyLights, &batchLights);
 				}
 
 				for (light* L : batchLights)

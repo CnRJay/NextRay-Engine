@@ -26,7 +26,9 @@ public:
 	void AccumulateShadowedSpots(const xr_vector<light*>& spots, ID3D11ShaderResourceView* atlasSrv);
 
 	// Collect dynamic point and unshadowed spot lights for volumetric scattering in the lighting compute pass.
-	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots);
+	// Optional shadowed list injects deduplicated OMNIPART fires/anomalies for 3D smoke plumes & mist density only.
+	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots,
+		const xr_vector<light*>* shadowed = nullptr);
 
 	// Execute media injection -> unified lighting + temporal reprojection -> front-to-back transmittance integration.
 	void DispatchVolumePasses(ID3D11ShaderResourceView* windFieldSrv = nullptr,
@@ -76,6 +78,12 @@ private:
 		Fvector4 spotParams;
 	};
 
+	struct SScoredFroxelLight
+	{
+		float score;
+		SFroxelLightGPU gpu;
+	};
+
 	struct SFroxelShadowSpotGPU
 	{
 		Fmatrix mWorldToShadow;
@@ -106,7 +114,7 @@ private:
 	Fmatrix m_prevViewProj = Fidentity;
 	Fvector m_prevCamPos{ 0.f, 0.f, 0.f };
 	SFroxelFrameCB m_cbData{};
-	xr_vector<SFroxelLightGPU> m_collectedLights;
+	xr_vector<SScoredFroxelLight> m_collectedLights;
 
 	// Shaders
 	ID3D11ComputeShader* m_csSunShadow = nullptr;

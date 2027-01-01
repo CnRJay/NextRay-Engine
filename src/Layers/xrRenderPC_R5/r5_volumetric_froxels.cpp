@@ -270,7 +270,10 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		const float lRange = L->rt_range();
 		if (camPos.distance_to(lPos) > maxRange + lRange) continue;
 
-		const float volScale = L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.4f, 0.25f, 3.0f) : 0.32f;
+		const bool isOmni = (L->flags.type == IRender_Light::OMNIPART);
+		const float volScale = isOmni
+			? (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.6f, 0.65f, 3.2f) : 0.95f)
+			: (L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.4f, 0.25f, 3.0f) : 0.32f);
 		const float lod = L->get_LOD();
 		if (lod <= 0.01f) continue;
 
@@ -296,7 +299,7 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		dst.colorVol.set(lCol.r * volScale * lod, lCol.g * volScale * lod, lCol.b * volScale * lod, effRange);
 		Fvector dir = L->rt_direction();
 		dir.normalize_safe();
-		dst.dirCone.set(dir.x, dir.y, dir.z, _cos(L->rt_cone() * 0.5f));
+		dst.dirCone.set(dir.x, dir.y, dir.z, isOmni ? -2.0f : _cos(L->rt_cone() * 0.5f));
 		dst.atlasBounds.set(view_sx + fTexelOffs, view_sy + fTexelOffs,
 			view_sx + view_dim - fTexelOffs, view_sy + view_dim - fTexelOffs);
 	}
@@ -318,19 +321,16 @@ void CVolumetricFroxels::AccumulateShadowedSpots(const xr_vector<light*>& spots,
 		(m_gridW + 7u) / 8u, (m_gridH + 7u) / 8u, (m_gridD + 3u) / 4u);
 }
 
-void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots)
+void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots,
+	const xr_vector<light*>* shadowed)
 {
 	if (!m_frameActive)
 		return;
 
-	struct ScoredLight { float score; SFroxelLightGPU gpu; };
-	xr_vector<ScoredLight> candidates;
-	candidates.reserve(points.size() + spots.size());
-
 	const Fvector& camPos = Device.m_rt_view.vCameraPosition;
 	const float maxRange = m_cbData.vCameraDir.w;
 
-	auto addLight = [&](light* L, bool isSpot)
+	auto addLight = [&](light* L, bool isSpot, bool mediaOnly)
 	{
 		if (!L || L->flags.bHudMode) return;
 		const float r = L->rt_range();
@@ -345,8 +345,8 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 		if (lum <= 0.01f) return;
 
 		const float volScale = L->flags.bVolumetric ? clampr(L->m_volumetric_intensity * 1.2f, 0.3f, 2.5f) : (isSpot ? 0.55f : 0.45f);
-		ScoredLight item;
-		item.score = (lum * r * volScale) / (1.0f + distSq * 0.04f);
+		SScoredFroxelLight item;
+		item.score = (lum * r * volScale * (mediaOnly ? 1.5f : 1.0f)) / (1.0f + distSq * 0.04f);
 
 		item.gpu.posRange.set(lPos.x, lPos.y, lPos.z, 1.0f / (r * r));
 		item.gpu.colorVol.set(lCol.r, lCol.g, lCol.b, r);
@@ -358,30 +358,46 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 			const float outerCos = _cos(cone * 0.5f);
 			const float innerCos = _cos(cone * 0.35f);
 			item.gpu.dirCone.set(dir.x, dir.y, dir.z, outerCos);
-			item.gpu.spotParams.set(1.0f / _max(innerCos - outerCos, 1e-3f), volScale * 1.6f, 1.0f, 0.0f);
+			item.gpu.spotParams.set(1.0f / _max(innerCos - outerCos, 1e-3f), volScale * 1.6f, 1.0f, mediaOnly ? 1.0f : 0.0f);
 		}
 		else
 		{
 			item.gpu.dirCone.set(0.f, -1.f, 0.f, -2.0f);
-			item.gpu.spotParams.set(1.0f, volScale * 2.4f, 0.0f, 0.0f);
+			item.gpu.spotParams.set(1.0f, volScale * 2.4f, 0.0f, mediaOnly ? 1.0f : 0.0f);
 		}
-		candidates.push_back(item);
+		m_collectedLights.push_back(item);
 	};
 
-	for (light* L : points) addLight(L, false);
-	for (light* L : spots)  addLight(L, true);
-
-	if (candidates.size() > MAX_DYNAMIC_LIGHTS)
+	for (light* L : points) addLight(L, false, false);
+	for (light* L : spots)  addLight(L, true, false);
+	if (shadowed && !shadowed->empty())
 	{
-		std::nth_element(candidates.begin(), candidates.begin() + MAX_DYNAMIC_LIGHTS, candidates.end(),
-			[](const ScoredLight& a, const ScoredLight& b) { return a.score > b.score; });
-		candidates.resize(MAX_DYNAMIC_LIGHTS);
-	}
-
-	for (const auto& c : candidates)
-	{
-		if (m_collectedLights.size() >= MAX_DYNAMIC_LIGHTS) break;
-		m_collectedLights.push_back(c.gpu);
+		static xr_vector<const void*> seenOmni;
+		seenOmni.clear();
+		for (light* L : *shadowed)
+		{
+			if (!L || L->flags.type != IRender_Light::OMNIPART)
+				continue;
+			const void* key = L->m_parent ? static_cast<const void*>(L->m_parent) : static_cast<const void*>(L);
+			if (std::find(seenOmni.begin(), seenOmni.end(), key) != seenOmni.end())
+				continue;
+			seenOmni.push_back(key);
+			const Fvector& lPos = L->rt_position();
+			bool alreadyCollected = false;
+			for (const auto& existing : m_collectedLights)
+			{
+				if (existing.gpu.spotParams.z < 0.5f &&
+					_abs(existing.gpu.posRange.x - lPos.x) < 0.05f &&
+					_abs(existing.gpu.posRange.y - lPos.y) < 0.05f &&
+					_abs(existing.gpu.posRange.z - lPos.z) < 0.05f)
+				{
+					alreadyCollected = true;
+					break;
+				}
+			}
+			if (!alreadyCollected)
+				addLight(L, false, true);
+		}
 	}
 }
 
@@ -394,9 +410,26 @@ void CVolumetricFroxels::DispatchVolumePasses(
 
 	auto& dev = xrDX12::CDx12Device::Instance();
 	ID3D12GraphicsCommandList* directCmd = dev.GetCommandList();
-	const u32 numLights = (u32)m_collectedLights.size();
+	const u32 numLights = _min((u32)m_collectedLights.size(), MAX_DYNAMIC_LIGHTS);
 	if (numLights > 0)
-		m_lightBuf.UploadData(directCmd, dev.GetFrameIndex(), m_collectedLights.data(), numLights * sizeof(SFroxelLightGPU));
+	{
+		// Rank across all CollectDynamicLights calls (LP_normal + LP_pending + DXR RT + shadowed OMNIPART)
+		// so nearby campfires and bright lights always occupy indices 0..31 read by froxel_inject.cs.
+		if (m_collectedLights.size() > numLights)
+		{
+			std::partial_sort(m_collectedLights.begin(), m_collectedLights.begin() + numLights, m_collectedLights.end(),
+				[](const SScoredFroxelLight& a, const SScoredFroxelLight& b) { return a.score > b.score; });
+		}
+		else
+		{
+			std::sort(m_collectedLights.begin(), m_collectedLights.end(),
+				[](const SScoredFroxelLight& a, const SScoredFroxelLight& b) { return a.score > b.score; });
+		}
+		SFroxelLightGPU uploadBuf[MAX_DYNAMIC_LIGHTS];
+		for (u32 i = 0; i < numLights; ++i)
+			uploadBuf[i] = m_collectedLights[i].gpu;
+		m_lightBuf.UploadData(directCmd, dev.GetFrameIndex(), uploadBuf, numLights * sizeof(SFroxelLightGPU));
+	}
 
 	m_cbData.vCascadeAndLights.z = float(numLights);
 	if (windFieldSrv.srv.IsValid() && windOriginParams.z > 1.0f)

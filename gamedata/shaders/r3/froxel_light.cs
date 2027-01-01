@@ -77,10 +77,14 @@ void main(uint3 id : SV_DispatchThreadID)
         else
         {
             // Campfires / anomalies get localized rising mist/smoke plume density inside their inner core
-            float core = saturate(1.0f - normDistSq * 2.5f);
+            float core = saturate(1.0f - normDistSq * 2.2f);
             float plumeNoise = 0.55f + 0.45f * Noise3D(worldPos * 0.65f - float3(0.0f, vAmbientColor.w * 0.9f, 0.0f));
-            localDensityBoost += core * core * plumeNoise * 0.0022f;
+            localDensityBoost += core * core * plumeNoise * 0.0038f;
         }
+
+        // Shadowed OMNIPART lights (spotParams.w > 0.5) already accumulated shadowed scattering in g_SpotAccum
+        if (L.spotParams.w > 0.5f)
+            continue;
 
         float window = saturate(1.0f - normDistSq * normDistSq);
         float distAtten = (window * window) / (1.0f + distSq * 0.45f);
@@ -92,12 +96,12 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 
     // 4. Hemisphere / sky / weather-fog equilibrium scattering.
-    // Keep shadowed & overcast fog converging toward the weather preset's fog_color (converted cleanly
-    // from sRGB-like weather values) instead of attenuating the scene into dark black soot.
-    float3 fogLin  = pow(max(vFogColor.rgb, 0.0f), 1.55f);
-    float3 hemiLin = pow(max(vHemiColor.rgb, 0.0f), 1.40f);
-    float3 ambLin  = pow(max(vAmbientColor.rgb, 0.0f), 1.40f);
-    float3 ambientScatter = fogLin * 0.34f + hemiLin * 0.14f + ambLin * 0.08f;
+    // Keep background ambient fog restrained because combine_1 already applies distance/height fog;
+    // excessive ambient in-scatter washes dark midground trees to grey instead of keeping deep contrast.
+    float3 fogLin  = pow(max(vFogColor.rgb, 0.0f), 1.60f);
+    float3 hemiLin = pow(max(vHemiColor.rgb, 0.0f), 1.45f);
+    float3 ambLin  = pow(max(vAmbientColor.rgb, 0.0f), 1.45f);
+    float3 ambientScatter = fogLin * 0.20f + hemiLin * 0.08f + ambLin * 0.05f;
     float3 ambLight = ambientScatter * (1.0f + vFroxelV2.x * 0.14f);
 
     localDensityBoost *= saturate(vFogColor.w);
@@ -111,7 +115,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float sunBeamExt = max(totalExtinction, 0.0034f * vFogColor.w * sunHeightFade * sunNearFade);
 
     float dynNearFade = smoothstep(0.35f, 2.2f, camDist);
-    float dynBeamExt = max(totalExtinction, 0.0042f * vFogColor.w * dynNearFade);
+    float dynBeamExt = max(totalExtinction, 0.0052f * vFogColor.w * dynNearFade);
 
     float3 inScatter = (ambLight * totalExtinction + sunLight * sunBeamExt + dynLight * dynBeamExt) * albedo;
     float4 currentVal = float4(inScatter, totalExtinction);

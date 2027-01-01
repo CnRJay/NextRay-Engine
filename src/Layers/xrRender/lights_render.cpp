@@ -886,7 +886,7 @@ void CRender::render_lights(light_Package& LP)
 	}
 
 	if (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain && TargetMain->m_froxels)
-		TargetMain->m_froxels->CollectDynamicLights(LP.v_point, LP.v_spot);
+		TargetMain->m_froxels->CollectDynamicLights(LP.v_point, LP.v_spot, &renderedShadowed);
 	if (TargetMain && TargetMain->m_native_gfx)
 	{
 		TargetMain->m_native_gfx->ResetDominantDynamicLight();
@@ -1234,7 +1234,7 @@ void CRender::render_lights_submit(light_Package& LP)
 	}
 
 	if (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain && TargetMain->m_froxels)
-		TargetMain->m_froxels->CollectDynamicLights(LP.v_point, LP.v_spot);
+		TargetMain->m_froxels->CollectDynamicLights(LP.v_point, LP.v_spot, &renderedShadowedSubmit);
 	if (TargetMain && TargetMain->m_native_gfx)
 	{
 		TargetMain->m_native_gfx->ResetDominantDynamicLight();
