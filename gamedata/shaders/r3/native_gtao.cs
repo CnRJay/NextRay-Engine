@@ -55,7 +55,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float hs = isHud ? max(vSsrExtra.w, 0.15f) : 1.0f;
 
     float mtl = UnpackGBufMtl(gpos.w);
-    bool isFlora = !isHud && (IsFloraMtl(mtl) || IsAtmosFloraTag(hudMask));
+    bool isTerrain = !isHud && IsSsfxTerrainTag(hudMask);
+    bool isFlora = !isHud && !isTerrain && (IsFloraMtl(mtl) || IsAtmosFloraTag(hudMask));
 
     float2 uv = (float2(fullPix) + 0.5f) * vScreenParams.zw;
     float3 viewPos = ReconstructViewPos(uv, viewZ);
@@ -72,15 +73,18 @@ void main(uint3 id : SV_DispatchThreadID)
         viewNormal = normalize(viewNormal - viewVec * (nDotV - 0.05f));
 
     // World-space radius adapts tightly on HUD weapons/hands and keeps grounded self-occlusion on grass/bushes
-    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.85f : vGtaoParams.x);
-    float thinDecay = isFlora ? 0.04f : 0.22f;
+    float worldRadius = isHud ? min(vGtaoParams.x * 0.08f, 0.08f) : (isFlora ? vGtaoParams.x * 0.90f : vGtaoParams.x);
+    float thinDecay = isFlora ? 0.0f : (isTerrain ? 0.08f : 0.20f);
     float projScale = 0.5f * (abs(vProjParams.y) / hs) * vScreenParams.y;
     float screenRadiusPx = (worldRadius * projScale) / max(viewZ, 0.15f);
 
     // Clamp screen radius so distant geometry remains crisp and close surfaces stay cache-friendly
     screenRadiusPx = clamp(screenRadiusPx, 3.0f, isHud ? 24.0f : 96.0f);
     float effWorldRadius = (screenRadiusPx * max(viewZ, 0.15f)) / max(projScale, 1.0f);
-    float invFalloffRange = 1.0f / max(effWorldRadius * 0.72f, 1e-4f);
+    // Keep full occlusion across the inner 60-70% of the radius (matching SSS24 bitmask GTAO) so
+    // grass clumps and dirt crevices get deep dark grounding instead of fading out prematurely.
+    float falloffFrac = isFlora ? 0.30f : (isTerrain ? 0.42f : 0.55f);
+    float invFalloffRange = 1.0f / max(effWorldRadius * falloffFrac, 1e-4f);
 
     float4 noise = SampleSTBN(g_STBN, id.xy, isHud ? 0u : uint(vGtaoExtra.w));
 
@@ -128,9 +132,9 @@ void main(uint3 id : SV_DispatchThreadID)
         for (uint step = 0; step < stepsPerSlice; ++step)
         {
             float s = (float(step) + noise.y) / float(stepsPerSlice);
-            // Quadratic distribution gives extra precision right in tight contact crevices
-            float stepPx = max(s * s * screenRadiusPx, 1.5f);
-            float mipCap = isFlora ? 0.0f : 3.0f;
+            // Quadratic distribution gives extra precision right in tight contact crevices & grass roots
+            float stepPx = max(s * s * screenRadiusPx, 1.0f);
+            float mipCap = isFlora ? 0.0f : (isTerrain ? 1.0f : 3.0f);
             float mip = clamp(floor(log2(max(stepPx, 1.0f))) - 1.0f, 0.0f, min(maxMip, mipCap));
 
             float2 uvOffset = omega * (stepPx * vScreenParams.zw);
@@ -245,12 +249,13 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // Smooth distance fadeout near maxDist so AO never pops out
     float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
-    // Physically grounded AO depth matching SSS/Atmospherics contrast on mud crevices and grass roots
-    // without crushing shaded walls or foliage to pitch black.
-    float intensity = vGtaoParams.y * (isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 1.18f : 1.22f));
+    // Physically grounded AO depth matching SSS24/Atmospherics bitmask contrast on grass roots
+    // and dirt crevices without crushing shaded interior walls to pitch black.
+    float classBoost = isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 2.15f : (isTerrain ? 1.38f : 1.22f));
+    float intensity = vGtaoParams.y * classBoost;
     visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
     float minOcc = clamp(vMisc.w, 0.13f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? max(minOcc, 0.14f) : minOcc);
+    float occFloor = isHud ? max(minOcc, 0.42f) : minOcc;
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = saturate(visibility);

@@ -1415,7 +1415,7 @@ void CNativeGraphics::DispatchGTAO(ID3D11ShaderResourceView* posSrv, ID3D11Shade
 	PIX_EVENT(NATIVE_XEGTAO);
 
 	static const float kSlices[3] = { 2.0f, 2.0f, 3.0f };
-	static const float kSteps[3]  = { 2.0f, 3.0f, 3.0f };
+	static const float kSteps[3]  = { 2.0f, 3.0f, 4.0f };
 	const int q = isSVP ? 0 : clampr(ps_r4_native_gtao_quality, 0, 2);
 
 	const float radius = clampr(ps_r4_native_gtao_radius, 0.2f, 4.0f);

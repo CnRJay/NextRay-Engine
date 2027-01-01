@@ -82,7 +82,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
     int2 centerTile = baseHp - groupHalfOrigin;
     float fallbackVal = s_TileAo[centerTile.y * 6 + centerTile.x];
 
-    float depthSigma = max(centerZ * 0.03f, 0.02f);
+    float depthSigma = max(centerZ * (isFlora ? 0.018f : 0.03f), isFlora ? 0.012f : 0.02f);
     float invDepthSigma = 1.0f / depthSigma;
 
     float sumVal = 0.0f;
@@ -111,7 +111,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
             float wDepth = exp(-abs(sZ - centerZ) * invDepthSigma);
             float wNorm = isFlora ? 1.0f : pow(saturate(dot(centerN, sN)), 6.0f);
             float2 dPx = float2(s_TileSp[idx] - int2(id.xy));
-            float wSpatial = exp(-dot(dPx, dPx) * 0.14f);
+            float wSpatial = exp(-dot(dPx, dPx) * (isFlora ? 0.28f : 0.14f));
             float w = wSpatial * wDepth * wNorm;
 
             float sVal = s_TileAo[idx];

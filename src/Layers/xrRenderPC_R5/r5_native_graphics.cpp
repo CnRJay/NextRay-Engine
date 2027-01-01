@@ -966,7 +966,7 @@ void CNativeGraphics::DispatchGTAO(CDx12RenderTarget* posRt, CDx12RenderTarget* 
 		return;
 
 	static const float kSlices[3] = { 2.0f, 2.0f, 3.0f };
-	static const float kSteps[3]  = { 2.0f, 3.0f, 3.0f };
+	static const float kSteps[3]  = { 2.0f, 3.0f, 4.0f };
 	const int q = isSVP ? 0 : clampr(ps_r4_native_gtao_quality, 0, 2);
 
 	const float radius = clampr(ps_r4_native_gtao_radius, 0.2f, 4.0f);
