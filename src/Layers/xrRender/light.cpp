@@ -37,11 +37,17 @@ light::light()
 	ignore_object = nullptr;
 	for (int f=0; f<6; f++) decor_object[f] = nullptr;
 	m_parent = nullptr;
+	m_moving_frames = 0;
 	virtual_size = 0.1f;
 	omnipart_num = 0;
+	omipart_parent = nullptr;
+	distance = 0.f;
+	distance_lpos = 0.f;
 	sss_id = -1;
 	sss_refresh = 0;
-    sss_remove_latency = 0;
+	sss_remove_latency = 0;
+	sss_priority = 0;
+	sss_is_playerlight = false;
 
 
 #if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_R5)

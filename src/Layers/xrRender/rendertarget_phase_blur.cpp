@@ -1008,6 +1008,43 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
         LightsSort.clear();
 		bool CheckPackage = true;
 
+		// Canonical group key so all 6 OMNIPART cube faces of one point light share a single LightSlot
+		// regardless of which faces survive omnipart_vischeck or ordering in LP.v_shadowed.
+		auto lightGroupKey = [](const light* L) -> const light*
+		{
+			if (!L)
+				return nullptr;
+			if (L->flags.type == IRender_Light::OMNIPART)
+			{
+				if (L->m_parent)
+					return L->m_parent;
+				if (L->omipart_parent)
+					return L->omipart_parent;
+			}
+			return L;
+		};
+
+		// Immediately propagate sss_id across all 6 OMNIPART faces so sibling faces never desync
+		// or read an empty slot while waiting for a deferred sss_refresh pass.
+		auto setOmniGroupSssId = [](light* L, int slotId)
+		{
+			if (!L)
+				return;
+			L->sss_id = slotId;
+			L->sss_refresh = 0;
+			if (L->flags.type == IRender_Light::OMNIPART && L->m_parent)
+			{
+				for (light* part : L->m_parent->omnipart)
+				{
+					if (part)
+					{
+						part->sss_id = slotId;
+						part->sss_refresh = 0;
+					}
+				}
+			}
+		};
+
 		// Shadows must render for each viewport
 		const u32 cur_vp = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwViewport : Device.dwViewport;
 		if (cur_vp > sss_currentframe)
@@ -1016,50 +1053,30 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 			xr_vector<light*>& source = LP.v_shadowed;
 
-            // demonized: use whatever omni light visible by checking its parent
-            // normally it should be omnipart_num 0, but with omnipart_vischeck its not guaranteed, hope its stable
-            static xr_unordered_flat_set<light*> omni_parents;
-            omni_parents.clear();
+			static xr_unordered_flat_set<const light*> omni_parents;
+			omni_parents.clear();
 			for (u32 it = 0; it < source.size(); it++)
 			{
 				light* L = source[it];
-                light* parent = L->omipart_parent;
 				const float l_range = L->rt_range();
+				const float stable_range = (L->m_smap_range > 0.f) ? _max(L->m_smap_range, l_range) : l_range;
 
-				if ((L->omnipart_num == 0 || (parent && omni_parents.find(parent) == omni_parents.end())) && l_range > 1.5f)
+				if (stable_range > 1.5f)
 				{
-                    light* to_insert = L->omnipart_num == 0 ? L : parent;
-                    if (to_insert)
-                        omni_parents.insert(to_insert);
+					const light* groupKey = lightGroupKey(L);
+					if (L->flags.type == IRender_Light::OMNIPART && !omni_parents.insert(groupKey).second)
+						continue;
 
 					if (L->rt_distance() < 800 && L->rt_active())
 					{
 						L->distance_lpos = Device.m_rt_view.vCameraPosition.distance_to(L->rt_position());
 
-						if (L->distance_lpos <= l_range)
+						if (L->distance_lpos <= stable_range)
 							L->sss_priority = 0;
 						else
 							L->sss_priority = 1;
 
 						LightsSort.push_back(L);
-					}
-				}
-
-				// Refresh hierarchy ( Look for a better way? )
-				if (L->sss_refresh)
-				{
-					L->sss_refresh = false;
-					int done = 0;
-
-					for (u32 lit = 0; lit < source.size(); lit++)
-					{
-						light* L2 = source[lit];
-						if (L2->omipart_parent == L->omipart_parent)
-						{
-							L2->sss_id = L->sss_id;
-							done++;
-							if (done >= 6) break; // Update done.
-						}
 					}
 				}
 			}
@@ -1070,6 +1087,7 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 			for (int x = 0; x < LightsSort.size(); x++)
 			{
 				light* L = LightsSort[x];
+				const light* groupKey = lightGroupKey(L);
 
 				bool Add = true;
 				int FreeSlot = -1;
@@ -1079,8 +1097,17 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				{
 					if (LightSlot[slot])
 					{
-						if (LightSlot[slot] == L)
+						if (lightGroupKey(LightSlot[slot]) == groupKey)
 						{
+							// Same omni/spot light already owns this slot; keep it bound to the currently visible face.
+							if (LightSlot[slot] != L)
+							{
+								LightSlot[slot]->sss_on_light_destroy.clear();
+								LightSlot[slot] = L;
+								L->sss_on_light_destroy.bind(OnLightDestroy);
+							}
+							setOmniGroupSssId(L, slot);
+							L->sss_remove_latency = 0;
 							Add = false;
 							break;
 						}
@@ -1095,27 +1122,17 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				if (Add && FreeSlot < 0 && FarSlot > -1 && L->sss_priority == 0)
 				{
 					light* Far = LightSlot[FarSlot];
-					Far->sss_id = -1;
+					setOmniGroupSssId(Far, -1);
 					Far->sss_on_light_destroy.clear();
-					if (Far->m_parent)
-					{
-						for (light* Part : Far->m_parent->omnipart)
-							if (Part)
-								Part->sss_id = -1;
-					}
 					FreeSlot = FarSlot;
 				}
 
 				if (Add && FreeSlot > -1)
 				{
 					LightSlot[FreeSlot] = L;
-
-					L->sss_id = FreeSlot;
-                    L->sss_remove_latency = 0;
-                    L->sss_on_light_destroy.bind(OnLightDestroy);
-
-					if (L->flags.type == IRender_Light::OMNIPART)
-						L->sss_refresh = true;
+					setOmniGroupSssId(L, FreeSlot);
+					L->sss_remove_latency = 0;
+					L->sss_on_light_destroy.bind(OnLightDestroy);
 				}
 			}
 		}
@@ -1132,20 +1149,25 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				light* SL = LightSlot[slot];
 				const Fvector sl_pos = SL->rt_position();
 				const float sl_range = SL->rt_range();
+				const float sl_stable_range = (SL->m_smap_range > 0.f) ? _max(SL->m_smap_range, sl_range) : sl_range;
 				const bool sl_active = SL->rt_active();
 				const float sl_dist = SL->rt_distance();
 
-				// Check if the light still exist on the sorted Light Package
+				// Check if the light still exists in the sorted Light Package
 				bool Remove = true;
 
 				if (CheckPackage)
 				{
+					const light* slKey = lightGroupKey(SL);
 					for (int x = 0; x < LightsSort.size(); x++)
 					{
 						light* L = LightsSort[x];
 
-						if (L == SL)
+						if (lightGroupKey(L) == slKey)
+						{
 							Remove = false;
+							break;
+						}
 					}
 				}
 				else
@@ -1157,27 +1179,24 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 				float Dist = SL->distance_lpos;
 
-				if (Dist > (sl_range * 2.0f))
+				if (Dist > (sl_stable_range * 2.0f))
 					Remove = true;
 
 				// Remove Light
 				if (!sl_active || Remove)
 				{
-                    // demonized: keep the light pointer for some frames to eliminate flicker, but also check if its actually been disabled
-                    SL->sss_remove_latency++;
-                    if (!sl_active || SL->sss_remove_latency > 5)
-                    {
-                        if (SL->flags.type == IRender_Light::OMNIPART)
-                            SL->sss_refresh = true;
-
-                        SL->sss_id = -1;
-                        SL->sss_on_light_destroy.clear();
-                        LightSlot[slot] = NULL;
-                    }
+					// demonized: keep the light pointer for some frames to eliminate flicker, but also check if its actually been disabled
+					SL->sss_remove_latency++;
+					if (!sl_active || SL->sss_remove_latency > 5)
+					{
+						setOmniGroupSssId(SL, -1);
+						SL->sss_on_light_destroy.clear();
+						LightSlot[slot] = NULL;
+					}
 				}
 				else
 				{
-                    SL->sss_remove_latency = 0;                  
+					SL->sss_remove_latency = 0;
 
 					// Update Light
 					Fvector L_pos;
@@ -1186,11 +1205,10 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 					// Distance Atte ( Use MaxAtte if the light range is bigger than the max sort range )
 					float MaxAtte = 1.0f - (clampr((sl_dist - 780) / -100, 0.f, 1.f));
-					float Atte = 1.0f - (clampr((Dist - sl_range * 1.9f) / -(sl_range / 2.0f), 0.f, 1.f));
+					float Atte = 1.0f - (clampr((Dist - sl_stable_range * 1.9f) / -(sl_stable_range / 2.0f), 0.f, 1.f));
 
 					// ( Reminder ) The value is inverted ( 1.0 = Fadeout ~ 0.0 = Full Visible )
 					Lights_Array[slot].set(L_pos.x, L_pos.y, L_pos.z, std::max(MaxAtte, Atte));
-
 				}
 			}
 		}
