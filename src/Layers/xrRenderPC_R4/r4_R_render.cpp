@@ -1219,8 +1219,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 	//  Redotix99: for 3D Shader Based Scopes
 	// legacy fallback, main view only, skip under true PiP where the fakescope consumer is excluded
+	// and skip when pre-extracted HUD has no scopelense(2) models_scope_zwrite consumers.
 	if (scope_3D_fake_enabled && Target == TargetMain
-		&& !(Device.true_pip_on && Device.IsRenderSVPActive()))
+		&& !(Device.true_pip_on && Device.IsRenderSVPActive())
+		&& (!preExtracted || !GMBase.RGraph.mapScopeHUD.empty() || !GMBase.RGraph.mapScopeCamAttached.empty()))
 	{
 		PIX_EVENT(DEFER_SCOPE_ZB_COPY);
 		ID3D11Resource* zbuffer_res = nullptr;

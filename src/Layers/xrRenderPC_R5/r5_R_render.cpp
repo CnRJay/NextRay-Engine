@@ -1434,9 +1434,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		Target->disable_aniso();
 	}
 
-	// Legacy 3DSS (r__svpscope 0) depth snapshot for scope Z-write restoration
+	// Legacy 3DSS (r__svpscope 0) depth snapshot for scope Z-write restoration;
+	// skip when pre-extracted HUD has no scopelense(2) models_scope_zwrite consumers.
 	if (scope_3D_fake_enabled && Target == TargetMain &&
 		!(Device.true_pip_on && Device.IsRenderSVPActive()) &&
+		(!preExtracted || !GMBase.RGraph.mapScopeHUD.empty() || !GMBase.RGraph.mapScopeCamAttached.empty()) &&
 		Target->rt_tempzb && Target->rt_tempzb->pSurface && Target->rt_tempzb->pSurface->renderTarget)
 	{
 		PIX_EVENT(DEFER_SCOPE_ZB_COPY);

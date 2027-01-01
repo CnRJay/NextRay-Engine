@@ -2117,6 +2117,14 @@ void CRenderTarget::phase_3DSSReticle()
 
 	// Post-upscale with no live scope image (hipfire, 1x sights): everything here must target the display-res
 	// buffers. Drawing into the render-res ones leaves the viewport shrunk for the rest of the frame.
+	const bool has_reticle = !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty()
+		|| !RImplementation.GMBase.RGraph.mapScopeCamAttachedSorted.empty();
+	const bool has_trans_hud = !RImplementation.GMBase.RGraph.mapTransparentHUDSorted.empty();
+	const bool has_pre_reflex = !RImplementation.GMBase.RGraph.mapReflexHUDSorted.empty()
+		&& (RImplementation.o.dx10_msaa || ps_r2_nightvision > 0 || ps_r2_heatvision > 0);
+	if (!has_reticle && !has_trans_hud && !has_pre_reflex)
+		return;
+
 	const bool post_display = m_post_display_res && IsScaled() && rt_scene_aa && rt_scene_final
 		&& rt_upscaled_pos && rt_upscaled_pos_copy;
 	ref_rt& outColorRt = post_display ? rt_scene_aa : RImplementation.Target->rt_Generic_0;
@@ -2126,110 +2134,118 @@ void CRenderTarget::phase_3DSSReticle()
 	ref_rt& heatRt = (post_display && rt_upscaled_heat) ? rt_upscaled_heat : rt_Heat;
 	ID3DDepthStencilView* outZB = post_display ? HW.secret_pBaseZB : HW.pBaseZB;
 
-	// legacy 3D-fake / fake-SVP reticle, the stock path when true_pip is off
-#if defined(USE_DX12)
-	copy_rt(posCopyRt, outPosRt);
-	copy_rt(colorCopyRt, outColorRt);
-#else
+	if (has_reticle || has_trans_hud)
 	{
-		ID3DBaseTexture* dstPos = posCopyRt->pTexture->surface_get();
-		ID3DBaseTexture* srcPos = outPosRt->pTexture->surface_get();
-		if (dstPos && srcPos)
-			HW.pContext->CopyResource(dstPos, srcPos);
-		_RELEASE(dstPos);
-		_RELEASE(srcPos);
+		// legacy 3D-fake / fake-SVP reticle, the stock path when true_pip is off
+#if defined(USE_DX12)
+		copy_rt(posCopyRt, outPosRt);
+		copy_rt(colorCopyRt, outColorRt);
+#else
+		{
+			ID3DBaseTexture* dstPos = posCopyRt->pTexture->surface_get();
+			ID3DBaseTexture* srcPos = outPosRt->pTexture->surface_get();
+			if (dstPos && srcPos)
+				HW.pContext->CopyResource(dstPos, srcPos);
+			_RELEASE(dstPos);
+			_RELEASE(srcPos);
 
-		ID3DBaseTexture* dstColor = colorCopyRt->pTexture->surface_get();
-		ID3DBaseTexture* srcColor = outColorRt->pTexture->surface_get();
-		if (dstColor && srcColor)
-			HW.pContext->CopyResource(dstColor, srcColor);
-		_RELEASE(dstColor);
-		_RELEASE(srcColor);
-	}
+			ID3DBaseTexture* dstColor = colorCopyRt->pTexture->surface_get();
+			ID3DBaseTexture* srcColor = outColorRt->pTexture->surface_get();
+			if (dstColor && srcColor)
+				HW.pContext->CopyResource(dstColor, srcColor);
+			_RELEASE(dstColor);
+			_RELEASE(srcColor);
+		}
 #endif
 
-	// SSS24 overrides 3DSS models_scope_reticle*.s to sample $user$scene_final, $user$upscaled_pos,
-	// and $user$upscaled_heat. On the unscaled main path SetActive() maps $user$scene_final to rt_Color
-	// (previous frame's post-combine output -> runaway white feedback loop) and $user$upscaled_pos to
-	// rt_Position (bound as RTV1 below -> SRV/RTV hazard). Temporarily alias them to the safe copies.
-	static const shared_str s_rtNameSceneFinal(r2_RT_scene_final);
-	static const shared_str s_rtNameUpscaledPos(r2_RT_upscaled_pos);
-	static const shared_str s_rtNameUpscaledHeat(r2_RT_upscaled_heat);
-	static const shared_str s_rtNameHeat(r2_RT_heat);
-	static const shared_str s_rtNameGenericTemp("$user$generic_temp");
-	static const shared_str s_rtNameGeneric2(r2_RT_generic2);
-	if (colorCopyRt && colorCopyRt->pTexture)
-		RCache.override_Texture(s_rtNameSceneFinal, colorCopyRt->pTexture);
-	if (posCopyRt && posCopyRt->pTexture)
-		RCache.override_Texture(s_rtNameUpscaledPos, posCopyRt->pTexture);
-	if (heatRt && heatRt->pTexture)
-		RCache.override_Texture(s_rtNameUpscaledHeat, heatRt->pTexture);
-	if (post_display)
-	{
-		RCache.override_Texture(s_rtNameGenericTemp, colorCopyRt->pTexture);
-		RCache.override_Texture(s_rtNameGeneric2, posCopyRt->pTexture);
+		// SSS24 overrides 3DSS models_scope_reticle*.s to sample $user$scene_final, $user$upscaled_pos,
+		// and $user$upscaled_heat. On the unscaled main path SetActive() maps $user$scene_final to rt_Color
+		// (previous frame's post-combine output -> runaway white feedback loop) and $user$upscaled_pos to
+		// rt_Position (bound as RTV1 below -> SRV/RTV hazard). Temporarily alias them to the safe copies.
+		static const shared_str s_rtNameSceneFinal(r2_RT_scene_final);
+		static const shared_str s_rtNameUpscaledPos(r2_RT_upscaled_pos);
+		static const shared_str s_rtNameUpscaledHeat(r2_RT_upscaled_heat);
+		static const shared_str s_rtNameHeat(r2_RT_heat);
+		static const shared_str s_rtNameGenericTemp("$user$generic_temp");
+		static const shared_str s_rtNameGeneric2(r2_RT_generic2);
+		if (colorCopyRt && colorCopyRt->pTexture)
+			RCache.override_Texture(s_rtNameSceneFinal, colorCopyRt->pTexture);
+		if (posCopyRt && posCopyRt->pTexture)
+			RCache.override_Texture(s_rtNameUpscaledPos, posCopyRt->pTexture);
 		if (heatRt && heatRt->pTexture)
-			RCache.override_Texture(s_rtNameHeat, heatRt->pTexture);
+			RCache.override_Texture(s_rtNameUpscaledHeat, heatRt->pTexture);
+		if (post_display)
+		{
+			RCache.override_Texture(s_rtNameGenericTemp, colorCopyRt->pTexture);
+			RCache.override_Texture(s_rtNameGeneric2, posCopyRt->pTexture);
+			if (heatRt && heatRt->pTexture)
+				RCache.override_Texture(s_rtNameHeat, heatRt->pTexture);
+		}
+
+		if (has_reticle)
+		{
+			u_setrt(outColorRt, outPosRt, 0, outZB);
+
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_Stencil(FALSE);
+			RCache.set_ColorWriteEnable();
+
+			RImplementation.render_Reticle();
+
+			// Unbind RTV1 (rt_Position) and clear stencil=254 left by SSS24 models_scope_reticle*.s
+			RCache.set_Stencil(FALSE);
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_ColorWriteEnable();
+			u_setrt(outColorRt, nullptr, nullptr, outZB);
+		}
+
+		// Restore SSS24 texture aliases immediately after legacy 3DSS reticle rendering.
+		ref_rt& finalSrc = post_display ? rt_scene_final : (RImplementation.o.dx10_msaa ? rt_Generic : rt_Color);
+		if (finalSrc && finalSrc->pTexture)
+			RCache.override_Texture(s_rtNameSceneFinal, finalSrc->pTexture);
+		if (outPosRt && outPosRt->pTexture)
+			RCache.override_Texture(s_rtNameUpscaledPos, outPosRt->pTexture);
+		if (heatRt && heatRt->pTexture)
+			RCache.override_Texture(s_rtNameUpscaledHeat, heatRt->pTexture);
+
+		// pip transparent HUD housings (3DSS Shader Switcher) draw here for fallback optics
+		// (1x sights / non-magnified optics under true_pip); map is empty when true_pip is off.
+		if (has_trans_hud)
+		{
+			u_setrt(outColorRt, outPosRt, 0, outZB);
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_Stencil(FALSE);
+			RCache.set_ColorWriteEnable();
+			draw_transparent_hud();
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_Stencil(FALSE);
+			RCache.set_ColorWriteEnable();
+		}
+
+		if (post_display)
+		{
+			if (rt_Generic_temp && rt_Generic_temp->pTexture)
+				RCache.override_Texture(s_rtNameGenericTemp, rt_Generic_temp->pTexture);
+			if (rt_Generic_2 && rt_Generic_2->pTexture)
+				RCache.override_Texture(s_rtNameGeneric2, rt_Generic_2->pTexture);
+			const bool keepScaledHeat = (rt_upscaled_heat && rt_upscaled_heat->pTexture
+				&& (ps_r2_heatvision > 0 || ps_r2_nightvision > 0));
+			if (keepScaledHeat)
+				RCache.override_Texture(s_rtNameHeat, rt_upscaled_heat->pTexture);
+			else if (rt_Heat && rt_Heat->pTexture)
+				RCache.override_Texture(s_rtNameHeat, rt_Heat->pTexture);
+		}
 	}
 
-	u_setrt(outColorRt, outPosRt, 0, outZB);
-
-	RCache.set_CullMode(CULL_CCW);
-	RCache.set_Stencil(FALSE);
-	RCache.set_ColorWriteEnable();
-
-	RImplementation.render_Reticle();
-
-	// Unbind RTV1 (rt_Position) and clear stencil=254 left by SSS24 models_scope_reticle*.s
-	RCache.set_Stencil(FALSE);
-	RCache.set_CullMode(CULL_CCW);
-	RCache.set_ColorWriteEnable();
-	u_setrt(outColorRt, nullptr, nullptr, outZB);
-
-	// Restore SSS24 texture aliases immediately after legacy 3DSS reticle rendering.
-	ref_rt& finalSrc = post_display ? rt_scene_final : (RImplementation.o.dx10_msaa ? rt_Generic : rt_Color);
-	if (finalSrc && finalSrc->pTexture)
-		RCache.override_Texture(s_rtNameSceneFinal, finalSrc->pTexture);
-	if (outPosRt && outPosRt->pTexture)
-		RCache.override_Texture(s_rtNameUpscaledPos, outPosRt->pTexture);
-	if (heatRt && heatRt->pTexture)
-		RCache.override_Texture(s_rtNameUpscaledHeat, heatRt->pTexture);
-
-	// pip transparent HUD housings (3DSS Shader Switcher) and pre-TAA reflexes draw here for fallback optics
-	// (1x sights / non-magnified optics under true_pip); both maps are empty when true_pip is off.
-	// Post-TAA reflexes (non-MSAA, no NVG/HV) are drawn in phase_combine HUD_AFTER_UPSCALING.
-	if (!RImplementation.GMBase.RGraph.mapTransparentHUDSorted.empty())
-	{
-		u_setrt(outColorRt, outPosRt, 0, outZB);
-		RCache.set_CullMode(CULL_CCW);
-		RCache.set_Stencil(FALSE);
-		RCache.set_ColorWriteEnable();
-		draw_transparent_hud();
-		RCache.set_CullMode(CULL_CCW);
-		RCache.set_Stencil(FALSE);
-		RCache.set_ColorWriteEnable();
-	}
-	if (RImplementation.o.dx10_msaa || ps_r2_nightvision > 0 || ps_r2_heatvision > 0)
+	// Pre-TAA reflexes draw here for fallback optics (MSAA / NVG / HeatVision); post-TAA reflexes
+	// (non-MSAA, no NVG/HV) are drawn in phase_combine HUD_AFTER_UPSCALING.
+	if (has_pre_reflex)
 	{
 		u_setrt(outColorRt, nullptr, (!post_display && rt_ssfx_motion_vectors) ? rt_ssfx_motion_vectors : nullptr, outZB);
 		RCache.set_CullMode(CULL_CCW);
 		RCache.set_Stencil(FALSE);
 		RCache.set_ColorWriteEnable();
 		draw_reflex();
-	}
-
-	if (post_display)
-	{
-		if (rt_Generic_temp && rt_Generic_temp->pTexture)
-			RCache.override_Texture(s_rtNameGenericTemp, rt_Generic_temp->pTexture);
-		if (rt_Generic_2 && rt_Generic_2->pTexture)
-			RCache.override_Texture(s_rtNameGeneric2, rt_Generic_2->pTexture);
-		const bool keepScaledHeat = (rt_upscaled_heat && rt_upscaled_heat->pTexture
-			&& (ps_r2_heatvision > 0 || ps_r2_nightvision > 0));
-		if (keepScaledHeat)
-			RCache.override_Texture(s_rtNameHeat, rt_upscaled_heat->pTexture);
-		else if (rt_Heat && rt_Heat->pTexture)
-			RCache.override_Texture(s_rtNameHeat, rt_Heat->pTexture);
 	}
 
 	// the capture maps clear at the main-pass combine tail now, past every consumer, the frame-start
