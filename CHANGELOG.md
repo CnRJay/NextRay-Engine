@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
 
 **Fixes**
+- Fixed horizontal black lines on 3D PDA screens and wearable watch displays when using DLSS or FSR below native resolution
 - Fixed Screen Space Shaders motion blur being skipped when DLSS or FSR scales resolution
 - Fixed NextRay Advanced Graphics overexposing dusk and overcast scenes, restored warm indirect bounce light and per-light campfire contact shadows, and tuned volumetric fog for golden sun shafts and warm campfire haze
 - Removed the duplicate Advanced Graphics toggle from the options menu so Quality Preset controls Off through Ultra in one place
