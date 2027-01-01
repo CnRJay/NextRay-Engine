@@ -36,11 +36,11 @@ void main(uint gIdx : SV_GroupIndex)
         float avgLum = 0.0f;
         if (totalWeight > 1.0f)
         {
-            // Trim only the extreme bottom 2% black floor and top 2.5% glare/anomaly-particle spikes:
+            // Trim only the extreme bottom 1.5% black floor and top 1.5% glare/anomaly-particle spikes:
             // preserves real overcast dusk skies so dark scenes stay moody instead of over-lifting shadows,
             // while still preventing fire/electric/psy anomaly spikes from collapsing exposure.
-            float loCut = totalWeight * 0.02f;
-            float hiCut = totalWeight * 0.975f;
+            float loCut = totalWeight * 0.015f;
+            float hiCut = totalWeight * 0.985f;
             float accumW = 0.0f;
             float keptW = 0.0f;
             float keptLogSum = 0.0f;
@@ -69,11 +69,11 @@ void main(uint gIdx : SV_GroupIndex)
 
             if (keptW > 1e-3f)
             {
-                // Stock X-Ray bloom_luminance_3.ps uses linear arithmetic mean; keep 96% trimmed linear mean
-                // + 4% log mean so dusk, night, and daylight exposure closely match stock/Atmospherics calibration.
+                // Stock X-Ray bloom_luminance_3.ps uses linear arithmetic mean; keep 98% trimmed linear mean
+                // + 2% log mean so dusk, night, and daylight exposure closely match stock/Atmospherics calibration.
                 float linAvg = keptLinSum / keptW;
                 float geoAvg = exp2(keptLogSum / keptW);
-                avgLum = lerp(geoAvg, linAvg, 0.96f);
+                avgLum = lerp(geoAvg, linAvg, 0.98f);
             }
         }
 

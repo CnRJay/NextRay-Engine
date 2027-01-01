@@ -21,13 +21,14 @@ void main(uint3 id : SV_DispatchThreadID, uint gIdx : SV_GroupIndex)
     if (all(id.xy < 256u))
     {
         float3 rgb = max(g_BloomLum.Load(int3(id.xy, 0)).rgb, 0.0f);
-        // Matches stock bloom_luminance_1.ps: dot(source, LUMINANCE_VECTOR * def_hdr) where def_hdr = 3.0
-        float lum = dot(rgb, float3(0.3f, 0.38f, 0.22f) * 3.0f);
+        // Matches Anomaly stock bloom_luminance_1.ps: dot(source, LUMINANCE_VECTOR * def_hdr)
+        // where LUMINANCE_VECTOR = (0.2125, 0.7154, 0.0721) and def_hdr = 9.0 (shaders.db0 common_defines.h).
+        float lum = dot(rgb, float3(0.2125f, 0.7154f, 0.0721f) * 9.0f);
         float2 uv = (float2(id.xy) + 0.5f) * (1.0f / 256.0f);
-        // Gentle center-weighted metering keeping full sky contribution so overcast dusk and bright
-        // daylight skies anchor exposure to match stock/Atmospherics mood without lifting shadows.
+        // Very gentle center weighting so the sky retains ~92% of its stock weight and overcast dusk /
+        // daylight exposure matches Atmospherics and stock bloom_luminance without lifting shadows.
         float2 d = float2(uv.x * 2.0f - 1.0f, (uv.y - 0.50f) * 2.0f);
-        float w = exp(-dot(d, d) * 0.25f);
+        float w = exp(-dot(d, d) * 0.08f);
         uint weightInt = max(1u, uint(w * 16.0f + 0.5f));
 
         if (isfinite(lum) && lum > 1e-5f)
