@@ -11,6 +11,7 @@
 #include "r5_fsr3.h"
 
 #include "../xrRenderDX12/dx12_device.h"
+#include "../xrRenderDX12/dx12_directstorage.h"
 #include "../xrRenderDX12/dx12_gpu_timeline.h"
 #include "../xrRenderDX12/dx12_allocator.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -306,6 +307,8 @@ void dxRenderDeviceRender::OnDeviceDestroy(BOOL bKeepTextures)
 void dxRenderDeviceRender::DestroyHW()
 {
 	xrDX12::CDx12Device::Instance().FlushAllQueues();
+	// Shut down DirectStorage (queues + dstorage.dll unload) while D3D12 device & allocator are still alive.
+	xrDX12::CDx12DirectStorage::Instance().Shutdown();
 	// Release FSR GPU contexts while D3D12 device & allocator are alive;
 	// CDx12Device::Destroy() destroys m_fgSwapChainContext and unloads FFX DLL after m_swapChain.Reset().
 	CFsr3Manager::Instance().ReleaseDeviceResources();

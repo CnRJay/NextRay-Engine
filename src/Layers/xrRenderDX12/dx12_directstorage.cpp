@@ -162,6 +162,11 @@ namespace xrDX12
 				CloseHandle(m_fenceEvent);
 				m_fenceEvent = nullptr;
 			}
+			if (m_dll)
+			{
+				FreeLibrary(m_dll);
+				m_dll = nullptr;
+			}
 		}
 	}
 

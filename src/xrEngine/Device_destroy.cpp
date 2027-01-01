@@ -39,6 +39,8 @@ void CRenderDevice::Destroy(void)
 
 	// real destroy
 	m_pRender->DestroyHW();
+	if (m_hWnd)
+		ShowWindow(m_hWnd, SW_HIDE);
 
 	//xr_delete (Resources);
 	//HW.DestroyDevice ();

@@ -460,6 +460,13 @@ namespace
 
 namespace xrDX12
 {
+	struct CDx12PsoCache::SBackgroundArena
+	{
+		tbb::task_arena arena{ 4, 0 };
+	};
+
+	CDx12PsoCache::~CDx12PsoCache() = default;
+
 	CDx12PsoCache& CDx12PsoCache::Instance()
 	{
 		static CDx12PsoCache s_instance;
@@ -884,6 +891,14 @@ namespace xrDX12
 	{
 		while (m_backgroundBuilds)
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		// Tear down the background TBB task_arena explicitly while TBB is still alive,
+		// never during CRT atexit after Core._destroy() releases g_tbb_concurrency_limit.
+		std::unique_ptr<SBackgroundArena> arenaToDestroy;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			arenaToDestroy = std::move(m_bgArena);
+		}
+		arenaToDestroy.reset();
 		SaveLibraryToDisk();
 
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -1103,10 +1118,14 @@ namespace xrDX12
 			if (FillRecipe(job->recipe, key, desc))
 			{
 				*building = true;
+				tbb::task_arena* bgArena = nullptr;
 				{
 					std::lock_guard<std::mutex> lock(m_mutex);
 					if (!m_building.insert(key).second)
 						return nullptr;
+					if (!m_bgArena)
+						m_bgArena = std::make_unique<SBackgroundArena>();
+					bgArena = &m_bgArena->arena;
 				}
 				const D3D12_SHADER_BYTECODE* stages[5] = { &desc.VS, &desc.PS, &desc.GS, &desc.HS, &desc.DS };
 				for (int i = 0; i < 5; ++i)
@@ -1115,8 +1134,7 @@ namespace xrDX12
 					job->code[i].assign(p, p + stages[i]->BytecodeLength); // the shader may be freed meanwhile
 				}
 				++m_backgroundBuilds;
-				static tbb::task_arena s_arena(4, 0); // own arena, so the game's threads never pick these up while they wait
-				s_arena.enqueue([this, job]
+				bgArena->enqueue([this, job]
 				{
 					const auto code = [&](int i) { return D3D12_SHADER_BYTECODE{ job->code[i].data(), job->code[i].size() }; };
 					BuildRecipe(job->recipe, { code(0), code(1), code(2), code(3), code(4) });

@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -136,6 +137,9 @@ namespace xrDX12
 
 	private:
 		CDx12PsoCache() = default;
+		~CDx12PsoCache();
+
+		struct SBackgroundArena;
 
 		struct SGraphicsKeyHash
 		{
@@ -183,6 +187,7 @@ namespace xrDX12
 
 		std::unordered_map<SGraphicsPsoKey, SGraphicsRecipe, SGraphicsKeyHash> m_graphicsRecipes;
 		std::unordered_set<SGraphicsPsoKey, SGraphicsKeyHash>                  m_building;
+		std::unique_ptr<SBackgroundArena>                                      m_bgArena;
 		std::atomic<int> m_backgroundBuilds{ 0 };
 		bool     m_recipesDirty    = false;
 		uint32_t m_builtAtFirstUse = 0;
