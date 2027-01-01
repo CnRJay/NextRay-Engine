@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Merged latest upstream demonized fixes
 
 **Fixes**
+- Fixed a crash in the Screen Space Shaders ImGui menu and other ImGui scripts when a widget label or text string is missing
+- Fixed dead or turned-off left-hand devices like the RF receiver still showing their 3D screen display when a weapon is equipped in the right hand
 - Fixed classic Screen Space Shaders contact shadows, ambient occlusion, and legacy sun shadows reading stale camera or previous-position data when NextRay Advanced Graphics is turned off
 - Fixed player satiety queries always returning full satiety instead of the actual hunger level
 - Fixed physics objects falling through sloped terrain on first contact
