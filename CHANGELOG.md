@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
 
 **Fixes**
+- Fixed Screen Space Shaders TAA staying off when NextRay Advanced Graphics is turned off
+- Fixed grass flickering and dark speckling while moving under DLSS, FSR, and Native TAA
+- Fixed single faces of dynamic point lights flickering or dropping shadows around anomalies and campfires
 - Fixed Scripted Weapon Attachments 3D scopes shrinking the screen image inside the lens and fixed parallax reflex sights not responding to settings
 - Fixed glossy blood stains on flat ground reflecting bright sky like water puddles with Native SSR and DXR reflections
 - Fixed animated Shader Bus scene effects like sparks, low mist, and water anomalies ghosting under DLSS and FSR
