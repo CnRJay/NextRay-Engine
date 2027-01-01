@@ -10,16 +10,86 @@ struct PSIn
 
 Texture2D<float> g_Depth : register(t0);
 
-// Nearest-texel hardware depth upscale (render-res D24S8 -> display-res D24S8)
-// for post-DLSS/FSR display-resolution 3DSS scope lens depth testing.
+float ReconstructAxisSlope(float gNeg, float gPos, bool okNeg, bool okPos)
+{
+    if (okNeg && okPos)
+    {
+        float aNeg = abs(gNeg);
+        float aPos = abs(gPos);
+        // Zero out symmetric 1-texel ridges/valleys, while preserving the smooth surface slope
+        // next to a step edge (e.g. flat PDA/watch screen right beside a raised bezel rim).
+        if (gNeg * gPos < 0.0f && min(aNeg, aPos) > 0.25f * max(aNeg, aPos))
+            return 0.0f;
+        return (aNeg <= aPos) ? gNeg : gPos;
+    }
+    if (okNeg)
+        return gNeg;
+    if (okPos)
+        return gPos;
+    return 0.0f;
+}
+
+// Edge-preserving plane-reconstructing hardware depth upscale (render-res D24S8 -> display-res D24S8)
+// for post-DLSS/FSR display-resolution depth testing (3DSS/True PIP scopes, 3D PDA pda_overlay,
+// and deferred 3D HUD/wearable UI). Hardware NDC depth is affine in screen space on planar surfaces,
+// so reconstructing local edge-aware gradients removes the nearest-texel staircase that causes
+// horizontal Z-fighting bands on sloped PDA/watch screens while keeping depth silhouettes sharp.
 float main(PSIn i) : SV_Depth
 {
     uint dw = 0, dh = 0;
     g_Depth.GetDimensions(dw, dh);
     if (dw == 0 || dh == 0)
         return 1.0f;
-    int2 dp = clamp(int2(i.uv * float2(dw, dh)), int2(0, 0), int2(dw, dh) - 1);
-    return g_Depth.Load(int3(dp, 0));
+
+    int2 maxD = int2(int(dw) - 1, int(dh) - 1);
+    float2 pExact = i.uv * float2(dw, dh);
+    int2 pNear = clamp(int2(pExact), int2(0, 0), maxD);
+    float dC = g_Depth.Load(int3(pNear, 0));
+    if (dC >= 0.99999f)
+        return dC;
+
+    // X-Ray rmNear() maps HUD depth to [0.0, 0.02]; never reconstruct across the HUD/world boundary.
+    const float kHudMaxDepth = 0.02005f;
+    bool nearIsHud = (dC <= kHudMaxDepth);
+
+    // Distance to the far asymptote (0.02 for rmNear HUD, 1.0 for world) scales as 1/z,
+    // so |dNeighbor - dC| / uRef equals the relative view-space depth jump |dz| / z.
+    float uRef = nearIsHud ? max(0.02f - dC, 1e-6f) : max(1.0f - dC, 1e-6f);
+    float maxJump = uRef * 0.05f;
+
+    int2 pL = int2(max(pNear.x - 1, 0), pNear.y);
+    int2 pR = int2(min(pNear.x + 1, maxD.x), pNear.y);
+    int2 pU = int2(pNear.x, max(pNear.y - 1, 0));
+    int2 pD = int2(pNear.x, min(pNear.y + 1, maxD.y));
+
+    float dL = g_Depth.Load(int3(pL, 0));
+    float dR = g_Depth.Load(int3(pR, 0));
+    float dU = g_Depth.Load(int3(pU, 0));
+    float dD = g_Depth.Load(int3(pD, 0));
+
+    float gxL = dC - dL;
+    float gxR = dR - dC;
+    bool okL = (pL.x != pNear.x) && ((dL <= kHudMaxDepth) == nearIsHud) && (abs(gxL) <= maxJump);
+    bool okR = (pR.x != pNear.x) && ((dR <= kHudMaxDepth) == nearIsHud) && (abs(gxR) <= maxJump);
+    float gx = ReconstructAxisSlope(gxL, gxR, okL, okR);
+
+    float gyU = dC - dU;
+    float gyD = dD - dC;
+    bool okU = (pU.y != pNear.y) && ((dU <= kHudMaxDepth) == nearIsHud) && (abs(gyU) <= maxJump);
+    bool okD = (pD.y != pNear.y) && ((dD <= kHudMaxDepth) == nearIsHud) && (abs(gyD) <= maxJump);
+    float gy = ReconstructAxisSlope(gyU, gyD, okU, okD);
+
+    float2 delta = pExact - (float2(pNear) + 0.5f);
+    float dOut = dC + delta.x * gx + delta.y * gy;
+
+    // On scaled frames, G-buffer HUD meshes (e.g. PDA body behind pda_overlay) receive sub-pixel
+    // TAA/DLSS jitter (up to +-0.5 render px), whereas post-upscale HUD screens/UI draw unjittered.
+    // Push continuous HUD planes slightly farther along their own slope so jittered backing meshes
+    // cannot Z-fight through unjittered near-coplanar screens at aggressive upscale ratios.
+    if (nearIsHud)
+        dOut = min(dOut + 0.5f * (abs(gx) + abs(gy)), 0.02f);
+
+    return clamp(dOut, 0.0f, 1.0f);
 }
 
 #else
