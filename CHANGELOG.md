@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
 
 **Fixes**
-- Improved NextRay Advanced Graphics dusk and night atmosphere with deeper shadow contrast, grounded grass occlusion, stronger campfire contact shadows, richer fire bloom, and warm volumetric campfire haze
+- Fixed NextRay Advanced Graphics overexposing dusk and overcast scenes, restored warm indirect bounce light and per-light campfire contact shadows, and tuned volumetric fog for golden sun shafts and warm campfire haze
 - Removed the duplicate Advanced Graphics toggle from the options menu so Quality Preset controls Off through Ultra in one place
 - Fixed Screen Space Shaders TAA staying off when NextRay Advanced Graphics is turned off
 - Fixed grass flickering and dark speckling while moving under DLSS, FSR, and Native TAA
