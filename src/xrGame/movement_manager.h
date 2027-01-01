@@ -180,6 +180,7 @@ private:
 	bool m_wait_for_distributed_computation;
 	u32 m_restriction_rebuild_smooth_frames;
 	bool m_allow_rebuild_smoothing;
+	u32 m_last_invalid_game_vertex;
 
 public:
 	CGameVertexParams* m_base_game_selector;

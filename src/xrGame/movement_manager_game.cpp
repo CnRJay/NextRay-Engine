@@ -142,15 +142,21 @@ void CMovementManager::process_game_path()
 					ai().game_graph().vertex(game_path().intermediate_vertex_id())->level_id()
 				);
 
+				const u32 intermediate_game_vertex_id = game_path().intermediate_vertex_id();
 				u32 dest_level_vertex_id = ai().game_graph().vertex(
-					game_path().intermediate_vertex_id()
+					intermediate_game_vertex_id
 				)->level_vertex_id();
 
-                if (!ai().level_graph().valid_vertex_id(dest_level_vertex_id))
-                {
-                    Msg("! [CMovementManager::process_game_path::ePathStateBuildLevelPath] cannot build path, invalid dest_level_vertex_id %lu, object %s", dest_level_vertex_id, object().cName().c_str());
-                    break;
-                }
+				if (!ai().level_graph().valid_vertex_id(dest_level_vertex_id))
+				{
+					if (m_last_invalid_game_vertex != intermediate_game_vertex_id)
+					{
+						m_last_invalid_game_vertex = intermediate_game_vertex_id;
+						Msg("! [CMovementManager::process_game_path::ePathStateBuildLevelPath] cannot build path, invalid dest_level_vertex_id %lu, object %s", dest_level_vertex_id, object().cName().c_str());
+					}
+					m_path_state = game_selector().used() ? ePathStateSelectGameVertex : ePathStatePathCompleted;
+					break;
+				}
 
 				if (!accessible(dest_level_vertex_id))
 				{
@@ -161,11 +167,18 @@ void CMovementManager::process_game_path()
 					);
 				}
 
-                if (!ai().level_graph().valid_vertex_id(dest_level_vertex_id))
-                {
-                    Msg("! [CMovementManager::process_game_path::ePathStateBuildLevelPath] cannot build path after accessible_nearest check, invalid dest_level_vertex_id %lu, object %s", dest_level_vertex_id, object().cName().c_str());
-                    break;
-                }
+				if (!ai().level_graph().valid_vertex_id(dest_level_vertex_id))
+				{
+					if (m_last_invalid_game_vertex != intermediate_game_vertex_id)
+					{
+						m_last_invalid_game_vertex = intermediate_game_vertex_id;
+						Msg("! [CMovementManager::process_game_path::ePathStateBuildLevelPath] cannot build path after accessible_nearest check, invalid dest_level_vertex_id %lu, object %s", dest_level_vertex_id, object().cName().c_str());
+					}
+					m_path_state = game_selector().used() ? ePathStateSelectGameVertex : ePathStatePathCompleted;
+					break;
+				}
+
+				m_last_invalid_game_vertex = u32(-1);
 
 				Fvector temp = ai().level_graph().vertex_position(
 					dest_level_vertex_id/**level_path().intermediate_vertex_id()/**/);
