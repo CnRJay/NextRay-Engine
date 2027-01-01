@@ -325,6 +325,8 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 
 void CResourceManager::_DeleteVS(const SVS* vs)
 {
+	extern void R5_OnDeleteVS(const SVS* vs);
+	R5_OnDeleteVS(vs);
 	if (0 == (vs->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	xrCriticalSectionGuard guard(creationGuard);
 	auto I = m_vs.find(const_cast<LPSTR>(*vs->cName));
@@ -466,6 +468,8 @@ R_constant_table* CResourceManager::_CreateConstantTable(R_constant_table& C)
 
 void CResourceManager::_DeleteConstantTable(const R_constant_table* C)
 {
+	extern void R5_OnDeleteCTable(const R_constant_table* C);
+	R5_OnDeleteCTable(C);
 	if (0 == (C->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	xrCriticalSectionGuard guard(creationGuard);
 	reclaim(v_constant_tables, C);

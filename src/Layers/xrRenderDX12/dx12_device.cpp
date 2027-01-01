@@ -1617,11 +1617,15 @@ namespace xrDX12
 		return (ps_r5_enhanced_barriers != 0) && m_caps.supportsEnhancedBarrier && (m_directCmdList7 != nullptr);
 	}
 
+	bool CDx12Device::IsAsyncComputeEnabled() const
+	{
+		return (ps_r5_async_compute != 0) &&
+			(m_computeCmdList != nullptr) && (m_queues[int(EQueueType::AsyncCompute)].queue != nullptr);
+	}
+
 	bool CDx12Device::IsAsyncComputeAvailable() const
 	{
-		return (ps_r5_async_compute != 0) && m_frameActive.load(std::memory_order_acquire) &&
-			(m_computeCmdList != nullptr) && (m_queues[int(EQueueType::AsyncCompute)].queue != nullptr) &&
-			!m_asyncComputeOpen;
+		return IsAsyncComputeEnabled() && m_frameActive.load(std::memory_order_acquire) && !m_asyncComputeOpen;
 	}
 
 	ID3D12GraphicsCommandList* CDx12Device::BeginAsyncComputeFromDirect()
@@ -1679,6 +1683,43 @@ namespace xrDX12
 		m_computeCmdList->SetDescriptorHeaps(2, heaps);
 		m_asyncComputeOpen = true;
 		return m_computeCmdList.Get();
+	}
+
+	uint64_t CDx12Device::SplitAsyncComputeFence(ID3D12GraphicsCommandList*& outCmdList)
+	{
+		outCmdList = nullptr;
+		if (!m_asyncComputeOpen || !m_computeCmdList || !m_computeAllocators[m_frameIndex])
+			return 0;
+
+		FlushBarriers(m_computeCmdList.Get());
+		HRESULT hr = m_computeCmdList->Close();
+		if (FAILED(hr))
+		{
+			m_asyncComputeOpen = false;
+			Msg("! [DX12-ASYNC] SplitAsyncComputeFence: m_computeCmdList->Close() FAILED hr=0x%08X", hr);
+			if (m_debugLayerEnabled)
+				DrainDebugInfoQueue();
+			return 0;
+		}
+
+		ID3D12CommandList* computeLists[1] = { m_computeCmdList.Get() };
+		const uint64_t asyncFence = ExecuteAndSignalQueue(EQueueType::AsyncCompute, computeLists, 1);
+		m_pendingAsyncFence = asyncFence;
+		m_computeFrameFenceValues[m_frameIndex].store(asyncFence, std::memory_order_release);
+
+		hr = m_computeCmdList->Reset(m_computeAllocators[m_frameIndex].Get(), nullptr);
+		if (FAILED(hr))
+		{
+			m_asyncComputeOpen = false;
+			Msg("! [DX12-ASYNC] SplitAsyncComputeFence: m_computeCmdList->Reset() FAILED hr=0x%08X", hr);
+			if (m_debugLayerEnabled)
+				DrainDebugInfoQueue();
+			return asyncFence;
+		}
+		ID3D12DescriptorHeap* heaps[2] = { m_srvUavHeap.GetHeap(), m_samplerHeap.GetHeap() };
+		m_computeCmdList->SetDescriptorHeaps(2, heaps);
+		outCmdList = m_computeCmdList.Get();
+		return asyncFence;
 	}
 
 	uint64_t CDx12Device::EndAsyncCompute()

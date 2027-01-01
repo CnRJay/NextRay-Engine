@@ -715,6 +715,19 @@ void CRenderTarget::phase_bus(u32 stage)
 	if (runs.empty())
 		return;
 
+#if defined(USE_DX12)
+	if (stage == ShaderBus::stage_lighting && m_asyncSharcFence != 0)
+	{
+		auto& dev = xrDX12::CDx12Device::Instance();
+		if (!dev.HasDirectWaitedFor(m_asyncSharcFence))
+		{
+			dev.SyncDirectAfterAsyncFence(m_asyncSharcFence);
+			RCache.MarkRTDirty();
+		}
+		m_asyncSharcFence = 0;
+	}
+#endif
+
 	PIX_EVENT(phase_bus);
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	CRT* scene = bus_scene_target(stage);

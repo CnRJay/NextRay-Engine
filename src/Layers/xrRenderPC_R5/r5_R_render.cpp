@@ -8,6 +8,7 @@
 #include "r5_upscaler.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
+#include "r5_unified_skin.h"
 #include "r5_dxr.h"
 #include "r5_console.h"
 #include "../xrRenderPC_R4/svp_camera.h"
@@ -195,17 +196,20 @@ namespace
 		}
 	}
 
-	void DispatchNativeLightClusters_R5(const xr_vector<light*>& pts, const xr_vector<light*>& spots, const xr_vector<light*>& shadowed)
+	void PackNativeClusterAndDxrLights_R5(
+		const xr_vector<light*>& pts,
+		const xr_vector<light*>& spots,
+		const xr_vector<light*>& shadowed,
+		xr_vector<SNativeClusterLightGPU>& outClusterLights)
 	{
+		outClusterLights.clear();
 		if (!ps_r4_native_graphics)
 			return;
 		auto* targetMain = RImplementation.TargetMain;
 		if (!targetMain || !targetMain->m_native_gfx || !targetMain->m_native_gfx->HasHiZThisFrame())
 			return;
 
-		static xr_vector<SNativeClusterLightGPU> gpuLights;
 		static std::vector<CDxrManagerDX12::SDxrWorldLightGPU> dxrWorldLights;
-		gpuLights.clear();
 		dxrWorldLights.clear();
 		const Fmatrix& mView = Device.m_rt_view.mView;
 
@@ -224,7 +228,7 @@ namespace
 			if (dxrWorldLights.size() < CDxrManagerDX12::kMaxWorldLights)
 				dxrWorldLights.push_back(PackDxrWorldLight(L, isSpot, isShadowed));
 
-			if (!ps_r4_clustered_lights || gpuLights.size() >= CNativeLighting::MAX_CLUSTER_LIGHTS)
+			if (!ps_r4_clustered_lights || outClusterLights.size() >= CNativeLighting::MAX_CLUSTER_LIGHTS)
 				return;
 
 			Fvector vPos, vDir;
@@ -243,7 +247,7 @@ namespace
 			const float innerCos = isSpot ? _cos(lCone * 0.35f) : -1.0f;
 			g.dirCone.set(vDir.x, vDir.y, vDir.z, outerCos);
 			g.spotExtra.set(1.0f / _max(innerCos - outerCos, 0.01f), L->m_volumetric_intensity, 1.0f, isShadowed ? 1.0f : 0.0f);
-			gpuLights.push_back(g);
+			outClusterLights.push_back(g);
 		};
 
 		for (light* L : pts) pushLight(L, false, false);
@@ -268,15 +272,6 @@ namespace
 			CDxrManagerDX12::Instance().UpdateWorldLights(
 				dxrWorldLights.empty() ? nullptr : dxrWorldLights.data(),
 				static_cast<u32>(dxrWorldLights.size()));
-		}
-
-		if (ps_r4_clustered_lights && targetMain->m_native_lighting && !gpuLights.empty())
-		{
-			targetMain->m_native_lighting->BuildLightClusters(
-				targetMain->m_native_gfx->GetViewContext(),
-				gpuLights.data(), static_cast<u32>(gpuLights.size()),
-				targetMain->m_native_gfx->GetWidth(),
-				targetMain->m_native_gfx->GetHeight());
 		}
 	}
 }
@@ -879,7 +874,48 @@ void CRender::RenderSubmit()
 	svp_stats::section_begin(svp_stats::SEC_FRAME);
 
 	// 1. Main Viewport G-Buffer Pass
+	TargetMain->m_asyncAoGiFence = 0;
+	TargetMain->m_asyncClusterFence = 0;
+	TargetMain->m_asyncSharcFence = 0;
+	TargetMain->m_asyncFroxelFence = 0;
 	TargetMain->SetActive(true);
+	// Unified Compute Skinning: skin every visible dynamic skeleton mesh ONCE per frame into
+	// split streams (12B SkinnedPos + 24B SkinnedAttrs + 12B SkinnedPosPrev) shared by G-Buffer,
+	// Sun Cascades, Spot Shadows, Forward, and DXR 1.1 BLAS.
+	{
+		auto& uniSkin = CUnifiedSkinManager::Instance();
+		uniSkin.BeginFrameCollect(Device.m_rt_view.dwFrame);
+		if (ps_r5_unified_skin)
+		{
+			for (u32 prio = 0; prio < 2; ++prio)
+				for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+					uniSkin.CollectDynamicQueue(GMBase.RGraph.mapDynamicPasses[prio][p]);
+			uniSkin.CollectDynamicSorted(GMBase.RGraph.mapDynamicSorted.Sorted);
+			if (bSUN)
+			{
+				for (u32 ci = 0; ci < m_sun_cascades.size(); ++ci)
+				{
+					if (ci < 3 && m_rt_sun_cascade_reused[ci])
+						continue;
+					for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+						uniSkin.CollectDynamicQueue(m_sun_cascades[ci].GMCascade.RGraph.mapDynamicPasses[0][p]);
+				}
+			}
+			for (light* L : LP_normal.v_shadowed)
+			{
+				if (!L) continue;
+				for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+					uniSkin.CollectDynamicQueue(L->GMLight.RGraph.mapDynamicPasses[0][p]);
+			}
+			for (light* L : LP_pending.v_shadowed)
+			{
+				if (!L) continue;
+				for (u32 p = 0; p < SHADER_PASSES_MAX; ++p)
+					uniSkin.CollectDynamicQueue(L->GMLight.RGraph.mapDynamicPasses[0][p]);
+			}
+			uniSkin.DispatchCollectedSkins();
+		}
+	}
 	TargetMain->phase_bus(ShaderBus::stage_frame);
 	svp_stats::section_begin(svp_stats::SEC_MAIN_GBUFFER);
 	renderGBuffer(!svp, true);
@@ -1026,68 +1062,184 @@ void CRender::RenderSubmit()
 	const u32 dbgLSh = u32(LP_normal.v_shadowed.size() + LP_pending.v_shadowed.size());
 	svp_stats::note_main_lights(dbgLP + dbgLS + dbgLSh, dbgLSh);
 
-	// Dynamic lights + Clustered Grid + Ray-Traced Dynamic Soft Shadows + SHARC Update + Froxel lights
+	// Dynamic lights + Ray-Traced Dynamic Soft Shadows + AsyncCompute (Clusters -> SHARC -> Froxels)
 	s_frameClusterPts.clear();
 	s_frameClusterSpots.clear();
 	s_frameClusterShadowed.clear();
 	s_frameDxrRtLights.clear();
+	static xr_vector<SNativeClusterLightGPU> s_framePackedClusterLights;
+	s_framePackedClusterLights.clear();
 	svp_stats::section_begin(svp_stats::SEC_MAIN_LIGHTS);
 	{
 		PIX_EVENT(DEFER_LIGHT_PREEXTRACTED);
 		render_lights(LP_normal);
 		render_lights(LP_pending);
-		DispatchNativeLightClusters_R5(s_frameClusterPts, s_frameClusterSpots, s_frameClusterShadowed);
+		PackNativeClusterAndDxrLights_R5(
+			s_frameClusterPts, s_frameClusterSpots, s_frameClusterShadowed, s_framePackedClusterLights);
 	}
 
-	// Dispatch hardware Ray-Traced Dynamic Light soft shadows + SHARC world radiance cache update
-	if (ps_r4_native_graphics && ps_r5_dxr && TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
-		CDxrManagerDX12::Instance().IsReady() &&
-		TargetMain->rt_Position && TargetMain->rt_Position->pSurface &&
-		TargetMain->rt_Color && TargetMain->rt_Color->pSurface &&
-		TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface &&
-		TargetMain->rt_ssfx_motion_vectors && TargetMain->rt_ssfx_motion_vectors->pSurface)
+	auto* posRt   = (TargetMain->rt_Position && TargetMain->rt_Position->pSurface) ? TargetMain->rt_Position->pSurface->renderTarget : nullptr;
+	auto* colRt   = (TargetMain->rt_Color && TargetMain->rt_Color->pSurface) ? TargetMain->rt_Color->pSurface->renderTarget : nullptr;
+	auto* accRt   = (TargetMain->rt_Accumulator && TargetMain->rt_Accumulator->pSurface) ? TargetMain->rt_Accumulator->pSurface->renderTarget : nullptr;
+	auto* mvRt    = (TargetMain->rt_ssfx_motion_vectors && TargetMain->rt_ssfx_motion_vectors->pSurface) ? TargetMain->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
+	auto* stbnTex = TargetMain->m_native_gfx ? TargetMain->m_native_gfx->GetSTBNTex() : nullptr;
+
+	// Dispatch hardware Ray-Traced Dynamic Light soft shadows on Direct BEFORE SHARC reads rt_Accumulator
+	const bool dxrBaseReady = (ps_r4_native_graphics && ps_r5_dxr && TargetMain->m_native_gfx &&
+		TargetMain->m_native_gfx->HasHiZThisFrame() && CDxrManagerDX12::Instance().IsReady() &&
+		posRt && colRt && accRt && mvRt && stbnTex);
+	if (dxrBaseReady && !s_frameDxrRtLights.empty())
 	{
-		auto* posRt   = TargetMain->rt_Position->pSurface->renderTarget;
-		auto* colRt   = TargetMain->rt_Color->pSurface->renderTarget;
-		auto* accRt   = TargetMain->rt_Accumulator->pSurface->renderTarget;
-		auto* mvRt    = TargetMain->rt_ssfx_motion_vectors->pSurface->renderTarget;
-		auto* stbnTex = TargetMain->m_native_gfx->GetSTBNTex();
 		const auto& vc = TargetMain->m_native_gfx->GetViewContext();
 		const bool dlssRRActive = (ps_r4_upscaler == 2 && ps_r5_dlss_rr > 0 &&
 			CStreamlineManager::Instance().IsDlssRRSupported());
-
-		if (!s_frameDxrRtLights.empty())
+		const Fmatrix prevVP = TargetMain->m_native_gfx->GetPrevViewProj();
+		const bool prevValid = TargetMain->m_native_gfx->HasPrevHiZ();
+		auto shadowLights = [&](CRenderTarget* T, const SR5ViewContext& view)
 		{
-			const Fmatrix prevVP = TargetMain->m_native_gfx->GetPrevViewProj();
-			const bool prevValid = TargetMain->m_native_gfx->HasPrevHiZ();
-			auto shadowLights = [&](CRenderTarget* T, const SR5ViewContext& view)
-			{
-				if (!T || !T->rt_dxr_lights || !T->rt_dxr_lights->pSurface || !T->rt_dxr_lights->pSurface->renderTarget)
-					return;
-				CDxrManagerDX12::Instance().DispatchRayTracedDynamicLights(
-					T->rt_Position->pSurface->renderTarget, T->rt_dxr_lights->pSurface->renderTarget,
-					T->rt_ssfx_motion_vectors->pSurface->renderTarget, T->rt_Accumulator->pSurface->renderTarget, stbnTex,
-					s_frameDxrRtLights.data(), static_cast<u32>(s_frameDxrRtLights.size()),
-					view, prevVP, prevValid, dlssRRActive, T->Width, T->Height);
-				T->clear_rt_neutral(T->rt_dxr_lights, 0.0f, 0.0f, 0.0f, 0.0f);
-			};
-			shadowLights(TargetMain, vc);
-			if (Device.m_SecondViewport.dual_accum)
-			{
-				SR5ViewContext scopeView = vc;
-				scopeView.mInvView.invert(Device.m_rt_view.matrices[1].mView);
-				scopeView.mProj = Device.m_rt_view.matrices[1].mProject;
-				scopeView.isSVP = true;
-				shadowLights(TargetSVP, scopeView);
-			}
-		}
-		if (ps_r5_dxr_reflections || ps_r5_dxr_gi)
+			if (!T || !T->rt_dxr_lights || !T->rt_dxr_lights->pSurface || !T->rt_dxr_lights->pSurface->renderTarget)
+				return;
+			CDxrManagerDX12::Instance().DispatchRayTracedDynamicLights(
+				T->rt_Position->pSurface->renderTarget, T->rt_dxr_lights->pSurface->renderTarget,
+				T->rt_ssfx_motion_vectors->pSurface->renderTarget, T->rt_Accumulator->pSurface->renderTarget, stbnTex,
+				s_frameDxrRtLights.data(), static_cast<u32>(s_frameDxrRtLights.size()),
+				view, prevVP, prevValid, dlssRRActive, T->Width, T->Height);
+			T->clear_rt_neutral(T->rt_dxr_lights, 0.0f, 0.0f, 0.0f, 0.0f);
+		};
+		shadowLights(TargetMain, vc);
+		if (Device.m_SecondViewport.dual_accum)
 		{
-			TargetMain->SyncLiveEnvmapsForDxr();
-			CDxrManagerDX12::Instance().DispatchSharcUpdate(
-				posRt, colRt, accRt, mvRt, stbnTex, vc, TargetMain->Width, TargetMain->Height);
+			SR5ViewContext scopeView = vc;
+			scopeView.mInvView.invert(Device.m_rt_view.matrices[1].mView);
+			scopeView.mProj = Device.m_rt_view.matrices[1].mProject;
+			scopeView.isSVP = true;
+			shadowLights(TargetSVP, scopeView);
 		}
 	}
+
+	// Post-lighting compute passes: Light Clusters -> SHARC Update -> 3D Froxel Volumetrics.
+	// When AsyncCompute is enabled, prepare all eligible passes on Direct once, split Direct ONCE,
+	// and chain them on AsyncCompute with surgical per-pass fences so each Direct consumer waits
+	// only for its own producer (RTGI/Refl never wait on Froxels; Froxels stays overlapped through
+	// combine_1, SSR, Water, Rain, and Forward!).
+	const bool wantClusters = (ps_r4_native_graphics && ps_r4_clustered_lights &&
+		TargetMain->m_native_gfx && TargetMain->m_native_gfx->HasHiZThisFrame() &&
+		TargetMain->m_native_lighting && !s_framePackedClusterLights.empty());
+	const bool wantSharc = (dxrBaseReady && (ps_r5_dxr_reflections || ps_r5_dxr_gi));
+	const bool native_froxels_active = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels);
+
+	const auto windSrv = (native_froxels_active && TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
+		? TargetMain->m_native_wind->GetWindFieldSrvBind()
+		: xrDX12::NativePass::SSrvBind::Null();
+	const Fvector4 windOrigin = (native_froxels_active && TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
+		? TargetMain->m_native_wind->GetFieldOriginParams()
+		: Fvector4{ 0.f, 0.f, 128.f, 0.f };
+
+	if (wantSharc)
+		TargetMain->SyncLiveEnvmapsForDxr();
+
+	u32  asyncClusterCount = 0;
+	bool asyncSharcReady = false;
+	bool asyncFroxelsReady = false;
+	if (ps_r5_async_compute != 0 && dxDev.IsAsyncComputeAvailable() &&
+		(wantClusters || wantSharc || native_froxels_active))
+	{
+		if (ID3D12GraphicsCommandList* directCmd = dxDev.GetCommandList())
+		{
+			if (wantClusters)
+				asyncClusterCount = TargetMain->m_native_lighting->PrepareAsyncLightClusters(
+					directCmd, s_framePackedClusterLights.data(), static_cast<u32>(s_framePackedClusterLights.size()));
+			if (wantSharc)
+				asyncSharcReady = CDxrManagerDX12::Instance().PrepareAsyncSharcUpdate(
+					directCmd, posRt, colRt, accRt, mvRt, stbnTex, TargetMain->m_native_gfx->GetViewContext());
+			if (native_froxels_active)
+				asyncFroxelsReady = TargetMain->m_froxels->PrepareAsyncVolumePasses(directCmd, windSrv);
+		}
+	}
+
+	bool clustersDone = false;
+	bool sharcDone = false;
+	bool froxelsDone = false;
+	if (asyncClusterCount > 0 || asyncSharcReady || asyncFroxelsReady)
+	{
+		if (ID3D12GraphicsCommandList* asyncCmd = dxDev.BeginAsyncComputeFromDirect())
+		{
+			PIX_CONTEXT(asyncCmd, ::Optick::GPU_QUEUE_COMPUTE);
+
+			// 1. Native Light Clusters -> own surgical fence
+			if (asyncClusterCount > 0)
+			{
+				TargetMain->m_native_lighting->BuildLightClusters(
+					TargetMain->m_native_gfx->GetViewContext(), nullptr, asyncClusterCount,
+					TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight(), asyncCmd);
+				if (asyncSharcReady || asyncFroxelsReady)
+				{
+					TargetMain->m_asyncClusterFence = dxDev.SplitAsyncComputeFence(asyncCmd);
+				}
+				else
+				{
+					TargetMain->m_asyncClusterFence = dxDev.EndAsyncCompute();
+					asyncCmd = nullptr;
+				}
+				clustersDone = (TargetMain->m_asyncClusterFence != 0);
+			}
+
+			// 2. SHARC Radiance Cache Update -> own surgical fence (before Froxels)
+			if (asyncSharcReady && asyncCmd)
+			{
+				const bool sharcDispatched = CDxrManagerDX12::Instance().DispatchSharcUpdate(
+					posRt, colRt, accRt, mvRt, stbnTex,
+					TargetMain->m_native_gfx->GetViewContext(), TargetMain->Width, TargetMain->Height, asyncCmd);
+				uint64_t f = 0;
+				if (asyncFroxelsReady)
+				{
+					f = dxDev.SplitAsyncComputeFence(asyncCmd);
+				}
+				else
+				{
+					f = dxDev.EndAsyncCompute();
+					asyncCmd = nullptr;
+				}
+				if (sharcDispatched && f != 0)
+				{
+					TargetMain->m_asyncSharcFence = f;
+					sharcDone = true;
+				}
+			}
+
+			// 3. 3D Froxel Volumetric Solve -> own surgical fence (overlaps SVP, combine_1, SSR, Water, Forward)
+			if (asyncFroxelsReady && asyncCmd)
+			{
+				TargetMain->m_froxels->DispatchVolumePasses(windSrv, windOrigin, false, asyncCmd);
+				TargetMain->m_asyncFroxelFence = dxDev.EndAsyncCompute();
+				asyncCmd = nullptr;
+				froxelsDone = (TargetMain->m_asyncFroxelFence != 0);
+			}
+			else if (dxDev.IsAsyncComputeOpen())
+			{
+				dxDev.EndAsyncCompute();
+				asyncCmd = nullptr;
+			}
+
+			RCache.MarkRTDirty();
+		}
+	}
+
+	// Clean Direct-queue fallback for any pass not executed on AsyncCompute
+	if (wantClusters && !clustersDone)
+	{
+		TargetMain->m_native_lighting->BuildLightClusters(
+			TargetMain->m_native_gfx->GetViewContext(),
+			s_framePackedClusterLights.data(), static_cast<u32>(s_framePackedClusterLights.size()),
+			TargetMain->m_native_gfx->GetWidth(), TargetMain->m_native_gfx->GetHeight());
+	}
+	if (wantSharc && !sharcDone)
+	{
+		CDxrManagerDX12::Instance().DispatchSharcUpdate(
+			posRt, colRt, accRt, mvRt, stbnTex,
+			TargetMain->m_native_gfx->GetViewContext(), TargetMain->Width, TargetMain->Height);
+	}
+
 	svp_stats::section_end(svp_stats::SEC_MAIN_LIGHTS);
 	s_frameClusterPts.clear();
 	s_frameClusterSpots.clear();
@@ -1096,28 +1248,21 @@ void CRender::RenderSubmit()
 	Device.m_SecondViewport.dual_accum = nullptr;
 	dxDev.WriteGpuTimestamp(TS_DynLEnd);
 
-	// Solve 3D Froxel Volumetric Fog & Lighting once on TargetMain BEFORE SVP combine.
-	// When Froxels also runs on AsyncCompute, it naturally chains FIFO behind Async Wind on the
-	// same AsyncCompute queue, avoiding a redundant Direct<->Async sync and empty barrier-only submit!
-	const bool native_froxels_active = (ps_r4_native_graphics && ps_r4_volumetric_froxels && TargetMain->m_froxels);
-	if (dxDev.HasPendingAsyncCompute() && !(native_froxels_active && ps_r5_async_compute != 0))
+	// If no new AsyncCompute batch opened above, sync any lingering prior async work (e.g. Async Wind)
+	// before proceeding to Direct-queue combine passes.
+	if (dxDev.HasPendingAsyncCompute() && !clustersDone && !sharcDone && !froxelsDone)
 	{
 		dxDev.SyncDirectAfterAsyncCompute();
 		RCache.MarkRTDirty();
 	}
 
-	if (native_froxels_active)
+	if (native_froxels_active && !froxelsDone)
 	{
-		const auto windSrv = (TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
-			? TargetMain->m_native_wind->GetWindFieldSrvBind()
-			: xrDX12::NativePass::SSrvBind::Null();
-		const Fvector4 windOrigin = (TargetMain->m_native_wind && TargetMain->m_native_wind->IsReady())
-			? TargetMain->m_native_wind->GetFieldOriginParams()
-			: Fvector4{ 0.f, 0.f, 128.f, 0.f };
-		TargetMain->m_froxels->DispatchVolumePasses(windSrv, windOrigin, ps_r5_async_compute != 0);
+		TargetMain->m_asyncFroxelFence = TargetMain->m_froxels->DispatchVolumePasses(
+			windSrv, windOrigin, false, nullptr);
 		RCache.MarkRTDirty();
 	}
-	else if (o.ssfx_volumetric)
+	else if (!native_froxels_active && o.ssfx_volumetric)
 	{
 		if (svp && TargetSVP && !ps_r__svp_skip_volumetric)
 		{
@@ -1948,8 +2093,6 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 						dynPosFade, dynRange, any03, any47, Target->Width, Target->Height);
 					Target->m_ssfx_sss_ext_valid = ranNativeExt;
 					Target->m_ssfx_sss_ext_rendered = ranNativeExt;
-					if (ranNativeExt)
-						Target->m_ssfx_sss_used_this_frame = true;
 				}
 				else
 				{

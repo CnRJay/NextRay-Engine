@@ -113,6 +113,7 @@ public:
 	// Main functionality
 	virtual void CalculateBones(BOOL bForceExact = FALSE) = 0; // Recalculate skeleton
 	virtual void CalculateBones_Invalidate() = 0;
+	virtual u32 GetBonePoseGen() const noexcept { return 0; }
 	// Copy the current bone transforms of another model
 	virtual bool CopyBonesFrom(IKinematics* from) = 0;
 	// shows the object's wallmarks made on this model, hides the rest

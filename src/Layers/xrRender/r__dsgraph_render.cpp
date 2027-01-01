@@ -17,6 +17,7 @@
 #include "FTreeVisual.h"
 #include "../xrRenderPC_R5/r5_meshlet_culler.h"
 #include "../xrRenderPC_R5/r5_gpu_tree_instancer.h"
+#include "../xrRenderPC_R5/r5_unified_skin.h"
 #include "../xrRenderPC_R5/r5_console.h"
 #endif
 
@@ -330,6 +331,33 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 				continue;
 		}
 		RCache.set_Element(item.pSE);
+#if defined(USE_DX12)
+		bool unifiedSkinSorted = false;
+		if (!item.b_hud_mode && !Device.m_SecondViewport.IsSVPFrame() && !g_svp_hud_frozen_pass &&
+			!RCache.is_TessEnabled() && ps_r5_unified_skin &&
+			(V->Type == MT_SKELETON_GEOMDEF_ST || V->Type == MT_SKELETON_GEOMDEF_PM) &&
+			item.pSE && !item.pSE->passes.empty() && item.pSE->passes[0])
+		{
+			const CSkeletonX* skel = (V->Type == MT_SKELETON_GEOMDEF_ST)
+				? static_cast<const CSkeletonX*>(static_cast<CSkeletonX_ST*>(V))
+				: static_cast<const CSkeletonX*>(static_cast<CSkeletonX_PM*>(V));
+			SPass* pass0 = item.pSE->passes[0]._get();
+			if (skel && !skel->uses_single_bone_transform() &&
+				pass0->vs._get() && pass0->constants._get() && !pass0->hs._get() && !pass0->ds._get() &&
+				CUnifiedSkinManager::Instance().HasActiveSlotForMesh(skel))
+			{
+				if (SVS* passVs = CUnifiedSkinManager::Instance().GetOrCreatePassthroughVS(pass0->vs._get()))
+				{
+					if (R_constant_table* passCs = CUnifiedSkinManager::Instance().GetOrCreatePassthroughCTable(pass0->constants._get(), passVs))
+					{
+						RCache.set_VS(passVs);
+						RCache.set_Constants(passCs);
+						unifiedSkinSorted = true;
+					}
+				}
+			}
+		}
+#endif
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 		if constexpr (BusMask)
 			bus_mask_apply(item.bus_tag);
@@ -342,7 +370,15 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 		//{
 		//	//new feature
 		//}
+#if defined(USE_DX12)
+		if (unifiedSkinSorted)
+			CUnifiedSkinManager::Instance().SetCurrentDrawArmed(true);
+#endif
 		V->Render(calcLOD(svp_ssa(item.ssa), V->vis.sphere.R));
+#if defined(USE_DX12)
+		if (unifiedSkinSorted)
+			CUnifiedSkinManager::Instance().SetCurrentDrawArmed(false);
+#endif
 #if RENDER == R_R4 || RENDER == R_R5
 		if (s_svp_objective_suppress_wpnfx)
 		{
@@ -737,10 +773,39 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             }
 #endif
 
-            // Compare low key stuff regardless, too high collision probability
-            if (packet.pVS != pVS)
+            auto& item = packet.item;
+            vs_type effVS = packet.pVS;
+            R_constant_table* effCS = packet.pCS;
+#if defined(USE_DX12)
+            bool unifiedSkinBound = false;
+            if (!static_geometry && !item.b_hud_mode && !Device.m_SecondViewport.IsSVPFrame() &&
+                !g_svp_hud_frozen_pass && !pHS && !pDS && !RCache.is_TessEnabled() &&
+                ps_r5_unified_skin && item.pVisual &&
+                (item.pVisual->Type == MT_SKELETON_GEOMDEF_ST || item.pVisual->Type == MT_SKELETON_GEOMDEF_PM))
             {
-                pVS = packet.pVS;
+                const CSkeletonX* skel = (item.pVisual->Type == MT_SKELETON_GEOMDEF_ST)
+                    ? static_cast<const CSkeletonX*>(static_cast<CSkeletonX_ST*>(item.pVisual))
+                    : static_cast<const CSkeletonX*>(static_cast<CSkeletonX_PM*>(item.pVisual));
+                if (skel && !skel->uses_single_bone_transform() &&
+                    CUnifiedSkinManager::Instance().HasActiveSlotForMesh(skel))
+                {
+                    if (SVS* passVs = CUnifiedSkinManager::Instance().GetOrCreatePassthroughVS(packet.pVS))
+                    {
+                        if (R_constant_table* passCs = CUnifiedSkinManager::Instance().GetOrCreatePassthroughCTable(packet.pCS, passVs))
+                        {
+                            effVS = passVs;
+                            effCS = passCs;
+                            unifiedSkinBound = true;
+                        }
+                    }
+                }
+            }
+#endif
+
+            // Compare low key stuff regardless, too high collision probability
+            if (effVS != pVS)
+            {
+                pVS = effVS;
                 RCache.set_VS(pVS);
             }
 
@@ -753,9 +818,9 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 }
             }
 
-            if (packet.pCS != pCS)
+            if (effCS != pCS)
             {
-                pCS = packet.pCS;
+                pCS = effCS;
                 RCache.set_Constants(pCS);
             }
 
@@ -790,7 +855,6 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 continue;
             }
 #endif
-			auto& item = packet.item;
 			// Opaque custom-FOV geometry keeps all of its original material passes.
 			CCustomFOVInitializer projection(item.fov, true);
 			if (!static_geometry)
@@ -870,7 +934,15 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 				}
 			}
 #endif
+#if defined(USE_DX12)
+			if (unifiedSkinBound)
+				CUnifiedSkinManager::Instance().SetCurrentDrawArmed(true);
+#endif
 			item.pVisual->Render(LOD);
+#if defined(USE_DX12)
+			if (unifiedSkinBound)
+				CUnifiedSkinManager::Instance().SetCurrentDrawArmed(false);
+#endif
 		}
 
 #if RENDER == R_R4 || RENDER == R_R5

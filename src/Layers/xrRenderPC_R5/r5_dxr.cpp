@@ -6,6 +6,7 @@
 #include "r5_console.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
+#include "r5_unified_skin.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
@@ -677,11 +678,15 @@ bool CDxrManagerDX12::EnsureSkinResources()
 		return false;
 	}
 	m_skins.resize(kMaxSkins);
+	if (!m_skinBlasIndicesBuf.CreateStructured("DxrSkinBlasIndices", kSkinTris * 3u, sizeof(u32), false))
+		return false;
 	return m_skinRestBuf.CreateStructured("DxrSkinRest", kSkinVerts, sizeof(SDxrVertexGPU), false);
 }
 
 void CDxrManagerDX12::ReleaseSkin(SDxrSkin& skin)
 {
+	if (skin.usesUnified && skin.skeleton)
+		CUnifiedSkinManager::Instance().ClearDxrMirrorForSkeleton(skin.skeleton);
 	if (skin.vertAlloc.AllocHandle)
 		m_skinVertBlock->FreeAllocation(skin.vertAlloc);
 	if (skin.triAlloc.AllocHandle)
@@ -697,7 +702,7 @@ void CDxrManagerDX12::ReleaseSkin(SDxrSkin& skin)
 namespace
 {
 	D3D12_RAYTRACING_GEOMETRY_DESC SkinGeometry(u32 firstTri, u32 triCount, const xrDX12::CDx12NativeBuffer& verts,
-		const xrDX12::CDx12NativeBuffer& indices, u32 vertCount)
+		u32 vertStride, const xrDX12::CDx12NativeBuffer& indices, u32 vertCount)
 	{
 		D3D12_RAYTRACING_GEOMETRY_DESC geom{};
 		geom.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
@@ -705,7 +710,7 @@ namespace
 		geom.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
 		geom.Triangles.VertexCount = vertCount;
 		geom.Triangles.VertexBuffer.StartAddress = verts.GetResource()->GetGPUVirtualAddress();
-		geom.Triangles.VertexBuffer.StrideInBytes = sizeof(CDxrManagerDX12::SDxrVertexGPU);
+		geom.Triangles.VertexBuffer.StrideInBytes = vertStride;
 		geom.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 		geom.Triangles.IndexCount = triCount * 3u;
 		geom.Triangles.IndexBuffer = indices.GetResource()->GetGPUVirtualAddress() + u64(firstTri) * 3u * sizeof(u32);
@@ -802,12 +807,44 @@ CDxrManagerDX12::SDxrSkin* CDxrManagerDX12::AcquireSkin(
 	if (meshes.empty())
 		return nullptr;
 
+	// Check if every submesh of this skeleton is already compute-skinned in CUnifiedSkinManager (12B SkinnedPos!)
+	auto& uni = CUnifiedSkinManager::Instance();
+	static std::vector<u32> uniFirstVerts;
+	static std::vector<u64> uniSlotGens;
+	uniFirstVerts.clear();
+	uniSlotGens.clear();
+	bool canUseUnified = (ps_r5_unified_skin != 0 && uni.IsFrameActive() &&
+		uni.GetSkinnedPosBuffer().IsValid() && m_skinBlasIndicesBuf.IsValid());
+	if (canUseUnified)
+	{
+		uniFirstVerts.reserve(meshes.size());
+		uniSlotGens.reserve(meshes.size());
+		for (const SMesh& m : meshes)
+		{
+			u32 uFirst = 0, uVerts = 0;
+			u64 uGen = 0;
+			bool uMirrored = false;
+			if (!uni.LookupActiveMeshForDxr(di.skeleton, m.skel, uFirst, uVerts, uGen, uMirrored) ||
+				uVerts != m.vertCount)
+			{
+				canUseUnified = false;
+				break;
+			}
+			uniFirstVerts.push_back(uFirst);
+			uniSlotGens.push_back(uGen);
+		}
+	}
+	const u64 curUnifiedEpoch = uni.GetPoolEpoch();
+
 	SDxrSkin* freeSkin = nullptr;
 	for (SDxrSkin& skin : m_skins)
 	{
 		if (skin.skeleton == di.skeleton)
 		{
-			if (skin.lastUsed == frameIndex || (skin.meshData == meshData && skin.vertCount == vertCount && skin.triCount == triCount))
+			const bool modeMatches = (skin.usesUnified == canUseUnified) &&
+				(!skin.usesUnified || (skin.unifiedPoolEpoch == curUnifiedEpoch &&
+					skin.unifiedSlotGens == uniSlotGens && skin.unifiedFirstVerts == uniFirstVerts));
+			if (modeMatches && (skin.lastUsed == frameIndex || (skin.meshData == meshData && skin.vertCount == vertCount && skin.triCount == triCount)))
 			{
 				skin.lastUsed = frameIndex;
 				return &skin;
@@ -823,7 +860,9 @@ CDxrManagerDX12::SDxrSkin* CDxrManagerDX12::AcquireSkin(
 		return nullptr;
 
 	auto& dev = xrDX12::CDx12Device::Instance();
-	const D3D12_RAYTRACING_GEOMETRY_DESC geom = SkinGeometry(m_skinFirstTri, triCount, m_dxrVertsBuf, m_dxrIndicesBuf, m_skinFirstVert + kSkinVerts);
+	const D3D12_RAYTRACING_GEOMETRY_DESC geom = canUseUnified
+		? SkinGeometry(0u, triCount, uni.GetSkinnedPosBuffer(), sizeof(Fvector), m_skinBlasIndicesBuf, CUnifiedSkinManager::kMaxPoolVerts)
+		: SkinGeometry(m_skinFirstTri, triCount, m_dxrVertsBuf, sizeof(SDxrVertexGPU), m_dxrIndicesBuf, m_skinFirstVert + kSkinVerts);
 	const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = SkinInputs(geom);
 	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
 	dev.GetDevice5()->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
@@ -862,64 +901,95 @@ CDxrManagerDX12::SDxrSkin* CDxrManagerDX12::AcquireSkin(
 
 	SDxrSkin& skin = *freeSkin;
 	auto& allocator = xrDX12::CDx12Allocator::Instance();
-	const auto vertSlice = allocator.AllocateUpload(dev.GetFrameIndex(), u64(vertCount) * sizeof(SDxrVertexGPU), 16u);
 	const auto idxSlice = allocator.AllocateUpload(dev.GetFrameIndex(), u64(triCount) * 3u * sizeof(u32), 16u);
-	if (!vertSlice.IsValid() || !idxSlice.IsValid())
+	xrDX12::SUploadSlice vertSlice{};
+	xrDX12::SUploadSlice blasIdxSlice{};
+	if (canUseUnified)
+		blasIdxSlice = allocator.AllocateUpload(dev.GetFrameIndex(), u64(triCount) * 3u * sizeof(u32), 16u);
+	else
+		vertSlice = allocator.AllocateUpload(dev.GetFrameIndex(), u64(vertCount) * sizeof(SDxrVertexGPU), 16u);
+
+	if (!idxSlice.IsValid() || (canUseUnified ? !blasIdxSlice.IsValid() : !vertSlice.IsValid()))
 	{
 		ReleaseSkin(skin);
 		return nullptr;
 	}
 
-	auto* outVert = static_cast<SDxrVertexGPU*>(static_cast<void*>(vertSlice.cpuPtr));
 	auto* outIdx = static_cast<u32*>(static_cast<void*>(idxSlice.cpuPtr));
+	auto* outBlasIdx = canUseUnified ? static_cast<u32*>(static_cast<void*>(blasIdxSlice.cpuPtr)) : nullptr;
+	auto* outVert = canUseUnified ? nullptr : static_cast<SDxrVertexGPU*>(static_cast<void*>(vertSlice.cpuPtr));
 	u32 baseVert = m_skinFirstVert + u32(skin.firstVert);
 	const size_t firstMat = m_skinFirstMat + size_t(&skin - m_skins.data()) * kMaxSkinMeshes;
+	skin.meshVerts.clear();
+	skin.meshPtrs.clear();
 	for (size_t mi = 0; mi < meshes.size(); ++mi)
 	{
 		const SMesh& m = meshes[mi];
-		SDxrVertexGPU sv;
-		for (u32 i = 0; i < m.vertCount; ++i)
+		const u32 matId = u32(firstMat) + std::min(u32(mi), kMaxSkinMeshes - 1u);
+		if (canUseUnified)
 		{
-			if (const vertBoned1W* v = *m.skel->Vertices1W)
+			const u32 uBaseVert = uniFirstVerts[mi];
+			for (u32 i = 0; i < m.indexCount / 3u * 3u; ++i)
 			{
-				const u16 bone = u16(v[i].matrix);
-				PutSkinVertex(sv, v[i].P, v[i].N, v[i].u, v[i].v, &bone, nullptr, 1u, skeletonBoneCount);
+				*outIdx++ = baseVert + m.indices[i];
+				*outBlasIdx++ = uBaseVert + m.indices[i];
 			}
-			else if (const vertBoned2W* v = *m.skel->Vertices2W)
-			{
-				const u16 bones[2] = { v[i].matrix0, v[i].matrix1 };
-				const float w0 = 1.0f - v[i].w;
-				PutSkinVertex(sv, v[i].P, v[i].N, v[i].u, v[i].v, bones, &w0, 2u, skeletonBoneCount);
-			}
-			else if (const vertBoned3W* v = *m.skel->Vertices3W)
-			{
-				const u16 bones[3] = { v[i].m[0], v[i].m[1], v[i].m[2] };
-				const float w[2] = { v[i].w[0], v[i].w[1] };
-				PutSkinVertex(sv, v[i].P, v[i].N, v[i].u, v[i].v, bones, w, 3u, skeletonBoneCount);
-			}
-			else
-			{
-				const vertBoned4W& v4 = (*m.skel->Vertices4W)[i];
-				const u16 bones[4] = { v4.m[0], v4.m[1], v4.m[2], v4.m[3] };
-				const float w[3] = { v4.w[0], v4.w[1], v4.w[2] };
-				PutSkinVertex(sv, v4.P, v4.N, v4.u, v4.v, bones, w, 4u, skeletonBoneCount);
-			}
-			*outVert++ = sv;
+			uni.RegisterDxrMirror(di.skeleton, m.skel, baseVert, matId);
 		}
-		for (u32 i = 0; i < m.indexCount / 3u * 3u; ++i)
-			*outIdx++ = baseVert + m.indices[i];
+		else
+		{
+			SDxrVertexGPU sv;
+			for (u32 i = 0; i < m.vertCount; ++i)
+			{
+				if (const vertBoned1W* v = *m.skel->Vertices1W)
+				{
+					const u16 bone = u16(v[i].matrix);
+					PutSkinVertex(sv, v[i].P, v[i].N, v[i].u, v[i].v, &bone, nullptr, 1u, skeletonBoneCount);
+				}
+				else if (const vertBoned2W* v = *m.skel->Vertices2W)
+				{
+					const u16 bones[2] = { v[i].matrix0, v[i].matrix1 };
+					const float w0 = 1.0f - v[i].w;
+					PutSkinVertex(sv, v[i].P, v[i].N, v[i].u, v[i].v, bones, &w0, 2u, skeletonBoneCount);
+				}
+				else if (const vertBoned3W* v = *m.skel->Vertices3W)
+				{
+					const u16 bones[3] = { v[i].m[0], v[i].m[1], v[i].m[2] };
+					const float w[2] = { v[i].w[0], v[i].w[1] };
+					PutSkinVertex(sv, v[i].P, v[i].N, v[i].u, v[i].v, bones, w, 3u, skeletonBoneCount);
+				}
+				else
+				{
+					const vertBoned4W& v4 = (*m.skel->Vertices4W)[i];
+					const u16 bones[4] = { v4.m[0], v4.m[1], v4.m[2], v4.m[3] };
+					const float w[3] = { v4.w[0], v4.w[1], v4.w[2] };
+					PutSkinVertex(sv, v4.P, v4.N, v4.u, v4.v, bones, w, 4u, skeletonBoneCount);
+				}
+				*outVert++ = sv;
+			}
+			for (u32 i = 0; i < m.indexCount / 3u * 3u; ++i)
+				*outIdx++ = baseVert + m.indices[i];
+		}
 		baseVert += m.vertCount;
 		skin.meshVerts.push_back(m.vertCount);
+		skin.meshPtrs.push_back(m.skel);
 		if (mi < kMaxSkinMeshes)
 			m_materialsCpu[firstMat + mi].tex = ResolveVisualBaseTexture(m.visual);
 	}
-	copies.push_back({ &m_skinRestBuf, skin.firstVert * sizeof(SDxrVertexGPU), vertSlice });
+	if (canUseUnified)
+		copies.push_back({ &m_skinBlasIndicesBuf, skin.firstTri * 3u * sizeof(u32), blasIdxSlice });
+	else
+		copies.push_back({ &m_skinRestBuf, skin.firstVert * sizeof(SDxrVertexGPU), vertSlice });
 	copies.push_back({ &m_dxrIndicesBuf, (m_skinFirstTri + skin.firstTri) * 3u * sizeof(u32), idxSlice });
 	uploadedVerts += vertCount;
 	m_materialsDirty = true;
 
 	skin.skeleton = di.skeleton;
 	skin.meshData = meshData;
+	skin.usesUnified = canUseUnified;
+	skin.unifiedPoolEpoch = canUseUnified ? curUnifiedEpoch : 0ull;
+	skin.unifiedFirstVerts = canUseUnified ? uniFirstVerts : std::vector<u32>{};
+	skin.unifiedSlotGens = canUseUnified ? uniSlotGens : std::vector<u64>{};
 	skin.vertCount = vertCount;
 	skin.triCount = triCount;
 	skin.lastUsed = frameIndex;
@@ -930,6 +1000,7 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 	std::vector<SDxrSkin*>& outSkins)
 {
 	auto& dev = xrDX12::CDx12Device::Instance();
+	auto& uni = CUnifiedSkinManager::Instance();
 	std::sort(dynInstances.begin(), dynInstances.end(),
 		[](const SDxrDynamicInstance& a, const SDxrDynamicInstance& b) { return a.distSq < b.distSq; });
 
@@ -948,39 +1019,103 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 	{
 		m_skinRestBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
 		m_dxrIndicesBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
+		if (m_skinBlasIndicesBuf.IsValid())
+			m_skinBlasIndicesBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
 		dev.FlushBarriers(cmd);
 		for (const SDxrSkinCopy& c : copies)
 			cmd->CopyBufferRegion(c.dst->GetResource(), c.dstOffset, c.src.resource, c.src.offset, c.src.size);
 		m_skinRestBuf.TransitionTo(cmd, kSrvAll);
 		m_dxrIndicesBuf.TransitionTo(cmd, kSrvAll);
+		if (m_skinBlasIndicesBuf.IsValid())
+			m_skinBlasIndicesBuf.TransitionTo(cmd, kSrvAll);
 		dev.FlushBarriers(cmd);
 	}
 	if (m_materialsDirty)
 		RefreshMaterialTable(cmd, dev.GetFrameIndex(), frameIndex);
 
 	// 2. Find the ones that moved. Far ones are posed every other frame, still ones cost nothing
-	struct SJob { SDxrSkin* skin; D3D12_GPU_VIRTUAL_ADDRESS pose; u64 scratch; bool refit; };
+	struct SJob
+	{
+		SDxrSkin*                 skin = nullptr;
+		D3D12_GPU_VIRTUAL_ADDRESS pose = 0;
+		u64                       scratch = 0;
+		bool                      refit = false;
+		bool                      usesUnified = false;
+		bool                      needsUnifiedPack = false;
+	};
 	static std::vector<SJob> jobs;
 	static std::vector<float> pose;
 	jobs.clear();
 	u64 scratchUsed = 0;
+	bool anyLegacySkin = false;
+	bool anyUnifiedPack = false;
+
 	for (size_t i = 0; i < dynInstances.size(); ++i)
 	{
 		SDxrSkin* skin = outSkins[i];
 		if (!skin || std::any_of(jobs.begin(), jobs.end(), [skin](const SJob& j) { return j.skin == skin; }))
 			continue;
 		const u32 slot = u32(skin - m_skins.data());
-		if (skin->built && dynInstances[i].distSq > 15.0f * 15.0f && ((frameIndex + slot) & 1u))
-			continue;
-
 		CKinematics* K = dynInstances[i].skeleton;
 		const u32 boneCount = K->LL_BoneCount();
 		if (boneCount == 0u || boneCount > 256u)
 			continue;
+
+		const bool hasArena = g_rt_bone_arena.active &&
+			K->m_rt_bone_frame == g_rt_bone_arena.frame_id &&
+			K->m_rt_bone_count == boneCount;
+		u32 curGen = hasArena ? K->m_rt_bone_pose_gen : K->GetBonePoseGen();
+		if (skin->built && skin->poseGen == curGen)
+			continue;
+
+		// Keep every-other-frame BLAS throttling for far skeletons updating every frame (gap <= 1),
+		// but never delay a throttled skeleton (gap > 1) on the exact frame it refreshes its pose.
+		const u32 boneGap = hasArena ? K->m_rt_bone_gap : K->GetBoneUpdateGap();
+		if (skin->built && dynInstances[i].distSq > 15.0f * 15.0f && boneGap <= 1u && ((frameIndex + slot) & 1u))
+			continue;
+
+		// Refitting slowly makes the shape slower to trace, so build it again now and then
+		const bool refit = skin->built && skin->refits < 64u + slot % 16u;
+		const D3D12_RAYTRACING_GEOMETRY_DESC geom = skin->usesUnified
+			? SkinGeometry(0u, skin->triCount, uni.GetSkinnedPosBuffer(), sizeof(Fvector), m_skinBlasIndicesBuf, CUnifiedSkinManager::kMaxPoolVerts)
+			: SkinGeometry(m_skinFirstTri, skin->triCount, m_dxrVertsBuf, sizeof(SDxrVertexGPU), m_dxrIndicesBuf, m_skinFirstVert + kSkinVerts);
+		const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = SkinInputs(geom);
+		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+		dev.GetDevice5()->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+		const u64 scratchBytes = ((refit ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes) + 255ull) & ~255ull;
+		if (scratchUsed + scratchBytes > kSkinScratchBytes)
+			continue;
+
+		if (skin->usesUnified)
+		{
+			// Unified skinning ALREADY posed SkinnedPos (12B) + SkinnedAttrs (24B) earlier this frame!
+			// Only check if Frame-0 newly attached DXR mirror still needs zero-skinning pack into m_dxrVertsBuf.
+			bool needsPack = false;
+			for (size_t mi = 0; mi < skin->meshPtrs.size(); ++mi)
+			{
+				u32 uFirst = 0, uVerts = 0;
+				u64 uGen = 0;
+				bool uMirrored = false;
+				if (!uni.LookupActiveMeshForDxr(skin->skeleton, skin->meshPtrs[mi], uFirst, uVerts, uGen, uMirrored) || !uMirrored)
+				{
+					needsPack = true;
+					break;
+				}
+			}
+			jobs.push_back({ skin, 0, scratchUsed, refit, true, needsPack });
+			scratchUsed += scratchBytes;
+			skin->poseGen = curGen;
+			skin->refits = refit ? skin->refits + 1u : 0u;
+			skin->built = true;
+			if (needsPack)
+				anyUnifiedPack = true;
+			continue;
+		}
+
 		pose.resize(boneCount * 12u);
 		auto setBone = [](u32 b, const Fmatrix& m) { CopyFmatrixToDxrTransform(m, reinterpret_cast<float(*)[4]>(&pose[b * 12u])); };
 		bool usedArena = false;
-		if (g_rt_bone_arena.active && K->m_rt_bone_frame == g_rt_bone_arena.frame_id && K->m_rt_bone_count == boneCount)
+		if (hasArena)
 		{
 			xrCriticalSectionGuard guard(&g_rt_bone_arena.lock);
 			if (size_t(K->m_rt_bone_offset) + size_t(boneCount) <= g_rt_bone_arena.matrices.size())
@@ -993,55 +1128,96 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 		if (!usedArena)
 		{
 			xrCriticalSectionGuard guard(&K->UCalc_Mutex);
+			curGen = K->GetBonePoseGen();
 			for (u32 b = 0; b < boneCount; ++b)
 				setBone(b, K->LL_GetBoneInstance(u16(b)).mRenderTransform);
 		}
 		if (skin->built && skin->pose == pose)
+		{
+			skin->poseGen = curGen;
 			continue;
+		}
 
-		// Refitting slowly makes the shape slower to trace, so build it again now and then
-		const bool refit = skin->built && skin->refits < 64u + slot % 16u;
-		const D3D12_RAYTRACING_GEOMETRY_DESC geom = SkinGeometry(m_skinFirstTri, skin->triCount, m_dxrVertsBuf, m_dxrIndicesBuf, m_skinFirstVert + kSkinVerts);
-		const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = SkinInputs(geom);
-		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
-		dev.GetDevice5()->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
-		const u64 scratchBytes = ((refit ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes) + 255ull) & ~255ull;
-		if (scratchUsed + scratchBytes > kSkinScratchBytes)
-			continue;
 		const auto cb = xrDX12::NativePass::UploadCB(pose.data(), pose.size() * sizeof(float));
 		if (!cb.gpuAddr)
 			continue;
-		jobs.push_back({ skin, cb.gpuAddr, scratchUsed, refit });
+		jobs.push_back({ skin, cb.gpuAddr, scratchUsed, refit, false, false });
 		scratchUsed += scratchBytes;
 		skin->pose = pose;
+		skin->poseGen = curGen;
 		skin->refits = refit ? skin->refits + 1u : 0u;
 		skin->built = true;
+		anyLegacySkin = true;
 	}
 	if (jobs.empty())
 		return;
 
-	// 3. Pose the vertices
-	m_dxrVertsBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	dev.FlushBarriers(cmd);
-	cmd->SetComputeRootSignature(xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig());
-	cmd->SetPipelineState(m_psoSkin);
-	for (const SJob& job : jobs)
+	// 3. Pose legacy fallback vertices OR zero-skinning pack Frame-0 unified mirrors into m_dxrVertsBuf
+	//    (For steady-state unified skins, ZERO compute dispatches run here!)
+	if (anyLegacySkin || anyUnifiedPack)
 	{
-		cmd->SetComputeRootConstantBufferView(1, job.pose);
-		u32 first = u32(job.skin->firstVert);
-		const u32 firstMat = m_skinFirstMat + u32(job.skin - m_skins.data()) * kMaxSkinMeshes;
-		for (size_t mi = 0; mi < job.skin->meshVerts.size(); ++mi)
+		m_dxrVertsBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		dev.FlushBarriers(cmd);
+		cmd->SetComputeRootSignature(xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig());
+
+		if (anyLegacySkin)
 		{
-			const u32 count = job.skin->meshVerts[mi];
-			const u32 rc[6] = { m_skinRestBuf.GetSrv().index, m_dxrVertsBuf.GetUav().index, first, m_skinFirstVert + first, count,
-				firstMat + std::min(u32(mi), kMaxSkinMeshes - 1u) };
-			cmd->SetComputeRoot32BitConstants(0, 6, rc, 0);
-			cmd->Dispatch((count + 63u) / 64u, 1u, 1u);
-			first += count;
+			cmd->SetPipelineState(m_psoSkin);
+			for (const SJob& job : jobs)
+			{
+				if (job.usesUnified)
+					continue;
+				cmd->SetComputeRootConstantBufferView(1, job.pose);
+				u32 first = u32(job.skin->firstVert);
+				const u32 firstMat = m_skinFirstMat + u32(job.skin - m_skins.data()) * kMaxSkinMeshes;
+				for (size_t mi = 0; mi < job.skin->meshVerts.size(); ++mi)
+				{
+					const u32 count = job.skin->meshVerts[mi];
+					const u32 rc[6] = { m_skinRestBuf.GetSrv().index, m_dxrVertsBuf.GetUav().index, first, m_skinFirstVert + first, count,
+						firstMat + std::min(u32(mi), kMaxSkinMeshes - 1u) };
+					cmd->SetComputeRoot32BitConstants(0, 6, rc, 0);
+					cmd->Dispatch((count + 63u) / 64u, 1u, 1u);
+					first += count;
+				}
+			}
 		}
+
+		if (anyUnifiedPack)
+		{
+			if (ID3D12PipelineState* packPso = uni.GetPackToDxrPso())
+			{
+				const u32 posSrvIdx = uni.GetSkinnedPosBuffer().GetSrv().index;
+				const u32 attrsSrvIdx = uni.GetSkinnedAttrsBuffer().GetSrv().index;
+				const u32 dxrUavIdx = m_dxrVertsBuf.GetUav().index;
+				cmd->SetPipelineState(packPso);
+				for (const SJob& job : jobs)
+				{
+					if (!job.usesUnified || !job.needsUnifiedPack)
+						continue;
+					u32 first = u32(job.skin->firstVert);
+					const u32 firstMat = m_skinFirstMat + u32(job.skin - m_skins.data()) * kMaxSkinMeshes;
+					for (size_t mi = 0; mi < job.skin->meshVerts.size(); ++mi)
+					{
+						const u32 count = job.skin->meshVerts[mi];
+						u32 rc[16]{};
+						rc[0] = posSrvIdx;
+						rc[1] = attrsSrvIdx;
+						rc[4] = dxrUavIdx;
+						rc[5] = job.skin->unifiedFirstVerts[mi];
+						rc[7] = count;
+						rc[8] = m_skinFirstVert + first;
+						rc[9] = firstMat + std::min(u32(mi), kMaxSkinMeshes - 1u);
+						cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
+						cmd->Dispatch((count + 63u) / 64u, 1u, 1u);
+						first += count;
+					}
+				}
+			}
+		}
+
+		m_dxrVertsBuf.TransitionTo(cmd, kSrvAll);
+		dev.FlushBarriers(cmd);
 	}
-	m_dxrVertsBuf.TransitionTo(cmd, kSrvAll);
-	dev.FlushBarriers(cmd);
 
 	// 4. Fit their shapes to the new pose (sync COPY/CS writes & prior AS reads/writes -> BLAS build)
 	ID3D12GraphicsCommandList7* cmd7 = dev.IsEnhancedBarriersActive() ? dev.GetCommandList7() : nullptr;
@@ -1071,8 +1247,11 @@ void CDxrManagerDX12::UpdateSkins(ID3D12GraphicsCommandList4* cmd, std::vector<S
 	}
 	for (const SJob& job : jobs)
 	{
-		const D3D12_RAYTRACING_GEOMETRY_DESC geom = SkinGeometry(m_skinFirstTri + u32(job.skin->firstTri), job.skin->triCount,
-			m_dxrVertsBuf, m_dxrIndicesBuf, m_skinFirstVert + kSkinVerts);
+		const D3D12_RAYTRACING_GEOMETRY_DESC geom = job.usesUnified
+			? SkinGeometry(u32(job.skin->firstTri), job.skin->triCount, uni.GetSkinnedPosBuffer(), sizeof(Fvector),
+				m_skinBlasIndicesBuf, CUnifiedSkinManager::kMaxPoolVerts)
+			: SkinGeometry(m_skinFirstTri + u32(job.skin->firstTri), job.skin->triCount,
+				m_dxrVertsBuf, sizeof(SDxrVertexGPU), m_dxrIndicesBuf, m_skinFirstVert + kSkinVerts);
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = SkinInputs(geom);
 		build.DestAccelerationStructureData = m_skinBlasRes->GetGPUVirtualAddress() + job.skin->blasOffset;
@@ -1259,7 +1438,11 @@ bool CDxrManagerDX12::BuildStaticLevelAS(const SDxrLevelGeometry& g)
 		return false;
 	const u32 triCount = u32(g.indices.size() / 3u);
 	if (g.models.empty() || g.placements.empty() || triCount + kSkinTris > kMaxTris)
+	{
+		Msg("! [DX12 DXR 1.1] BuildStaticLevelAS skipped: models=%u placements=%u tris=%u (max=%u).",
+			u32(g.models.size()), u32(g.placements.size()), triCount, kMaxTris - kSkinTris);
 		return false;
+	}
 
 	CTimer timer;
 	timer.Start();
@@ -1271,6 +1454,8 @@ bool CDxrManagerDX12::BuildStaticLevelAS(const SDxrLevelGeometry& g)
 	if (!BuildCompactedBlases(dev, g.verts.data(), sizeof(SDxrVertexGPU), u32(g.verts.size()), g.indices.data(), u32(g.indices.size()),
 		g.models, L"xrDX12_DXR_LevelBLAS", blasRes, blasAddrs, blasBytes, blasRawBytes))
 	{
+		Msg("! [DX12 DXR 1.1] BuildStaticLevelAS failed: BuildCompactedBlases failed for %u models (%u tris).",
+			u32(g.models.size()), triCount);
 		return false;
 	}
 
@@ -1631,6 +1816,54 @@ CDxrManagerDX12::SDxrSceneCB CDxrManagerDX12::BuildSceneCB(
 	return sc;
 }
 
+bool CDxrManagerDX12::PrepareAsyncSharcUpdate(
+	ID3D12GraphicsCommandList* directCmd,
+	xrDX12::CDx12RenderTarget* posRt,
+	xrDX12::CDx12RenderTarget* colRt,
+	xrDX12::CDx12RenderTarget* accumRt,
+	xrDX12::CDx12RenderTarget* mvRt,
+	xrDX12::CDx12NativeTexture3D* stbnTex,
+	const SR5ViewContext& vc)
+{
+	if (!directCmd || !ps_r4_native_graphics || !ps_r5_dxr || (!ps_r5_dxr_reflections && !ps_r5_dxr_gi) || vc.isSVP)
+		return false;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	// Concurrent read of G-Buffer RTs and bindless hit-surface albedo textures across Direct (combine_1)
+	// and AsyncCompute (SHARC) requires Enhanced Barriers (LAYOUT_SHADER_RESOURCE is simultaneously valid
+	// on both queues without narrowing, whereas legacy PIXEL_SHADER_RESOURCE is illegal on Compute queues).
+	if (!dev.IsEnhancedBarriersActive())
+		return false;
+	if (!IsReady() || !EnsureSharcResources() || !posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
+		!accumRt || !accumRt->IsValid() || !mvRt || !mvRt->IsValid() || !stbnTex || !stbnTex->IsValid())
+	{
+		return false;
+	}
+	if (!m_psoSharcUpdate || !m_psoSharcResolve || !m_psoSharcClear)
+		return false;
+
+	// Pre-transition shared read-only inputs to ShaderResourceAll (LAYOUT_SHADER_RESOURCE) on Direct
+	// so Direct combine_1 (PS) and AsyncCompute SHARC (CS) can read concurrently with zero narrowing barriers.
+	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, directCmd, m_liveEnv0Bind);
+	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, directCmd, m_liveEnv1Bind);
+	posRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	colRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	accumRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	mvRt->TransitionTo(directCmd, xrDX12::EResourceState::ShaderResourceAll);
+	stbnTex->TransitionTo(directCmd, kSrvAll);
+
+	if (m_dxrVertsBuf.IsValid())     m_dxrVertsBuf.TransitionTo(directCmd, kSrvAll);
+	if (m_dxrIndicesBuf.IsValid())   m_dxrIndicesBuf.TransitionTo(directCmd, kSrvAll);
+	if (m_dxrMaterialsBuf.IsValid()) m_dxrMaterialsBuf.TransitionTo(directCmd, kSrvAll);
+	if (m_worldLightsBuf.IsValid())  m_worldLightsBuf.TransitionTo(directCmd, kSrvAll);
+
+	// Transition SHARC read/write buffers to COMMON on Direct before cross-queue handoff to AsyncCompute
+	m_sharcHashBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_sharcAccumBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_sharcResolvedBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	return true;
+}
+
 bool CDxrManagerDX12::DispatchSharcUpdate(
 	xrDX12::CDx12RenderTarget* posRt,
 	xrDX12::CDx12RenderTarget* colRt,
@@ -1639,19 +1872,23 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	xrDX12::CDx12NativeTexture3D* stbnTex,
 	const SR5ViewContext& vc,
 	u32 width,
-	u32 height)
+	u32 height,
+	ID3D12GraphicsCommandList* overrideCmd)
 {
 	m_sharcUpdatedThisFrame = false;
 	if (!ps_r4_native_graphics || !ps_r5_dxr || (!ps_r5_dxr_reflections && !ps_r5_dxr_gi) || vc.isSVP)
 		return false;
-	if (!IsReady() || !EnsureSharcResources() || !posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
+
+	const bool isAsync = (overrideCmd != nullptr);
+	if (!IsReady() || !(isAsync ? m_sharcReady : EnsureSharcResources()) ||
+		!posRt || !posRt->IsValid() || !colRt || !colRt->IsValid() ||
 		!accumRt || !accumRt->IsValid() || !mvRt || !mvRt->IsValid() || !stbnTex || !stbnTex->IsValid())
 	{
 		return false;
 	}
 
 	auto& dev = xrDX12::CDx12Device::Instance();
-	ID3D12GraphicsCommandList* cmd = dev.GetCommandList();
+	ID3D12GraphicsCommandList* cmd = isAsync ? overrideCmd : dev.GetCommandList();
 	ID3D12RootSignature* bindlessRS = xrDX12::CDx12PsoCache::Instance().GetBindlessRootSig();
 	if (!cmd || !dev.IsFrameActive() || !bindlessRS || !m_psoSharcUpdate || !m_psoSharcResolve || !m_psoSharcClear)
 		return false;
@@ -1659,7 +1896,11 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	PROF_EVENT("CDxrManagerDX12::DispatchSharcUpdate", PROF_CAT(Rendering));
 	CheckCameraCut(vc.vCameraPos);
 
-	dev.WriteGpuTimestamp(TS_DxrCache);
+	const bool onAsyncQueue = isAsync && (cmd == dev.GetComputeCmdList());
+	const D3D12_RESOURCE_STATES sharcReadState = isAsync ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : kSrvAll;
+
+	if (!isAsync)
+		dev.WriteGpuTimestamp(TS_DxrCache);
 
 	const u32 tileW = (width + 3u) / 4u;
 	const u32 tileH = (height + 3u) / 4u;
@@ -1702,12 +1943,13 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 		cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
 		cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
 		cmd->Dispatch((kSharcCapacity + 63u) / 64u, 1u, 1u);
+		if (onAsyncQueue)
+			dev.NoteAsyncComputeDispatch();
 
-		D3D12_RESOURCE_BARRIER uavB[3]{};
-		uavB[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavB[0].UAV.pResource = m_sharcHashBuf.GetResource();
-		uavB[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavB[1].UAV.pResource = m_sharcAccumBuf.GetResource();
-		uavB[2].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavB[2].UAV.pResource = m_sharcResolvedBuf.GetResource();
-		cmd->ResourceBarrier(3, uavB);
+		dev.QueueUavBarrier(cmd, m_sharcHashBuf.GetResource());
+		dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
+		dev.QueueUavBarrier(cmd, m_sharcResolvedBuf.GetResource());
+		dev.FlushBarriers(cmd);
 		m_sharcNeedsClear = false;
 	}
 
@@ -1716,16 +1958,19 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	sceneCb.vSceneFlags[1] = 0u; // Prevent UAV+SRV aliasing on sharcHashBuf during CSUpdate!
 	const auto sceneSlice = xrDX12::NativePass::UploadCB(&sceneCb, sizeof(sceneCb));
 
-	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
-	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
-	posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	colRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	accumRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
-	stbnTex->TransitionTo(cmd, kSrvAll);
+	if (!isAsync)
+	{
+		if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
+		if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
+		posRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		colRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		accumRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		mvRt->TransitionTo(cmd, xrDX12::EResourceState::ShaderResourceAll);
+		stbnTex->TransitionTo(cmd, kSrvAll);
+	}
 	m_sharcHashBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_sharcAccumBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+	m_sharcResolvedBuf.TransitionTo(cmd, sharcReadState);
 	dev.FlushBarriers(cmd);
 
 	cmd->SetComputeRootSignature(bindlessRS);
@@ -1734,30 +1979,43 @@ bool CDxrManagerDX12::DispatchSharcUpdate(
 	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
 	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
 	cmd->Dispatch((tileW + 7u) / 8u, (tileH + 7u) / 8u, 1u);
+	if (onAsyncQueue)
+		dev.NoteAsyncComputeDispatch();
 
 	// Pass 2: Resolve SHARC temporal EMA & evict stale cells
 	m_sharcResolvedBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	dev.QueueUavBarrier(cmd, m_sharcHashBuf.GetResource());
+	dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
 	dev.FlushBarriers(cmd);
-	D3D12_RESOURCE_BARRIER uavSync[2]{};
-	uavSync[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavSync[0].UAV.pResource = m_sharcHashBuf.GetResource();
-	uavSync[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; uavSync[1].UAV.pResource = m_sharcAccumBuf.GetResource();
-	cmd->ResourceBarrier(2, uavSync);
 
 	cmd->SetPipelineState(m_psoSharcResolve);
 	cmd->SetComputeRoot32BitConstants(0, 16, rc, 0);
 	cmd->SetComputeRootConstantBufferView(1, cbSlice.gpuAddr);
 	cmd->SetComputeRootConstantBufferView(2, sceneSlice.gpuAddr);
 	cmd->Dispatch((kSharcCapacity + 63u) / 64u, 1u, 1u);
+	if (onAsyncQueue)
+		dev.NoteAsyncComputeDispatch();
 
-	// Transition SHARC hash & resolved buffers to SRV for Reflections + RTGI,
-	// and synchronize m_sharcAccumBuf's CSResolve zero-clear before next frame's CSUpdate InterlockedAdd.
-	m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
-	m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
-	dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
-	dev.FlushBarriers(cmd);
-	dev.WriteGpuTimestamp(TS_DxrCache + 1);
-
-	xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
+	if (isAsync)
+	{
+		// Transition all 3 SHARC buffers back to COMMON on AsyncCompute before handing back to Direct
+		// (also flushes m_sharcAccumBuf's CSResolve zero-clear before next frame's CSUpdate InterlockedAdd).
+		m_sharcHashBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+		m_sharcAccumBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+		m_sharcResolvedBuf.TransitionTo(cmd, D3D12_RESOURCE_STATE_COMMON);
+		dev.FlushBarriers(cmd);
+	}
+	else
+	{
+		// Transition SHARC hash & resolved buffers to SRV for Reflections + RTGI,
+		// and synchronize m_sharcAccumBuf's CSResolve zero-clear before next frame's CSUpdate InterlockedAdd.
+		m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
+		m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+		dev.QueueUavBarrier(cmd, m_sharcAccumBuf.GetResource());
+		dev.FlushBarriers(cmd);
+		dev.WriteGpuTimestamp(TS_DxrCache + 1);
+		xrDX12::CDx12Backend::Instance().InvalidateBoundPipeline();
+	}
 	m_sharcUpdatedThisFrame = true;
 	++m_sharcDispatches;
 	return true;
@@ -2340,6 +2598,11 @@ bool CDxrManagerDX12::DispatchRayTracedReflections(
 		TransitionSrvBind(dev, cmd, wgiClip0Bind);
 		TransitionSrvBind(dev, cmd, wgiClip1Bind);
 	}
+	if (m_sharcReady)
+	{
+		m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
+		m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+	}
 	m_reflRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_reflMetaTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_reflHitDistTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2460,6 +2723,11 @@ bool CDxrManagerDX12::DispatchRayTracedGI(
 	if (aoBind.srv.IsValid()) TransitionSrvBind(dev, cmd, aoBind);
 	if (m_liveEnv0Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv0Bind);
 	if (m_liveEnv1Bind.srv.IsValid()) TransitionSrvBind(dev, cmd, m_liveEnv1Bind);
+	if (m_sharcReady)
+	{
+		m_sharcHashBuf.TransitionTo(cmd, kSrvAll);
+		m_sharcResolvedBuf.TransitionTo(cmd, kSrvAll);
+	}
 	m_giRawTex.TransitionTo(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_giHistTex[prevIdx].TransitionTo(cmd, kSrvAll);
 	dev.FlushBarriers(cmd);
@@ -2690,6 +2958,7 @@ void CDxrManagerDX12::UnloadLevel()
 	m_blasRes.Reset();
 	m_fixedInsts.clear();
 
+	CUnifiedSkinManager::Instance().ClearAllDxrMirrors();
 	m_skins.clear();
 	for (D3D12MA::VirtualBlock* block : { m_skinVertBlock.Get(), m_skinTriBlock.Get(), m_skinBlasBlock.Get() })
 		if (block)
@@ -2700,6 +2969,7 @@ void CDxrManagerDX12::UnloadLevel()
 	m_skinBlasRes.Reset();
 	m_skinScratchRes.Reset();
 	m_skinRestBuf.Destroy();
+	m_skinBlasIndicesBuf.Destroy();
 
 	m_dxrVertsBuf.Destroy();
 	m_dxrIndicesBuf.Destroy();

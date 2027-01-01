@@ -4,6 +4,7 @@
 #include "r5_native_wind.h"
 #include "r5_gpu_grass_cull.h"
 #include "r5_gpu_tree_instancer.h"
+#include "r5_unified_skin.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_upscaler.h"
@@ -397,6 +398,7 @@ void CRender::destroy()
 	CMeshletManagerDX12::Instance().Destroy();
 	CGpuGrassCuller::Instance().Destroy();
 	CGpuTreeInstancer::Instance().Destroy();
+	CUnifiedSkinManager::Instance().Destroy();
 	xr_delete(Wallmarks);
 	xr_delete(Details);
 	xr_delete(Models);
@@ -433,6 +435,7 @@ void CRender::reset_begin()
 	dev.FlushAllQueues();
 	DrainPendingScreenshots(!Device.b_is_Ready || !dev.IsCreated() || dev.IsFrameActive() || dev.IsDeviceRemoved());
 	CDxrManagerDX12::Instance().OnDeviceResetBegin();
+	CUnifiedSkinManager::Instance().OnDeviceResetBegin();
 	smap_cache_invalidate();
 	svp_stats::release();
 	CDX11ShaderCache::Instance().OnDeviceReset();

@@ -24,6 +24,9 @@
 #if RENDER == R_R4 || RENDER == R_R5
 #include "BonePaletteSIMD.h"
 #endif
+#if defined(USE_DX12)
+#include "../xrRenderPC_R5/r5_unified_skin.h"
+#endif
 
 shared_str s_bones_array_const;
 shared_str s_bones_array_prev_const;
@@ -302,6 +305,33 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 #endif
 
 	RCache.stat.r.s_dynamic.add(vCount);
+#if defined(USE_DX12)
+	if (CUnifiedSkinManager::Instance().IsCurrentDrawArmed())
+	{
+		if (RenderMode != RM_SINGLE &&
+			!frozen_pose &&
+			!Device.m_SecondViewport.IsSVPFrame() &&
+			CUnifiedSkinManager::Instance().DrawMesh(
+				this, hGeom->ib, vCount, iOffset, pCount, RenderMode == RM_SKINNING_SOFT))
+		{
+			if (RM_SKINNING_1B == RenderMode)
+				RCache.stat.r.s_dynamic_1B.add(vCount);
+			else if (RM_SKINNING_2B == RenderMode)
+				RCache.stat.r.s_dynamic_2B.add(vCount);
+			else if (RM_SKINNING_3B == RenderMode)
+				RCache.stat.r.s_dynamic_3B.add(vCount);
+			else if (RM_SKINNING_4B == RenderMode)
+				RCache.stat.r.s_dynamic_4B.add(vCount);
+			else if (RM_SKINNING_SOFT == RenderMode)
+				RCache.stat.r.s_dynamic_4B.add(vCount);
+		}
+		// Never fall through to legacy VS/soft skinning while the passthrough VS + stripped CTable
+		// are bound on RCache (mismatched IA layout and no sbones_array).
+		if (need_lock)
+			Parent->UCalc_Mutex.Leave();
+		return;
+	}
+#endif
 	switch (RenderMode)
 	{
 	case RM_SKINNING_SOFT:

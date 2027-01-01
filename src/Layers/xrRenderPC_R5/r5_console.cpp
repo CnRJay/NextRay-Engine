@@ -4,6 +4,7 @@
 #include "r5_streamline.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
+#include "r5_unified_skin.h"
 #include "r5_dxr.h"
 #include "../xrRenderDX12/dx12_device.h"
 #include "../xrRenderDX12/dx12_allocator.h"
@@ -41,6 +42,7 @@ int ps_r5_dxr_dyn_lights = 1;
 int ps_r5_dxr_dynamic_tlas = 1;
 int ps_r5_dxr_quality = 1;
 int ps_r5_gpu_driven_gbuf = 1;
+int ps_r5_unified_skin = 1;
 int ps_r5_dlss_rr = 0;
 int ps_r5_dlss_fg = 0;
 int ps_r5_fsr_fg = 0;
@@ -108,7 +110,7 @@ namespace
 				bStats.barriersQueued, bStats.barriersCoalesced, bStats.flushCalls,
 				dev.IsEnhancedBarriersActive() ? "ON" : "LEGACY");
 			Msg("* [DX12 R5] AsyncCompute: %s (%u dispatches/frame) | MT CmdLists: %s (%u worker lists/frame)",
-				dev.IsAsyncComputeAvailable() ? "ACTIVE" : "OFF", dev.GetLastFrameAsyncDispatches(),
+				dev.IsAsyncComputeEnabled() ? "ACTIVE" : "OFF", dev.GetLastFrameAsyncDispatches(),
 				(ps_r5_mt_cmdlist != 0) ? "ON" : "OFF", dev.GetLastFrameMtWorkerLists());
 			Msg("* [DX12 R5] TexStream: %u tracked (%u full, %u uploads, saved %.1f MB) | DirectStorage: %s (%u file %.1fMB, %u mem %.1fMB)",
 				tsTracked, tsPromoted, tsCopyUploads, double(tsSavedBytes) / (1024.0 * 1024.0),
@@ -121,6 +123,12 @@ namespace
 			Msg("* [DX12 R5] Meshlets: %u CS / %u HW AS+MS (%u visuals, HW_MS=%s, shDisp=%u, GPU_MultiDraw=%s batches=%u merged=%u)",
 				mCs, mHw, mVis, mHwReady ? "READY" : "CS_FALLBACK", mHwDisp,
 				ps_r5_gpu_driven_gbuf ? "ON" : "OFF", mIndBatches, mIndMerged);
+			bool usReady = false;
+			u32 usSlots = 0, usDisp = 0, usSkip = 0, usDraws = 0, usVsOk = 0, usVsFb = 0, usHiBone = 0;
+			CUnifiedSkinManager::Instance().GetTelemetry(usReady, usSlots, usDisp, usSkip, usDraws, usVsOk, usVsFb, usHiBone);
+			Msg("* [DX12 R5] UnifiedSkin: %s (CS=%s, slots=%u/%u, dispatches=%u, skipped=%u, draws=%u, hiBone=%u, passVS=%u ok/%u fallback)",
+				ps_r5_unified_skin ? "ON" : "OFF", usReady ? "READY" : "OFF",
+				usSlots, CUnifiedSkinManager::kMaxUnifiedSkins, usDisp, usSkip, usDraws, usHiBone, usVsOk, usVsFb);
 			Msg("* [DX12 R5] Upscalers: NVIDIA DLSS-RR=%s DLSS-G=%s | AMD FSR: %s (FG=%s) | DXC SM 6.6: %s (%s)",
 				CStreamlineManager::Instance().IsDlssRRActive() ? "ACTIVE" : (CStreamlineManager::Instance().IsDlssRRSupported() ? "READY" : "OFF"),
 				CStreamlineManager::Instance().IsDlssGActive() ? "ACTIVE" : (CStreamlineManager::Instance().IsDlssGSupported() ? "READY" : "OFF"),
@@ -190,6 +198,7 @@ void xrRenderR5_initconsole()
 	CMD4(CCC_Integer, "r5_dxr_dynamic_tlas", &ps_r5_dxr_dynamic_tlas, 0, 1);
 	CMD4(CCC_Integer, "r5_dxr_quality", &ps_r5_dxr_quality, 0, 2);
 	CMD4(CCC_Integer, "r5_gpu_driven_gbuf", &ps_r5_gpu_driven_gbuf, 0, 1);
+	CMD4(CCC_Integer, "r5_unified_skin", &ps_r5_unified_skin, 0, 1);
 	CMD4(CCC_Integer, "r5_dlss_rr", &ps_r5_dlss_rr, 0, 2);
 	CMD4(CCC_Integer, "r5_dlss_fg", &ps_r5_dlss_fg, 0, 4);
 	CMD4(CCC_Integer, "r5_fsr_fg", &ps_r5_fsr_fg, 0, 1);

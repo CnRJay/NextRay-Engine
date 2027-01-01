@@ -423,6 +423,7 @@ public:
 #if defined(USE_DX12)
 	ICF void InvalidateDynamicVB(ID3DVertexBuffer* _vb, u32 _fallbackStride);
 	ICF void InvalidateDynamicIB(ID3DIndexBuffer* _ib);
+	ICF void ResetCachedVB() { vb = nullptr; vb_stride = 0; }
 #endif
 	ICF void set_Geometry(SGeometry* _geom);
 	ICF void set_Geometry(ref_geom& _geom) { set_Geometry(&*_geom); }

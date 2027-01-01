@@ -62,8 +62,14 @@ namespace xrDX12
 		void                       FlushUploadBatch(bool waitForCpu = false);
 
 		// Async Compute Queue overlap helpers (splits Direct list, runs AsyncCompute in parallel, syncs on demand)
+		bool                       IsAsyncComputeEnabled() const;
 		bool                       IsAsyncComputeAvailable() const;
+		bool                       IsAsyncComputeOpen() const { return m_asyncComputeOpen; }
 		ID3D12GraphicsCommandList* BeginAsyncComputeFromDirect();
+		// Flushes & signals the current AsyncCompute list (returning its milestone fence value) and immediately
+		// reopens m_computeCmdList on the same per-frame allocator without splitting Direct, enabling surgical
+		// per-pass async fences (e.g. Clusters -> SHARC -> Froxels) from a single Direct->AsyncCompute handoff.
+		uint64_t                   SplitAsyncComputeFence(ID3D12GraphicsCommandList*& outCmdList);
 		uint64_t                   EndAsyncCompute();
 		void                       SyncDirectAfterAsyncFence(uint64_t targetFence);
 		void                       SyncDirectAfterAsyncCompute();

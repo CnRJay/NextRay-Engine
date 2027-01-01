@@ -158,6 +158,14 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 		//	2:	exact computation required
 		++s_calc_depth;
 		UCalc_Busy = true;
+		const u32 cur_frame = RDEVICE.dwFrame;
+		const u32 prev_update = UCalc_UpdateFrame.load(std::memory_order_relaxed);
+		if (cur_frame != prev_update)
+		{
+			const u32 gap = (prev_update != u32(-1) && cur_frame > prev_update) ? (cur_frame - prev_update) : 1u;
+			UCalc_UpdateGap.store(gap, std::memory_order_relaxed);
+			UCalc_UpdateFrame.store(cur_frame, std::memory_order_relaxed);
+		}
 		UCalc_Time = RDEVICE.dwTimeGlobal;
 
 		// exact computation
@@ -210,6 +218,7 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 
 		UCalc_Busy = false;
 		--s_calc_depth;
+		m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 	}
 }
 

@@ -31,10 +31,17 @@ public:
 	void CollectDynamicLights(const xr_vector<light*>& points, const xr_vector<light*>& spots,
 		const xr_vector<light*>* shadowed = nullptr);
 
-	void DispatchVolumePasses(
+	// Uploads dynamic light buffer & transitions Froxel + wind resources to COMMON on directCmd
+	// BEFORE BeginAsyncComputeFromDirect(). Returns true if ready to dispatch on AsyncCompute.
+	bool PrepareAsyncVolumePasses(
+		ID3D12GraphicsCommandList* directCmd,
+		const xrDX12::NativePass::SSrvBind& windFieldSrv = xrDX12::NativePass::SSrvBind::Null());
+
+	uint64_t DispatchVolumePasses(
 		const xrDX12::NativePass::SSrvBind& windFieldSrv = xrDX12::NativePass::SSrvBind::Null(),
 		const Fvector4& windOriginParams = Fvector4{ 0.f, 0.f, 128.f, 0.f },
-		bool allowAsyncCompute = false);
+		bool allowAsyncCompute = false,
+		ID3D12GraphicsCommandList* overrideCmd = nullptr);
 
 	void ApplyToScene(
 		xrDX12::CDx12RenderTarget* targetRt,

@@ -4,6 +4,9 @@
 
 #include 	"SkeletonCustom.h"
 #include	"SkeletonX.h"
+#if defined(USE_DX12)
+#include	"../xrRenderPC_R5/r5_unified_skin.h"
+#endif
 #include	"WallmarksEngine.h"
 #include	"../../xrEngine/fmesh.h"
 #ifndef _EDITOR
@@ -112,6 +115,9 @@ CKinematics::CKinematics()
 
 CKinematics::~CKinematics()
 {
+#if defined(USE_DX12)
+	CUnifiedSkinManager::Instance().OnDeleteSkeleton(this);
+#endif
 	// wallmarks
 	ClearWallmarks();
 	if (::RImplementation.Wallmarks)
@@ -450,6 +456,9 @@ void CKinematics::Copy(dxRender_Visual* P)
 		LL_GetChild(i)->SetParent(this);
 
 	CalculateBones_Invalidate();
+	UCalc_UpdateFrame.store(u32(-1), std::memory_order_relaxed);
+	UCalc_UpdateGap.store(1u, std::memory_order_relaxed);
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 	CurrentFrame[0] = 0;
 	CurrentFrame[1] = 0;
 	Matrix_Prev[0].identity();
@@ -480,6 +489,9 @@ void CKinematics::Spawn()
 	Matrix_Temp[1].identity();
 	Update_Callback = NULL;
 	CalculateBones_Invalidate();
+	UCalc_UpdateFrame.store(u32(-1), std::memory_order_relaxed);
+	UCalc_UpdateGap.store(1u, std::memory_order_relaxed);
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 	// wallmarks
 	ClearWallmarks();
 	Visibility_Invalidate();
@@ -559,6 +571,7 @@ void CKinematics::LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive)
 			LL_SetBoneVisible((*C)->GetSelfID(), val, bRecursive);
 	}
 	Visibility_Invalidate();
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 }
 
 void CKinematics::LL_SetBonesVisible(u64 mask)
@@ -587,6 +600,7 @@ void CKinematics::LL_SetBonesVisible(u64 mask)
 	}
 	CalculateBones_Invalidate();
 	Visibility_Invalidate();
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 }
 
 bool CKinematics::CopyBonesFrom(IKinematics* _from)
@@ -689,6 +703,7 @@ bool CKinematics::CopyBonesFrom(IKinematics* _from)
 	// Bounds of the copied pose
 	vis.box = src_box;
 	vis.sphere = src_sphere;
+	m_bone_pose_gen.fetch_add(1, std::memory_order_release);
 
 	return true;
 }

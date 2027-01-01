@@ -183,6 +183,17 @@ public:
 		const Fvector& ambColorLin,
 		float skyRot);
 
+	// Prepares SHARC buffers and read-only inputs on directCmd BEFORE BeginAsyncComputeFromDirect().
+	// Returns true when SHARC is ready to dispatch on the AsyncCompute queue.
+	bool PrepareAsyncSharcUpdate(
+		ID3D12GraphicsCommandList* directCmd,
+		xrDX12::CDx12RenderTarget* posRt,
+		xrDX12::CDx12RenderTarget* colRt,
+		xrDX12::CDx12RenderTarget* accumRt,
+		xrDX12::CDx12RenderTarget* mvRt,
+		xrDX12::CDx12NativeTexture3D* stbnTex,
+		const SR5ViewContext& vc);
+
 	// Updates SHARC world-space radiance hash cache from live G-Buffer + 1/16th screen bounce rays
 	bool DispatchSharcUpdate(
 		xrDX12::CDx12RenderTarget* posRt,
@@ -192,7 +203,8 @@ public:
 		xrDX12::CDx12NativeTexture3D* stbnTex,
 		const SR5ViewContext& vc,
 		u32 width,
-		u32 height);
+		u32 height,
+		ID3D12GraphicsCommandList* overrideCmd = nullptr);
 
 	// Traces area-light soft RayQuery shadows for shadowed dynamic point/spot lights and adds into rt_Accumulator
 	// Adds lightRt (the unshadowed light) to accumRt with ray traced shadows on it
@@ -328,6 +340,9 @@ public:
 		u32* outDynInstCount = nullptr,
 		u32* outMatCount = nullptr) const;
 
+	// Direct access to hit-surface vertex buffer so CUnifiedSkinManager can mirror DxrVertexGPU in one dispatch
+	xrDX12::CDx12NativeBuffer* GetDxrVertsBuffer() { return m_dxrVertsBuf.IsValid() ? &m_dxrVertsBuf : nullptr; }
+
 	// Helper: packs a unit world-space normal into octahedral SNORM16x2
 	static u32 PackOctNormal(const Fvector& n);
 
@@ -363,16 +378,22 @@ private:
 	// A skeleton posed on the GPU, with one shape for all its meshes
 	struct SDxrSkin
 	{
-		const CKinematics*         skeleton = nullptr;
-		std::vector<const void*>   meshData;  // Index data of each mesh, tells when the skeleton draws other meshes
-		std::vector<u32>           meshVerts;
-		std::vector<float>         pose;      // Bones as 3x4 matrices
-		D3D12MA::VirtualAllocation vertAlloc{}, triAlloc{}, blasAlloc{};
-		u64                        firstVert = 0, firstTri = 0, blasOffset = 0;
-		u32                        vertCount = 0, triCount = 0;
-		u32                        lastUsed = 0;
-		u32                        refits = 0;
-		bool                       built = false;
+		const CKinematics*             skeleton = nullptr;
+		std::vector<const void*>       meshData;  // Index data of each mesh, tells when the skeleton draws other meshes
+		std::vector<u32>               meshVerts;
+		std::vector<const CSkeletonX*> meshPtrs;
+		std::vector<u32>               unifiedFirstVerts;
+		std::vector<u64>               unifiedSlotGens;
+		std::vector<float>             pose;      // Bones as 3x4 matrices (legacy fallback only)
+		D3D12MA::VirtualAllocation     vertAlloc{}, triAlloc{}, blasAlloc{};
+		u64                            firstVert = 0, firstTri = 0, blasOffset = 0;
+		u64                            unifiedPoolEpoch = 0;
+		u32                            vertCount = 0, triCount = 0;
+		u32                            lastUsed = 0;
+		u32                            refits = 0;
+		u32                            poseGen = 0;
+		bool                           built = false;
+		bool                           usesUnified = false;
 	};
 	struct SDxrSkinCopy
 	{
@@ -461,7 +482,8 @@ private:
 	Microsoft::WRL::ComPtr<D3D12MA::VirtualBlock>  m_skinBlasBlock;
 	Microsoft::WRL::ComPtr<ID3D12Resource>         m_skinBlasRes;
 	Microsoft::WRL::ComPtr<ID3D12Resource>         m_skinScratchRes;
-	xrDX12::CDx12NativeBuffer                      m_skinRestBuf; // Rest pose, same layout as the posed vertices
+	xrDX12::CDx12NativeBuffer                      m_skinRestBuf; // Rest pose, same layout as the posed vertices (legacy fallback)
+	xrDX12::CDx12NativeBuffer                      m_skinBlasIndicesBuf; // u32 indices into CUnifiedSkinManager::SkinnedPos (12B stride BLAS)
 	u32                                            m_skinFirstVert = 0;
 	u32                                            m_skinFirstTri = 0;
 	u32                                            m_skinFirstMat = 0;

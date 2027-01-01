@@ -80,7 +80,7 @@ bool CVolumetricFroxels::EnsureVolumeResources(int quality)
 	static const u32 kGridSizes[3][3] = {
 		{ 128, 72, 48 },
 		{ 160, 90, 64 },
-		{ 240, 135, 96 },
+		{ 192, 112, 80 },
 	};
 
 	const u32 w = kGridSizes[quality][0];
@@ -498,17 +498,62 @@ void CVolumetricFroxels::CollectDynamicLights(const xr_vector<light*>& points, c
 	}
 }
 
-void CVolumetricFroxels::DispatchVolumePasses(
-	const xrDX12::NativePass::SSrvBind& windFieldSrv, const Fvector4& windOriginParams, bool allowAsyncCompute)
+bool CVolumetricFroxels::PrepareAsyncVolumePasses(
+	ID3D12GraphicsCommandList* directCmd, const xrDX12::NativePass::SSrvBind& windFieldSrv)
+{
+	if (!m_frameActive || !directCmd)
+		return false;
+
+	auto& dev = xrDX12::CDx12Device::Instance();
+	const u32 numLights = _min((u32)m_collectedLights.size(), MAX_DYNAMIC_LIGHTS);
+	if (numLights > 0)
+	{
+		if (m_collectedLights.size() > numLights)
+		{
+			std::partial_sort(m_collectedLights.begin(), m_collectedLights.begin() + numLights, m_collectedLights.end(),
+				[](const SScoredFroxelLight& a, const SScoredFroxelLight& b) { return a.score > b.score; });
+		}
+		else
+		{
+			std::sort(m_collectedLights.begin(), m_collectedLights.end(),
+				[](const SScoredFroxelLight& a, const SScoredFroxelLight& b) { return a.score > b.score; });
+		}
+		SFroxelLightGPU uploadBuf[MAX_DYNAMIC_LIGHTS];
+		for (u32 i = 0; i < numLights; ++i)
+			uploadBuf[i] = m_collectedLights[i].gpu;
+		m_lightBuf.UploadData(directCmd, dev.GetFrameIndex(), uploadBuf, numLights * sizeof(SFroxelLightGPU));
+	}
+
+	// Transition all cross-queue resources to COMMON on Direct before signaling Direct -> AsyncCompute
+	m_lightBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_mediaTex.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_sunVisTex.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_spotAccumTex.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_lightTex[0].TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_lightTex[1].TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	m_integratedTex.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
+	if (windFieldSrv.res && windFieldSrv.statePtr && *windFieldSrv.statePtr != D3D12_RESOURCE_STATE_COMMON)
+	{
+		dev.QueueTransition(directCmd, windFieldSrv.res, *windFieldSrv.statePtr, D3D12_RESOURCE_STATE_COMMON,
+			windFieldSrv.isBuffer, windFieldSrv.isDepth);
+		*windFieldSrv.statePtr = D3D12_RESOURCE_STATE_COMMON;
+	}
+	return true;
+}
+
+uint64_t CVolumetricFroxels::DispatchVolumePasses(
+	const xrDX12::NativePass::SSrvBind& windFieldSrv, const Fvector4& windOriginParams,
+	bool allowAsyncCompute, ID3D12GraphicsCommandList* overrideCmd)
 {
 	PIX_EVENT(FROXEL_VOLUMETRIC_SOLVE);
 	if (!m_frameActive)
-		return;
+		return 0;
 
 	auto& dev = xrDX12::CDx12Device::Instance();
 	ID3D12GraphicsCommandList* directCmd = dev.GetCommandList();
 	const u32 numLights = _min((u32)m_collectedLights.size(), MAX_DYNAMIC_LIGHTS);
-	if (numLights > 0)
+	const bool callerAsync = (overrideCmd != nullptr);
+	if (!callerAsync && numLights > 0 && directCmd)
 	{
 		// Rank across all CollectDynamicLights calls (LP_normal + LP_pending + DXR RT + shadowed OMNIPART)
 		// so nearby campfires and bright lights always occupy indices 0..31 read by froxel_inject.cs.
@@ -546,8 +591,9 @@ void CVolumetricFroxels::DispatchVolumePasses(
 
 	// Attempt hardware Async Compute overlap: Froxel Inject + Light + Integrate run on
 	// EQueueType::AsyncCompute while Direct runs GTAO, Combine_1, Sky, Water, Forward & SSR!
-	ID3D12GraphicsCommandList* execCmd = nullptr;
-	if (allowAsyncCompute && dev.IsAsyncComputeAvailable() && directCmd)
+	ID3D12GraphicsCommandList* execCmd = overrideCmd;
+	bool selfOpenedAsync = false;
+	if (!callerAsync && allowAsyncCompute && dev.IsAsyncComputeAvailable() && directCmd)
 	{
 		// Transition all cross-queue resources to COMMON on Direct before signaling Direct -> AsyncCompute
 		m_lightBuf.TransitionTo(directCmd, D3D12_RESOURCE_STATE_COMMON);
@@ -564,6 +610,7 @@ void CVolumetricFroxels::DispatchVolumePasses(
 			*windFieldSrv.statePtr = D3D12_RESOURCE_STATE_COMMON;
 		}
 		execCmd = dev.BeginAsyncComputeFromDirect();
+		selfOpenedAsync = (execCmd != nullptr);
 	}
 
 	PIX_CONTEXT(execCmd ? execCmd : directCmd, execCmd ? ::Optick::GPU_QUEUE_COMPUTE : ::Optick::GPU_QUEUE_GRAPHICS);
@@ -598,6 +645,7 @@ void CVolumetricFroxels::DispatchVolumePasses(
 		DispatchCS(m_csIntegrate.get(), cbSlice, {}, srvs, 1, uavs, 1, nullptr, 0, gx, gy, 1u, execCmd);
 	}
 
+	uint64_t asyncFence = 0;
 	if (execCmd)
 	{
 		// Transition all cross-queue resources back to COMMON before handing back to Direct queue
@@ -614,7 +662,8 @@ void CVolumetricFroxels::DispatchVolumePasses(
 				windFieldSrv.isBuffer, windFieldSrv.isDepth);
 			*windFieldSrv.statePtr = D3D12_RESOURCE_STATE_COMMON;
 		}
-		dev.EndAsyncCompute();
+		if (selfOpenedAsync)
+			asyncFence = dev.EndAsyncCompute();
 	}
 
 	m_prevViewProj = m_cbData.mViewProj;
@@ -622,6 +671,7 @@ void CVolumetricFroxels::DispatchVolumePasses(
 	m_historyIndex = prevIdx;
 	m_frameCounter++;
 	m_volumeReadyThisFrame = true;
+	return asyncFence;
 }
 
 void CVolumetricFroxels::ApplyToScene(
