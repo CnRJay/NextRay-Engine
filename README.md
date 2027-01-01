@@ -59,7 +59,7 @@ Join the **[Discord channel](https://discord.com/channels/912320241713958912/144
 <br />
 
 <img src="./docs/images/comparison-cordon.jpg" alt="SSS24 and Atmospherics at 103 FPS compared to NextRay Engine Ultra at 125 FPS in Cordon" width="100%" /><br />
-<sub>Same scene in Cordon on DX11 with G.A.M.M.A., comparing Advanced Graphics off on the left and Ultra on the right. Click the image to view full size.</sub>
+<sub>Same scene in Cordon on DX11 with G.A.M.M.A., comparing Advanced Graphics off on top and Ultra on the bottom. Click the image to view full size.</sub>
 
 <br />
 
