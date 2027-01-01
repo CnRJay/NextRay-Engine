@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 **New**
 - Merged latest upstream demonized fixes
+- Added GPU-driven tree instancing and occlusion culling across regular rendering, shadows, and PIP scopes for higher CPU performance in dense forests with full mod shader compatibility
 - Added native per-light contact shadows for campfires, lamps, and flashlights that replace the legacy multi-pass Screen Space Shadows chain with a single Hi-Z pass for sharper grass shadows and higher FPS
 - Added native playback support for non-44.1 kHz OGG audio files so 48 kHz, 96 kHz, 32 kHz, and 24 kHz mod tracks play cleanly instead of being muted
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
