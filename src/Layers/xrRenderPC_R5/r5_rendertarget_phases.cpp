@@ -1854,15 +1854,26 @@ void CRenderTarget::phase_combine()
 	if (!_menu_pp && (Device.true_pip_on || !svp_pass))
 	{
 		PIX_EVENT(ambient_and_indirect);
-		clear_rt_neutral(rt_ssfx_temp, 0.0f, 0.0f, 0.0f, 1.0f);
-		clear_rt_neutral(rt_ssfx_temp2, 0.0f, 0.0f, 0.0f, 1.0f);
 
+		const bool dxr_gi_enabled = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_gi && CDxrManagerDX12::Instance().IsReady());
+		const bool use_dxr_gi = (!svp_pass && dxr_gi_enabled && hasHiZ && posRt && colRt && accRt &&
+			m_native_gfx->GetSTBNTex() && m_native_gfx->GetHiZTex());
+		const bool run_legacy_ssfx_ao = (!use_dxr_ao && !use_native_gtao && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f && s_ssfx_ao);
+		const bool run_legacy_ssfx_il = (!use_dxr_gi && !(svp_pass && dxr_gi_enabled) && RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.0f && s_ssfx_ao);
+		if (run_legacy_ssfx_ao || run_legacy_ssfx_il)
+			clear_rt_neutral(rt_ssfx_temp2, 0.0f, 0.0f, 0.0f, 1.0f);
+
+		bool ao_wrote_ssfx_temp = false;
 		if (use_dxr_ao)
 		{
 			const auto dxrAoBind = CDxrManagerDX12::Instance().GetAoSrvBind();
 			if (RImplementation.o.ssfx_ao)
 			{
-				if (auto* t = rtPtr(rt_ssfx_temp)) m_native_gfx->ExportExternalAO(t, dxrAoBind, Width, Height);
+				if (auto* t = rtPtr(rt_ssfx_temp))
+				{
+					m_native_gfx->ExportExternalAO(t, dxrAoBind, Width, Height);
+					ao_wrote_ssfx_temp = true;
+				}
 				native_gtao_consumed_in_combine1 = true;
 			}
 			else if (RImplementation.o.ssao_hdao && RImplementation.o.ssao_ultra && ps_r_ssao > 0)
@@ -1883,7 +1894,11 @@ void CRenderTarget::phase_combine()
 				if (RImplementation.o.ssfx_ao)
 				{
 					// combine_1.ps samples ssfx_ao from r2_RT_ssfx_temp (see blender_combine.cpp)
-					if (auto* t = rtPtr(rt_ssfx_temp)) m_native_gfx->ExportGTAO(t, Width, Height);
+					if (auto* t = rtPtr(rt_ssfx_temp))
+					{
+						m_native_gfx->ExportGTAO(t, Width, Height);
+						ao_wrote_ssfx_temp = true;
+					}
 					native_gtao_consumed_in_combine1 = true;
 				}
 				else if (RImplementation.o.ssao_hdao && RImplementation.o.ssao_ultra && ps_r_ssao > 0)
@@ -1896,12 +1911,15 @@ void CRenderTarget::phase_combine()
 				}
 			}
 		}
-		else if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.0f && s_ssfx_ao)
+		if (!ao_wrote_ssfx_temp)
+			clear_rt_neutral(rt_ssfx_temp, 0.0f, 0.0f, 0.0f, 1.0f);
+
+		if (run_legacy_ssfx_ao)
 		{
 			ssfx_PrevPos_Required = true;
 			phase_ssfx_ao();
 		}
-		else if (!RImplementation.o.ssfx_ao && !svp_pass && ps_r_ssao > 0 && s_ssao)
+		else if (!use_dxr_ao && !use_native_gtao && !RImplementation.o.ssfx_ao && !svp_pass && ps_r_ssao > 0 && s_ssao)
 		{
 			if (RImplementation.o.ssao_opt_data && rt_half_depth && s_ssao->E[1])
 				phase_downsamp();
@@ -1912,9 +1930,6 @@ void CRenderTarget::phase_combine()
 		const auto aoForGi = use_dxr_ao
 			? CDxrManagerDX12::Instance().GetAoSrvBind()
 			: m_native_gfx->GetGtaoSrvBind();
-		const bool dxr_gi_enabled = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_gi && CDxrManagerDX12::Instance().IsReady());
-		const bool use_dxr_gi = (!svp_pass && dxr_gi_enabled && hasHiZ && posRt && colRt && accRt &&
-			m_native_gfx->GetSTBNTex() && m_native_gfx->GetHiZTex());
 		const bool dlssRRActive = (ps_r4_upscaler == 2 && ps_r5_dlss_rr > 0 &&
 			CStreamlineManager::Instance().IsDlssRRSupported());
 

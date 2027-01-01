@@ -185,12 +185,15 @@ void CRenderTarget::phase_combine()
 		// fill), the legacy fake-SVP frame still skips them (stock !IsSVPFrame) so off is unchanged
 		if (Device.true_pip_on || !Device.m_SecondViewport.IsSVPFrame())
 		{
-			// Clear RT
+			// Clear RTs only when not overwritten by fullscreen ExportGTAO / when consumed by legacy SSFX AO or IL.
 			FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 			PIX_EVENT(ambient_and_indirect);
-			HW.pContext->ClearRenderTargetView(rt_ssfx_temp->pRT, ColorRGBA);
-			HW.pContext->ClearRenderTargetView(rt_ssfx_temp2->pRT, ColorRGBA);
+			const bool run_legacy_ssfx_ao = (!use_native_gtao && RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0);
+			const bool run_legacy_ssfx_il = (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0);
+			if (run_legacy_ssfx_ao || run_legacy_ssfx_il)
+				HW.pContext->ClearRenderTargetView(rt_ssfx_temp2->pRT, ColorRGBA);
 
+			bool gtao_wrote_ssfx_temp = false;
 			if (use_native_gtao)
 			{
 				tm_beg(svp_stats::SEC_C_AO);
@@ -205,7 +208,11 @@ void CRenderTarget::phase_combine()
 					if (RImplementation.o.ssfx_ao)
 					{
 						// combine_1.ps samples ssfx_ao from r2_RT_ssfx_temp (see blender_combine.cpp)
-						if (rt_ssfx_temp) m_native_gfx->ExportGTAO(rt_ssfx_temp->pRT, gw, gh);
+						if (rt_ssfx_temp)
+						{
+							m_native_gfx->ExportGTAO(rt_ssfx_temp->pRT, gw, gh);
+							gtao_wrote_ssfx_temp = true;
+						}
 						native_gtao_consumed_in_combine1 = true;
 					}
 					else if (RImplementation.o.ssao_hdao && RImplementation.o.ssao_ultra && ps_r_ssao > 0 && rt_ssao_temp)
@@ -216,7 +223,10 @@ void CRenderTarget::phase_combine()
 				}
 				tm_end(svp_stats::SEC_C_AO);
 			}
-			else if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0)
+			if (!gtao_wrote_ssfx_temp && rt_ssfx_temp)
+				HW.pContext->ClearRenderTargetView(rt_ssfx_temp->pRT, ColorRGBA);
+
+			if (run_legacy_ssfx_ao)
 			{
 				ssfx_PrevPos_Requiered = true;
 				tm_beg(svp_stats::SEC_C_AO);
@@ -227,7 +237,7 @@ void CRenderTarget::phase_combine()
 			// Native XeGTAO provides ambient occlusion (rt_ssfx_temp) and does NOT replace
 			// colored screen-space indirect light bounce (rt_ssfx_il / ATMOS_IL), so keep
 			// phase_ssfx_il() active whenever enabled by the shader pack.
-			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
+			if (run_legacy_ssfx_il)
 			{
 				m_ssfx_il_cleared = false;
 				ssfx_PrevPos_Requiered = true;

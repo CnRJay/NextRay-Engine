@@ -14,10 +14,48 @@ SamplerState g_SmpLinear : register(s0);
 
 RWTexture2D<float4> g_GtaoResolved : register(u0);
 
+// 6x6 half-res shared tile covering the full 3x3 neighborhood of all 8x8 full-res threads (~1.1 KB LDS).
+// Cuts 3x3 bilateral upsample G-buffer/MV/AO loads and normal unpacks by 16x with bit-exact output.
+groupshared float4 s_TileNZ[36];  // xyz = unpacked view normal, w = linear viewZ (0 if invalid/sky)
+groupshared float  s_TileAo[36];  // half-res raw GTAO value
+groupshared uint   s_TileHud[36]; // 1 if HUD pixel, 0 otherwise
+groupshared int2   s_TileSp[36];  // full-res tap pixel coordinate matching min(hp * 2, dims - 1)
+
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID)
 {
-    uint2 dims = uint2(vScreenParams.xy);
+    int2 dimsI = int2(vScreenParams.xy);
+    int2 maxPix = max(dimsI - 1, int2(0, 0));
+    int2 halfDims = max(int2(vHalfScreenParams.xy), int2(1, 1));
+    int2 maxHalf = halfDims - 1;
+    // Clamp groupHalfOrigin so even odd-dimension rightmost/bottommost full-res pixels keep baseHp + (-1..+1) in [0..5].
+    int2 groupHalfOrigin = min(int2(groupID.xy) * 4, maxHalf) - 1;
+    uint flatIdx = localID.y * 8u + localID.x;
+
+    if (flatIdx < 36u)
+    {
+        int ly = int(flatIdx / 6u);
+        int lx = int(flatIdx - uint(ly) * 6u);
+        int2 hp = clamp(groupHalfOrigin + int2(lx, ly), int2(0, 0), maxHalf);
+        int2 sp = min(hp * 2, maxPix);
+#ifdef USE_MSAA
+        float4 sPos = g_Position.Load(sp, 0);
+        float  sMvB = g_MotionVectors.Load(sp, 0).b;
+#else
+        float4 sPos = g_Position.Load(int3(sp, 0));
+        float  sMvB = g_MotionVectors.Load(int3(sp, 0)).b;
+#endif
+        float sZ = sPos.z;
+        bool validZ = (sZ > 0.001f && !isnan(sZ) && !isinf(sZ));
+        float3 sN = validZ ? UnpackGBufNormal(sPos.xy) : float3(0.0f, 0.0f, 1.0f);
+        s_TileNZ[flatIdx] = float4(sN, validZ ? sZ : 0.0f);
+        s_TileAo[flatIdx] = g_GtaoRaw.Load(int3(hp, 0));
+        s_TileHud[flatIdx] = IsAtmosHudTag(sMvB) ? 1u : 0u;
+        s_TileSp[flatIdx] = sp;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint2 dims = uint2(dimsI);
     if (any(id.xy >= dims))
         return;
 
@@ -40,9 +78,9 @@ void main(uint3 id : SV_DispatchThreadID)
     bool isFlora = (!isHud) && (IsFloraMtl(UnpackGBufMtl(centerPos.w)) || IsAtmosFloraTag(mvCenter.b));
 
     float3 centerN = UnpackGBufNormal(centerPos.xy);
-    int2 halfDims = max(int2(vHalfScreenParams.xy), int2(1, 1));
-    int2 baseHp = clamp(int2(id.xy >> 1), int2(0, 0), halfDims - 1);
-    float fallbackVal = g_GtaoRaw.Load(int3(baseHp, 0));
+    int2 baseHp = clamp(int2(id.xy >> 1), int2(0, 0), maxHalf);
+    int2 centerTile = baseHp - groupHalfOrigin;
+    float fallbackVal = s_TileAo[centerTile.y * 6 + centerTile.x];
 
     float depthSigma = max(centerZ * 0.03f, 0.02f);
     float invDepthSigma = 1.0f / depthSigma;
@@ -58,30 +96,25 @@ void main(uint3 id : SV_DispatchThreadID)
     [unroll]
     for (int dy = -1; dy <= 1; ++dy)
     {
+        int rowOff = (centerTile.y + dy) * 6;
         [unroll]
         for (int dx = -1; dx <= 1; ++dx)
         {
-            int2 hp = clamp(baseHp + int2(dx, dy), int2(0, 0), halfDims - 1);
-            int2 sp = min(hp * 2, int2(dims) - 1);
-#ifdef USE_MSAA
-            float4 sPos = g_Position.Load(sp, 0);
-            float  sMvZ = g_MotionVectors.Load(sp, 0).b;
-#else
-            float4 sPos = g_Position.Load(int3(sp, 0));
-            float  sMvZ = g_MotionVectors.Load(int3(sp, 0)).b;
-#endif
-            float sZ = sPos.z;
-            if (sZ <= 0.001f || IsAtmosHudTag(sMvZ) != isHud)
+            int idx = rowOff + (centerTile.x + dx);
+            float4 sNZ = s_TileNZ[idx];
+            float sZ = sNZ.w;
+            bool sHud = (s_TileHud[idx] != 0u);
+            if (sZ <= 0.001f || sHud != isHud)
                 continue;
 
-            float3 sN = UnpackGBufNormal(sPos.xy);
+            float3 sN = sNZ.xyz;
             float wDepth = exp(-abs(sZ - centerZ) * invDepthSigma);
             float wNorm = isFlora ? 1.0f : pow(saturate(dot(centerN, sN)), 6.0f);
-            float2 dPx = float2(sp - int2(id.xy));
+            float2 dPx = float2(s_TileSp[idx] - int2(id.xy));
             float wSpatial = exp(-dot(dPx, dPx) * 0.14f);
             float w = wSpatial * wDepth * wNorm;
 
-            float sVal = g_GtaoRaw.Load(int3(hp, 0));
+            float sVal = s_TileAo[idx];
             sumVal += sVal * w;
             sumWeight += w;
 

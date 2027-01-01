@@ -37,36 +37,73 @@ float ComputeOutwardEdgeDistPx(float2 uv, float2 sunScrDir, float2 dimsF)
     return distPx;
 }
 
+// 10x10 shared tile covering the 8x8 threadgroup plus 1-pixel bilateral halo (~2.4 KB LDS).
+// Cuts 3x3 neighborhood G-buffer/MV/raw texture fetches and normal unpacks by ~5.8x with bit-exact output.
+groupshared float4 s_TileNZ[100];  // xyz = unpacked view normal, w = linear viewZ (0 if invalid/sky)
+groupshared float  s_TileRaw[100]; // raw contact shadow (valid when traced)
+groupshared uint   s_TileFlg[100]; // bit 0 = isHud, bit 1 = isTraced
+
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID)
 {
-    uint2 dims = uint2(vScreenParams.xy);
+    int2 dimsI = int2(vScreenParams.xy);
+    int2 maxPix = max(dimsI - 1, int2(0, 0));
+    int2 groupOrigin = int2(groupID.xy) * 8 - 1;
+    uint flatIdx = localID.y * 8u + localID.x;
+
+    [unroll]
+    for (uint idx = flatIdx; idx < 100u; idx += 64u)
+    {
+        int ly = int(idx / 10u);
+        int lx = int(idx - uint(ly) * 10u);
+        int2 sp = clamp(groupOrigin + int2(lx, ly), int2(0, 0), maxPix);
+        bool traced = IsTraced(sp);
+#ifdef USE_MSAA
+        float4 sPos = g_Position.Load(sp, 0);
+        float  sMvB = g_MotionVectors.Load(sp, 0).b;
+#else
+        float4 sPos = g_Position.Load(int3(sp, 0));
+        float  sMvB = g_MotionVectors.Load(int3(sp, 0)).b;
+#endif
+        float sZ = sPos.z;
+        bool validZ = (sZ > 0.001f && !isnan(sZ) && !isinf(sZ));
+        float3 sN = validZ ? UnpackGBufNormal(sPos.xy) : float3(0.0f, 0.0f, 1.0f);
+        s_TileNZ[idx] = float4(sN, validZ ? sZ : 0.0f);
+        s_TileRaw[idx] = (traced && validZ) ? g_ContactRaw.Load(int3(sp, 0)) : 1.0f;
+        s_TileFlg[idx] = (IsAtmosHudTag(sMvB) ? 1u : 0u) | (traced ? 2u : 0u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint2 dims = uint2(dimsI);
     if (any(id.xy >= dims))
         return;
 
-#ifdef USE_MSAA
-    float4 centerPos = g_Position.Load(int2(id.xy), 0);
-    float4 mvCenter  = g_MotionVectors.Load(int2(id.xy), 0);
-#else
-    float4 centerPos = g_Position.Load(int3(id.xy, 0));
-    float4 mvCenter  = g_MotionVectors.Load(int3(id.xy, 0));
-#endif
-
-    float centerZ = centerPos.z;
-    if (centerZ <= 0.001f || isnan(centerZ) || isinf(centerZ))
+    uint centerIdx = (localID.y + 1u) * 10u + (localID.x + 1u);
+    float4 centerNZ = s_TileNZ[centerIdx];
+    float centerZ = centerNZ.w;
+    if (centerZ <= 0.001f)
     {
         g_ContactOut[id.xy] = float2(1.0f, 0.0f);
         return;
     }
 
-    bool isHud = IsAtmosHudTag(mvCenter.b);
+#ifdef USE_MSAA
+    float  centerPosW = g_Position.Load(int2(id.xy), 0).w;
+    float4 mvCenter   = g_MotionVectors.Load(int2(id.xy), 0);
+#else
+    float  centerPosW = g_Position.Load(int3(id.xy, 0)).w;
+    float4 mvCenter   = g_MotionVectors.Load(int3(id.xy, 0));
+#endif
+
+    uint centerFlg = s_TileFlg[centerIdx];
+    bool isHud = (centerFlg & 1u) != 0u;
     bool isSkinned = (!isHud) && (abs(mvCenter.b + 0.7f) < 0.05f);
-    float centerMtl = UnpackGBufMtl(centerPos.w);
+    float centerMtl = UnpackGBufMtl(centerPosW);
     bool isFlora = !isHud && (IsFloraMtl(centerMtl) || IsAtmosFloraTag(mvCenter.b));
 
-    float3 centerN = UnpackGBufNormal(centerPos.xy);
-    bool centerTraced = IsTraced(int2(id.xy));
-    float centerShadow = centerTraced ? g_ContactRaw.Load(int3(id.xy, 0)) : 1.0f;
+    float3 centerN = centerNZ.xyz;
+    bool centerTraced = (centerFlg & 2u) != 0u;
+    float centerShadow = centerTraced ? s_TileRaw[centerIdx] : 1.0f;
 
     float depthSigma = isHud ? 0.008f : max(centerZ * (isFlora ? 0.032f : 0.018f), 0.010f);
     float invDepthSigma = 1.0f / depthSigma;
@@ -78,10 +115,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float minS = centerTraced ? centerShadow : 1.0f;
     float maxS = centerTraced ? centerShadow : 0.0f;
 
-    static const int2 kOffsets[8] = {
-        int2(-1, -1), int2(0, -1), int2(1, -1),
-        int2(-1,  0),              int2(1,  0),
-        int2(-1,  1), int2(0,  1), int2(1,  1)
+    static const int kTileOffsets[8] = {
+        -11, -10, -9,
+         -1,       1,
+          9,  10, 11
     };
     static const float kSpatial[8] = {
         0.5f, 1.0f, 0.5f,
@@ -92,27 +129,23 @@ void main(uint3 id : SV_DispatchThreadID)
     [unroll]
     for (int i = 0; i < 8; ++i)
     {
-        int2 sp = clamp(int2(id.xy) + kOffsets[i], int2(0, 0), int2(dims) - 1);
-        if (!IsTraced(sp))
+        uint nIdx = uint(int(centerIdx) + kTileOffsets[i]);
+        uint sFlg = s_TileFlg[nIdx];
+        if ((sFlg & 2u) == 0u)
             continue;
-#ifdef USE_MSAA
-        float4 sPos = g_Position.Load(sp, 0);
-        float  sMvZ = g_MotionVectors.Load(sp, 0).b;
-#else
-        float4 sPos = g_Position.Load(int3(sp, 0));
-        float  sMvZ = g_MotionVectors.Load(int3(sp, 0)).b;
-#endif
-        float sZ = sPos.z;
-        if (sZ <= 0.001f || IsAtmosHudTag(sMvZ) != isHud)
+        float4 sNZ = s_TileNZ[nIdx];
+        float sZ = sNZ.w;
+        bool sHud = (sFlg & 1u) != 0u;
+        if (sZ <= 0.001f || sHud != isHud)
             continue;
 
-        float3 sN = UnpackGBufNormal(sPos.xy);
+        float3 sN = sNZ.xyz;
         float wDepth = exp(-abs(sZ - centerZ) * invDepthSigma);
         float wNorm = isFlora ? (0.35f + 0.65f * saturate(abs(dot(centerN, sN)))) : pow(saturate(dot(centerN, sN)), 8.0f);
         // The floor only matters for untraced pixels whose neighbours all sit on other surfaces
         float w = max(kSpatial[i] * wDepth * wNorm, 1e-3f);
 
-        float sVal = g_ContactRaw.Load(int3(sp, 0));
+        float sVal = s_TileRaw[nIdx];
         sum += sVal * w;
         weightSum += w;
         if (wDepth > 0.35f || !centerTraced)

@@ -113,14 +113,15 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    // Per-pixel depth slope (matches pixel-shader ddx/ddy depth tolerance so flat ground & grass roots stay acne-free)
+    // Per-pixel depth slope (matches pixel-shader ddx/ddy depth tolerance so flat ground & grass roots stay acne-free).
+    // Sample compact L1-hot g_HiZ mip 0 (RG16F, 4B/px) instead of two 16B g_Position loads; sky/HUD map to HIZ_SKY_DEPTH.
     float dzPx = 0.0f;
     if (!isHud)
     {
-        float zR = LoadPos(min(ipix + int2(1, 0), maxPix)).z;
-        float zD = LoadPos(min(ipix + int2(0, 1), maxPix)).z;
-        float dzX = (zR > 0.001f) ? abs(zR - viewZ) : 0.0f;
-        float dzY = (zD > 0.001f) ? abs(zD - viewZ) : 0.0f;
+        float zR = g_HiZ.Load(int3(min(ipix + int2(1, 0), maxPix), 0)).x;
+        float zD = g_HiZ.Load(int3(min(ipix + int2(0, 1), maxPix), 0)).x;
+        float dzX = (zR > 0.001f && zR < HIZ_SKY_DEPTH * 0.5f) ? abs(zR - viewZ) : 0.0f;
+        float dzY = (zD > 0.001f && zD < HIZ_SKY_DEPTH * 0.5f) ? abs(zD - viewZ) : 0.0f;
         dzPx = min(length(float2(dzX, dzY)), viewZ * 0.02f);
     }
 
