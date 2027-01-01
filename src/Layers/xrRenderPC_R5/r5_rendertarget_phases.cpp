@@ -2106,8 +2106,9 @@ void CRenderTarget::phase_combine()
 		m_native_gfx->ApplyInteriorDarkness(gen0Rt, posRt, accRt, Width, Height);
 
 	// 2c. Night / dusk / underground dominant dynamic-light contact shadow grounding (before pre-SSR snapshot)
-	// Mutually exclusive with DXR dynamic light shadows to prevent double-darkening dynamic lights
+	// Mutually exclusive with DXR dynamic light shadows and per-light sss_ext to prevent double-darkening
 	if (!_menu_pp && !svp_pass && ps_r4_native_graphics && ps_r4_native_contact_shadows &&
+		!m_ssfx_sss_ext_valid &&
 		hasHiZ && gen0Rt && posRt && accRt && m_native_gfx->HasDynamicContactShadowsThisFrame() &&
 		!CDxrManagerDX12::Instance().HasDynLightsThisFrame())
 	{

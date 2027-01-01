@@ -495,7 +495,9 @@ void CRenderTarget::phase_combine()
 	// Apply Night/Underground Contact Shadows BEFORE snapshotting rt_Generic_temp so both SSR
 	// and water refractions see the exact shadowed scene without ever baking terrain SSR puddles
 	// back into rt_Generic_temp ($user$generic_temp / s_rimage).
+	// Skip when per-light sss_ext already shadowed dynamic lights inside accum_base to avoid double-darkening.
 	const bool want_night_contact = (ps_r4_native_graphics && ps_r4_native_contact_shadows && !svp_pass &&
+		!m_ssfx_sss_ext_valid &&
 		m_native_gfx && m_native_gfx->HasDynamicContactShadowsThisFrame() && m_native_gfx->HasHiZThisFrame() && rt_Position && rt_Accumulator);
 	if (want_night_contact)
 	{

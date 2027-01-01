@@ -1214,44 +1214,86 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 		}
 	}
 
-	RCache.set_Geometry(g_combine);
-	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+	Fvector4 savedLights[8];
+	bool anySlot03 = false;
+	bool anySlot47 = false;
+	if (Lights_Array)
+	{
+		CopyMemory(savedLights, Lights_Array, sizeof(savedLights));
+		for (int s = 0; s < 4; ++s)
+		{
+			const Fvector4& lk = savedLights[s];
+			if (lk.w < 1.0f && (_abs(lk.x) + _abs(lk.y) + _abs(lk.z) + _abs(lk.w)) > 0.0f)
+				anySlot03 = true;
+		}
+		for (int s = 4; s < 8; ++s)
+		{
+			const Fvector4& lk = savedLights[s];
+			if (lk.w < 1.0f && (_abs(lk.x) + _abs(lk.y) + _abs(lk.z) + _abs(lk.w)) > 0.0f)
+				anySlot47 = true;
+		}
+	}
 
-	SSFX_COPY_BEGIN(SVP_CP_PASS, rt_copy_bytes(rt_ssfx_sss_ext));
-	SSFX_COPY_RT(rt_ssfx_sss_ext, rt_ssfx_sss_tmp);
-	SSFX_COPY_END(SVP_CP_PASS);
+	// Fast-path: when no dynamic lights are active in any slot, rt_ssfx_sss_tmp is already cleared
+	// to neutral white {1,1,1,1}, so skip all three fullscreen passes and both RT copies.
+	if (!anySlot03 && !anySlot47)
+		return;
+
+	if (anySlot03)
+	{
+		RCache.set_Geometry(g_combine);
+		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+
+		SSFX_COPY_BEGIN(SVP_CP_PASS, rt_copy_bytes(rt_ssfx_sss_ext));
+		SSFX_COPY_RT(rt_ssfx_sss_ext, rt_ssfx_sss_tmp);
+		SSFX_COPY_END(SVP_CP_PASS);
+	}
+	else
+	{
+		SSFX_CLEAR_RT(rt_ssfx_sss_ext, ColorRGBA);
+	}
 
 	// SSS Ext 2 -------------------------------------------------------
+	if (anySlot47)
+	{
+		// Buffer must be cleared for svp scissor hack
+		SSFX_CLEAR_RT(rt_ssfx_sss_tmp, ColorRGBA);
+		u_setrt(rt_ssfx_sss_tmp, nullptr, nullptr, nullptr);
 
-	// Buffer must be cleared for svp scissor hack
-	SSFX_CLEAR_RT(rt_ssfx_sss_tmp, ColorRGBA);
-	u_setrt(rt_ssfx_sss_tmp, nullptr, nullptr, nullptr);
+		RCache.set_CullMode(CULL_NONE);
+		RCache.set_Stencil(FALSE);
 
-	RCache.set_CullMode(CULL_NONE);
-	RCache.set_Stencil(FALSE);
+		// Fill vertex buffer
+		pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
+		pv->set(0, h, d_Z, d_W, C, p0.x, p1.y); pv++;
+		pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
+		pv->set(w, h, d_Z, d_W, C, p1.x, p1.y); pv++;
+		pv->set(w, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+		RCache.Vertex.Unlock(4, g_combine->vb_stride);
 
-	// Fill vertex buffer
-	pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-	pv->set(0, h, d_Z, d_W, C, p0.x, p1.y); pv++;
-	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
-	pv->set(w, h, d_Z, d_W, C, p1.x, p1.y); pv++;
-	pv->set(w, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
-	RCache.Vertex.Unlock(4, g_combine->vb_stride);
+		// Draw COLOR
+		RCache.set_Element(s_ssfx_sss_ext->E[1]);
 
-	// Draw COLOR
-	RCache.set_Element(s_ssfx_sss_ext->E[1]);
+		RCache.set_c("m_current", Matrix_current);
+		RCache.set_c("m_previous", Matrix_previous);
+		RCache.set_c("ssfx_sss", ps_ssfx_sss);
+		RCache.set_c("id_offset", 1);
+		void* LightData2 = nullptr;
+		RCache.get_ConstantDirect(strLights, 4 * sizeof(Fvector4) * 2, 0, 0, &LightData2);
+		if (LightData2)
+			CopyMemory(LightData2, savedLights, sizeof(savedLights));
 
-	RCache.set_c("m_current", Matrix_current);
-	RCache.set_c("m_previous", Matrix_previous);
-	RCache.set_c("id_offset", 1);
-	RCache.get_ConstantDirect(strLights, 4 * sizeof(Fvector4) * 2, 0, 0, &LightData);
+		RCache.set_Geometry(g_combine);
+		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
-	RCache.set_Geometry(g_combine);
-	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
-
-	SSFX_COPY_BEGIN(SVP_CP_PASS, rt_copy_bytes(rt_ssfx_sss_ext2));
-	SSFX_COPY_RT(rt_ssfx_sss_ext2, rt_ssfx_sss_tmp);
-	SSFX_COPY_END(SVP_CP_PASS);
+		SSFX_COPY_BEGIN(SVP_CP_PASS, rt_copy_bytes(rt_ssfx_sss_ext2));
+		SSFX_COPY_RT(rt_ssfx_sss_ext2, rt_ssfx_sss_tmp);
+		SSFX_COPY_END(SVP_CP_PASS);
+	}
+	else
+	{
+		SSFX_CLEAR_RT(rt_ssfx_sss_ext2, ColorRGBA);
+	}
 
 	// Combine ---------------------------------------------------------
 

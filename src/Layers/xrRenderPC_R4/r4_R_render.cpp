@@ -1563,9 +1563,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				}
 			}
 
-			if (!native_contact_handled && ps_ssfx_sss_quality.w > 0)
+			if (ps_ssfx_sss_quality.w > 0)
 			{
-				// Extra lights (skipped when Native Hi-Z Contact Shadows + Shadowed Dynamic Lights PBR are active)
+				// Per-light screen-space shadows for up to 8 dynamic point/spot lights (campfires, lamps, flashlights).
+				// Native Hi-Z Contact Shadows replaces sun contact shadows (phase_ssfx_sss) above, not per-light sss_ext.
 				Target->phase_ssfx_sss_ext(RImplementation.LP_normal);
 				Target->m_ssfx_sss_ext_valid = true;
 				Target->m_ssfx_sss_ext_rendered = true;
@@ -1574,8 +1575,13 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			else if (Target->m_ssfx_sss_ext_rendered)
 			{
 				Target->m_ssfx_sss_ext_rendered = false;
+				Target->m_ssfx_sss_ext_valid = false;
 				FLOAT ColorRGBA[4] = { 1,1,1,1 };
 				HW.pContext->ClearRenderTargetView(Target->rt_ssfx_sss_tmp->pRT, ColorRGBA);
+			}
+			else
+			{
+				Target->m_ssfx_sss_ext_valid = false;
 			}
 		}
 	}

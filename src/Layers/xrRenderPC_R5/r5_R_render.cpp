@@ -1911,7 +1911,9 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			}
 		}
 
-		if (!native_contact_handled && ps_ssfx_sss_quality.w > 0.0f && Target->s_ssfx_sss_ext)
+		const bool dxr_dyn_lights_handled = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights &&
+			CDxrManagerDX12::Instance().IsReady());
+		if (!dxr_dyn_lights_handled && ps_ssfx_sss_quality.w > 0.0f && Target->s_ssfx_sss_ext)
 		{
 			Target->phase_ssfx_sss_ext(LP_normal);
 			Target->m_ssfx_sss_ext_valid = true;
@@ -1923,6 +1925,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 			sss_extended_rendered = false;
 			Target->m_ssfx_sss_ext_valid = false;
 			Target->clear_rt_neutral(Target->rt_ssfx_sss_tmp, 1.0f, 1.0f, 1.0f, 1.0f);
+		}
+		else
+		{
+			Target->m_ssfx_sss_ext_valid = false;
 		}
 	}
 }

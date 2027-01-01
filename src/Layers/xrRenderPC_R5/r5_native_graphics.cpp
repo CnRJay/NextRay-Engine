@@ -847,7 +847,10 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 		}
 	}
 
-	if (sunActive < 0.5f && !isSVP)
+	// Night / Underground fallback when per-light sss_ext is not active
+	const bool ssfxExtHandlesDyn = (RImplementation.o.ssfx_sss && ps_ssfx_sss_quality.w > 0.0f &&
+		RImplementation.Target && RImplementation.Target->s_ssfx_sss_ext);
+	if (sunActive < 0.5f && !isSVP && !ssfxExtHandlesDyn)
 	{
 		if (!m_hasDomDynLight)
 		{

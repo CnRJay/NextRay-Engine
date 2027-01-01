@@ -1272,8 +1272,9 @@ void CNativeGraphics::DispatchContactShadows(ID3D11ShaderResourceView* posSrv, I
 	}
 
 	// Night / Underground fallback: trace crisp contact shadows from the dominant nearby dynamic light
-	// (player headlamp/flashlight, campfire, or overhead bunker lamp) so night raids and labs stay grounded!
-	if (sunActive < 0.5f && !isSVP)
+	// (player headlamp/flashlight, campfire, or overhead bunker lamp) when per-light sss_ext is not active.
+	const bool ssfxExtHandlesDyn = (RImplementation.o.ssfx_sss && ps_ssfx_sss_quality.w > 0.0f);
+	if (sunActive < 0.5f && !isSVP && !ssfxExtHandlesDyn)
 	{
 		if (!m_hasDomDynLight)
 		{
