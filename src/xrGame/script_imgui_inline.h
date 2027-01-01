@@ -5,6 +5,181 @@
 static bool ugly_hack = false;
 static ::std::string imgui_text_buffer;
 
+IC LPCSTR ImGui_SafeStr(LPCSTR s)
+{
+	return s ? s : "";
+}
+
+IC bool ImGui_Begin(LPCSTR name, bool* p_open = nullptr, ImGuiWindowFlags flags = 0)
+{
+	return ImGui::Begin(ImGui_SafeStr(name), p_open, flags);
+}
+
+IC void ImGui_SetWindowCollapsed(LPCSTR name, bool collapsed, ImGuiCond cond = 0)
+{
+	ImGui::SetWindowCollapsed(ImGui_SafeStr(name), collapsed, cond);
+}
+
+IC void ImGui_PushID(LPCSTR str_id)
+{
+	ImGui::PushID(ImGui_SafeStr(str_id));
+}
+
+IC ImGuiID ImGui_GetID(LPCSTR str_id)
+{
+	return ImGui::GetID(ImGui_SafeStr(str_id));
+}
+
+IC void ImGui_TextUnformatted(LPCSTR text, LPCSTR text_end = nullptr)
+{
+	ImGui::TextUnformatted(ImGui_SafeStr(text), text ? text_end : nullptr);
+}
+
+IC bool ImGui_TextLink(LPCSTR label)
+{
+	return ImGui::TextLink(ImGui_SafeStr(label));
+}
+
+IC void ImGui_TextLinkOpenURL(LPCSTR label, LPCSTR url = nullptr)
+{
+	ImGui::TextLinkOpenURL(ImGui_SafeStr(label), url);
+}
+
+IC void ImGui_SeparatorText(LPCSTR label)
+{
+	ImGui::SeparatorText(ImGui_SafeStr(label));
+}
+
+IC bool ImGui_SmallButton(LPCSTR label)
+{
+	return ImGui::SmallButton(ImGui_SafeStr(label));
+}
+
+IC bool ImGui_ArrowButton(LPCSTR str_id, ImGuiDir dir)
+{
+	return ImGui::ArrowButton(ImGui_SafeStr(str_id), dir);
+}
+
+IC bool ImGui_Checkbox(LPCSTR label, bool* v)
+{
+	return ImGui::Checkbox(ImGui_SafeStr(label), v);
+}
+
+IC bool ImGui_RadioButton(LPCSTR label, bool active)
+{
+	return ImGui::RadioButton(ImGui_SafeStr(label), active);
+}
+
+IC bool ImGui_BeginCombo(LPCSTR label, LPCSTR preview_value, ImGuiComboFlags flags = 0)
+{
+	return ImGui::BeginCombo(ImGui_SafeStr(label), preview_value, flags);
+}
+
+IC bool ImGui_DragFloat(LPCSTR label, float* v, float v_speed = 1.0f, float v_min = 0.0f, float v_max = 0.0f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
+{
+	return ImGui::DragFloat(ImGui_SafeStr(label), v, v_speed, v_min, v_max, format, flags);
+}
+
+IC bool ImGui_DragFloatRange2(LPCSTR label, float* v_current_min, float* v_current_max, float v_speed = 1.0f, float v_min = 0.0f, float v_max = 0.0f, LPCSTR format = "%.3f", LPCSTR format_max = nullptr, ImGuiSliderFlags flags = 0)
+{
+	return ImGui::DragFloatRange2(ImGui_SafeStr(label), v_current_min, v_current_max, v_speed, v_min, v_max, format, format_max, flags);
+}
+
+IC bool ImGui_SliderFloat(LPCSTR label, float* v, float v_min, float v_max, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
+{
+	return ImGui::SliderFloat(ImGui_SafeStr(label), v, v_min, v_max, format, flags);
+}
+
+IC bool ImGui_SliderAngle(LPCSTR label, float* v_rad, float v_degrees_min = -360.0f, float v_degrees_max = +360.0f, LPCSTR format = "%.0f deg", ImGuiSliderFlags flags = 0)
+{
+	return ImGui::SliderAngle(ImGui_SafeStr(label), v_rad, v_degrees_min, v_degrees_max, format, flags);
+}
+
+IC bool ImGui_InputFloat(LPCSTR label, float* v, float step = 0.0f, float step_fast = 0.0f, LPCSTR format = "%.3f", ImGuiInputTextFlags flags = 0)
+{
+	return ImGui::InputFloat(ImGui_SafeStr(label), v, step, step_fast, format, flags);
+}
+
+IC bool ImGui_TreeNode(LPCSTR label)
+{
+	return ImGui::TreeNode(ImGui_SafeStr(label));
+}
+
+IC bool ImGui_TreeNodeEx(LPCSTR label, ImGuiTreeNodeFlags flags = 0)
+{
+	return ImGui::TreeNodeEx(ImGui_SafeStr(label), flags);
+}
+
+IC void ImGui_TreePush(LPCSTR str_id)
+{
+	ImGui::TreePush(ImGui_SafeStr(str_id));
+}
+
+IC bool ImGui_BeginMenu(LPCSTR label, bool enabled)
+{
+	return ImGui::BeginMenu(ImGui_SafeStr(label), enabled);
+}
+
+IC bool ImGui_MenuItem(LPCSTR label, LPCSTR shortcut, bool* p_selected, bool enabled = true)
+{
+	return ImGui::MenuItem(ImGui_SafeStr(label), shortcut, p_selected, enabled);
+}
+
+IC bool ImGui_BeginPopup(LPCSTR str_id, ImGuiWindowFlags flags = 0)
+{
+	return ImGui::BeginPopup(ImGui_SafeStr(str_id), flags);
+}
+
+IC bool ImGui_BeginPopupModal(LPCSTR name, bool* p_open = nullptr, ImGuiWindowFlags flags = 0)
+{
+	return ImGui::BeginPopupModal(ImGui_SafeStr(name), p_open, flags);
+}
+
+IC void ImGui_OpenPopup(LPCSTR str_id, ImGuiPopupFlags popup_flags)
+{
+	ImGui::OpenPopup(ImGui_SafeStr(str_id), popup_flags);
+}
+
+IC bool ImGui_IsPopupOpen(LPCSTR str_id, ImGuiPopupFlags flags)
+{
+	return ImGui::IsPopupOpen(ImGui_SafeStr(str_id), flags);
+}
+
+IC void ImGui_TableSetupColumn(LPCSTR label, ImGuiTableColumnFlags flags = 0, float init_width_or_weight = 0.0f, ImGuiID user_id = 0)
+{
+	ImGui::TableSetupColumn(ImGui_SafeStr(label), flags, init_width_or_weight, user_id);
+}
+
+IC void ImGui_TableHeader(LPCSTR label)
+{
+	ImGui::TableHeader(ImGui_SafeStr(label));
+}
+
+IC bool ImGui_BeginTabBar(LPCSTR str_id, ImGuiTabBarFlags flags = 0)
+{
+	return ImGui::BeginTabBar(ImGui_SafeStr(str_id), flags);
+}
+
+IC bool ImGui_BeginTabItem(LPCSTR label, bool* p_open = nullptr, ImGuiTabItemFlags flags = 0)
+{
+	return ImGui::BeginTabItem(ImGui_SafeStr(label), p_open, flags);
+}
+
+IC bool ImGui_TabItemButton(LPCSTR label, ImGuiTabItemFlags flags = 0)
+{
+	return ImGui::TabItemButton(ImGui_SafeStr(label), flags);
+}
+
+IC void ImGui_SetTabItemClosed(LPCSTR tab_or_docked_window_label)
+{
+	ImGui::SetTabItemClosed(ImGui_SafeStr(tab_or_docked_window_label));
+}
+
+IC void ImGui_SetClipboardText(LPCSTR text)
+{
+	ImGui::SetClipboardText(ImGui_SafeStr(text));
+}
+
 IC LPCSTR ImGui_GetVersion()
 {
 	return ImGui::GetVersion();
@@ -152,27 +327,27 @@ IC void ImGui_BulletText(LPCSTR text)
 
 IC bool ImGui_Button(LPCSTR label)
 {
-	return ImGui::Button(label, *(ImVec2*)&Fvector2().set(80,22));
+	return ImGui::Button(ImGui_SafeStr(label), *(ImVec2*)&Fvector2().set(80,22));
 }
 
 IC bool ImGui_Button(LPCSTR label, Fvector2 size)
 {
-	return ImGui::Button(label, *(ImVec2*)&size);
+	return ImGui::Button(ImGui_SafeStr(label), *(ImVec2*)&size);
 }
 
 IC bool ImGui_InvisibleButton(LPCSTR label)
 {
-	return ImGui::InvisibleButton(label, *(ImVec2*)&Fvector2().set(80,22), 0);
+	return ImGui::InvisibleButton(ImGui_SafeStr(label), *(ImVec2*)&Fvector2().set(80,22), 0);
 }
 
 IC bool ImGui_InvisibleButton(LPCSTR label, Fvector2 size)
 {
-	return ImGui::InvisibleButton(label, *(ImVec2*)&size, 0);
+	return ImGui::InvisibleButton(ImGui_SafeStr(label), *(ImVec2*)&size, 0);
 }
 
 IC bool ImGui_InvisibleButton(LPCSTR label, Fvector2 size, ImGuiButtonFlags flags)
 {
-	return ImGui::InvisibleButton(label, *(ImVec2*)&size, flags);
+	return ImGui::InvisibleButton(ImGui_SafeStr(label), *(ImVec2*)&size, flags);
 }
 
 IC void ImGui_ProgressBar(float fraction, Fvector2 size = Fvector2{FLT_MAX,0}, LPCSTR overlay = 0)
@@ -182,22 +357,23 @@ IC void ImGui_ProgressBar(float fraction, Fvector2 size = Fvector2{FLT_MAX,0}, L
 
 IC bool ImGui_DragFloat2(LPCSTR name, Fvector2& vec, float speed = 1.f, float min = 0.f, float max = 0.f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
 {
-	return ImGui::DragFloat2(name, (float*)&vec, speed, min, max, format, flags);
+	return ImGui::DragFloat2(ImGui_SafeStr(name), (float*)&vec, speed, min, max, format, flags);
 }
 
 IC bool ImGui_DragFloat3(LPCSTR name, Fvector& vec, float speed = 1.f, float min = 0.f, float max = 0.f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
 {
-	return ImGui::DragFloat3(name, (float*)&vec, speed, min, max, format, flags);
+	return ImGui::DragFloat3(ImGui_SafeStr(name), (float*)&vec, speed, min, max, format, flags);
 }
 
 IC bool ImGui_DragFloat4(LPCSTR name, Fvector4& vec, float speed = 1.f, float min = 0.f, float max = 0.f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
 {
-	return ImGui::DragFloat4(name, (float*)&vec, speed, min, max, format, flags);
+	return ImGui::DragFloat4(ImGui_SafeStr(name), (float*)&vec, speed, min, max, format, flags);
 }
 
 IC bool ImGui_MagnificationCurve(LPCSTR label, Fvector4& low, Fvector4& high,
 	float value_min, float value_max, Fvector2 size)
 {
+	label = ImGui_SafeStr(label);
 	static const float magnifications[8] = {1.f, 2.f, 3.f, 4.f, 6.f, 8.f, 12.f, 20.f};
 	float* values[8] = {&low.x, &low.y, &low.z, &low.w, &high.x, &high.y, &high.z, &high.w};
 	const float graph_width = size.x > 0.f ? size.x : 500.f;
@@ -280,37 +456,37 @@ IC bool ImGui_MagnificationCurve(LPCSTR label, Fvector4& low, Fvector4& high,
 
 IC bool ImGui_ColorPicker3(LPCSTR name, Fcolor& color, ImGuiColorEditFlags flags = 0)
 {
-	return ImGui::ColorPicker3(name, (float*)&color, flags);
+	return ImGui::ColorPicker3(ImGui_SafeStr(name), (float*)&color, flags);
 }
 
 IC bool ImGui_ColorPicker4(LPCSTR name, Fcolor& color, ImGuiColorEditFlags flags = 0)
 {
-	return ImGui::ColorPicker4(name, (float*)&color, flags);
+	return ImGui::ColorPicker4(ImGui_SafeStr(name), (float*)&color, flags);
 }
 
 IC bool ImGui_ColorEdit3(LPCSTR name, Fcolor& color, ImGuiColorEditFlags flags = 0)
 {
-	return ImGui::ColorEdit3(name, (float*)&color, flags);
+	return ImGui::ColorEdit3(ImGui_SafeStr(name), (float*)&color, flags);
 }
 
 IC bool ImGui_ColorEdit4(LPCSTR name, Fcolor& color, ImGuiColorEditFlags flags = 0)
 {
-	return ImGui::ColorEdit4(name, (float*)&color, flags);
+	return ImGui::ColorEdit4(ImGui_SafeStr(name), (float*)&color, flags);
 }
 
 IC bool ImGui_SliderFloat2(LPCSTR name, Fvector2& vec, float min = 0.f, float max = 0.f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
 {
-	return ImGui::SliderFloat2(name, (float*)&vec, min, max, format, flags);
+	return ImGui::SliderFloat2(ImGui_SafeStr(name), (float*)&vec, min, max, format, flags);
 }
 
 IC bool ImGui_SliderFloat3(LPCSTR name, Fvector& vec, float min = 0.f, float max = 0.f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
 {
-	return ImGui::SliderFloat3(name, (float*)&vec, min, max, format, flags);
+	return ImGui::SliderFloat3(ImGui_SafeStr(name), (float*)&vec, min, max, format, flags);
 }
 
 IC bool ImGui_SliderFloat4(LPCSTR name, Fvector4& vec, float min = 0.f, float max = 0.f, LPCSTR format = "%.3f", ImGuiSliderFlags flags = 0)
 {
-	return ImGui::SliderFloat4(name, (float*)&vec, min, max, format, flags);
+	return ImGui::SliderFloat4(ImGui_SafeStr(name), (float*)&vec, min, max, format, flags);
 }
 
 IC LPCSTR ImGui_InputText(LPCSTR label, LPCSTR text, int capacity = 100, ImGuiInputTextFlags flags = 0, bool& changed = ugly_hack)
@@ -319,7 +495,7 @@ IC LPCSTR ImGui_InputText(LPCSTR label, LPCSTR text, int capacity = 100, ImGuiIn
 	imgui_text_buffer = (text && xr_strlen(text)) ? text : "";
 	// ImGui writes up to capacity bytes, so the buffer must own that many before the call, not just strlen(text).
 	if ((int)imgui_text_buffer.size() < capacity) imgui_text_buffer.resize(capacity, '\0');
-	changed = ImGui::InputText(label, &imgui_text_buffer[0], capacity, flags);
+	changed = ImGui::InputText(ImGui_SafeStr(label), &imgui_text_buffer[0], capacity, flags);
 	imgui_text_buffer.resize(xr_strlen(imgui_text_buffer.c_str()));
 	return imgui_text_buffer.c_str();
 }
@@ -329,7 +505,7 @@ IC LPCSTR ImGui_InputTextMultiline(LPCSTR label, LPCSTR text, int capacity = 100
 	if (capacity < 1) capacity = 1;
 	imgui_text_buffer = (text && xr_strlen(text)) ? text : "";
 	if ((int)imgui_text_buffer.size() < capacity) imgui_text_buffer.resize(capacity, '\0');
-	changed = ImGui::InputTextMultiline(label, &imgui_text_buffer[0], capacity, *(ImVec2*)&size, flags);
+	changed = ImGui::InputTextMultiline(ImGui_SafeStr(label), &imgui_text_buffer[0], capacity, *(ImVec2*)&size, flags);
 	imgui_text_buffer.resize(xr_strlen(imgui_text_buffer.c_str()));
 	return imgui_text_buffer.c_str();
 }
@@ -339,54 +515,64 @@ IC LPCSTR ImGui_InputTextWithHint(LPCSTR label, LPCSTR hint, LPCSTR text, int ca
 	if (capacity < 1) capacity = 1;
 	imgui_text_buffer = (text && xr_strlen(text)) ? text : "";
 	if ((int)imgui_text_buffer.size() < capacity) imgui_text_buffer.resize(capacity, '\0');
-	changed = ImGui::InputTextWithHint(label, hint, &imgui_text_buffer[0], capacity, flags);
+	changed = ImGui::InputTextWithHint(ImGui_SafeStr(label), ImGui_SafeStr(hint), &imgui_text_buffer[0], capacity, flags);
 	imgui_text_buffer.resize(xr_strlen(imgui_text_buffer.c_str()));
 	return imgui_text_buffer.c_str();
 }
 
 IC bool ImGui_CollapsingHeader(LPCSTR label)
 {
-	return ImGui::CollapsingHeader(label);
+	return ImGui::CollapsingHeader(ImGui_SafeStr(label));
+}
+
+IC bool ImGui_CollapsingHeader(LPCSTR label, ImGuiTreeNodeFlags flags)
+{
+	return ImGui::CollapsingHeader(ImGui_SafeStr(label), flags);
 }
 
 IC bool ImGui_CollapsingHeader(LPCSTR label, bool* visible)
 {
-	return ImGui::CollapsingHeader(label, visible);
+	return ImGui::CollapsingHeader(ImGui_SafeStr(label), visible);
+}
+
+IC bool ImGui_CollapsingHeader(LPCSTR label, bool* visible, ImGuiTreeNodeFlags flags)
+{
+	return ImGui::CollapsingHeader(ImGui_SafeStr(label), visible, flags);
 }
 
 IC bool ImGui_InputFloat2(LPCSTR name, Fvector2& vec, LPCSTR format = "%.3f", ImGuiInputTextFlags flags = 0)
 {
-	return ImGui::InputFloat2(name, (float*)&vec, format, flags);
+	return ImGui::InputFloat2(ImGui_SafeStr(name), (float*)&vec, format, flags);
 }
 
 IC bool ImGui_InputFloat3(LPCSTR name, Fvector& vec, LPCSTR format = "%.3f", ImGuiInputTextFlags flags = 0)
 {
-	return ImGui::InputFloat3(name, (float*)&vec, format, flags);
+	return ImGui::InputFloat3(ImGui_SafeStr(name), (float*)&vec, format, flags);
 }
 
 IC bool ImGui_InputFloat4(LPCSTR name, Fvector4& vec, LPCSTR format = "%.3f", ImGuiInputTextFlags flags = 0)
 {
-	return ImGui::InputFloat4(name, (float*)&vec, format, flags);
+	return ImGui::InputFloat4(ImGui_SafeStr(name), (float*)&vec, format, flags);
 }
 
 IC bool ImGui_ColorButton(LPCSTR name, Fcolor& color, ImGuiColorEditFlags flags = 0, Fvector2 size = Fvector2{ 0,0 })
 {
-	return ImGui::ColorButton(name, *(ImVec4*)&color, flags, *(ImVec2*)&size);
+	return ImGui::ColorButton(ImGui_SafeStr(name), *(ImVec4*)&color, flags, *(ImVec2*)&size);
 }
 
 IC bool ImGui_Selectable(LPCSTR name, bool selected, ImGuiSelectableFlags flags = 0, Fvector2 size = Fvector2{ 0,0 })
 {
-	return ImGui::Selectable(name, selected, flags, *(ImVec2*)&size);
+	return ImGui::Selectable(ImGui_SafeStr(name), selected, flags, *(ImVec2*)&size);
 }
 
 IC bool ImGui_BeginMenu(LPCSTR name)
 {
-	return ImGui::BeginMenu(name, true);
+	return ImGui::BeginMenu(ImGui_SafeStr(name), true);
 }
 
 IC bool ImGui_BeginListBox(LPCSTR name, Fvector2 size = Fvector2{ 0,0 })
 {
-	return ImGui::BeginListBox(name, *(ImVec2*)&size);
+	return ImGui::BeginListBox(ImGui_SafeStr(name), *(ImVec2*)&size);
 }
 
 IC void ImGui_SetTooltip(LPCSTR text)
@@ -401,7 +587,7 @@ IC void ImGui_SetItemTooltip(LPCSTR text)
 
 IC void ImGui_OpenPopup(LPCSTR name)
 {
-	ImGui::OpenPopup(name);
+	ImGui::OpenPopup(ImGui_SafeStr(name));
 }
 
 IC void ImGui_OpenPopup(ImGuiID id)
@@ -411,13 +597,13 @@ IC void ImGui_OpenPopup(ImGuiID id)
 
 IC bool ImGui_IsPopupOpen(LPCSTR name)
 {
-	return ImGui::IsPopupOpen(name);
+	return ImGui::IsPopupOpen(ImGui_SafeStr(name));
 }
 
 // Child window: an independently scrolling, optionally bordered sub-region.
 IC bool ImGui_BeginChild(LPCSTR str_id, Fvector2 size = Fvector2{ 0,0 }, ImGuiChildFlags child_flags = 0, ImGuiWindowFlags window_flags = 0)
 {
-	return ImGui::BeginChild(str_id, *(ImVec2*)&size, child_flags, window_flags);
+	return ImGui::BeginChild(ImGui_SafeStr(str_id), *(ImVec2*)&size, child_flags, window_flags);
 }
 
 // Draw-list: freeform primitives on the current window's draw list, at absolute screen coordinates.
@@ -439,7 +625,7 @@ IC void ImGui_DrawRect(Fvector2 p_min, Fvector2 p_max, u32 col, float rounding =
 
 IC void ImGui_DrawText(Fvector2 pos, u32 col, LPCSTR text)
 {
-	ImGui::GetWindowDrawList()->AddText(*(ImVec2*)&pos, col, text);
+	ImGui::GetWindowDrawList()->AddText(*(ImVec2*)&pos, col, ImGui_SafeStr(text));
 }
 
 IC void ImGui_DrawTriangleFilled(Fvector2 p1, Fvector2 p2, Fvector2 p3, u32 col)
@@ -449,7 +635,7 @@ IC void ImGui_DrawTriangleFilled(Fvector2 p1, Fvector2 p2, Fvector2 p3, u32 col)
 
 IC bool ImGui_BeginTable(LPCSTR name, int colums, ImGuiTableFlags flags = 0, Fvector2 size = Fvector2{ 0,0 }, float width = 0)
 {
-	return ImGui::BeginTable(name, colums, flags, *(ImVec2*)&size, width);
+	return ImGui::BeginTable(ImGui_SafeStr(name), colums, flags, *(ImVec2*)&size, width);
 }
 
 IC void ImGui_TableSetBgColor(ImGuiTableBgTarget target, Fcolor& color, int column_n = -1)
@@ -499,7 +685,7 @@ IC bool ImGui_Shortcut(ImGuiKeyChord keys)
 
 IC Fvector2 ImGui_CalcTextSize(LPCSTR text, bool hide_after_double_hash = false, float wrap_width = -1.f)
 {
-	return *(Fvector2*)&ImGui::CalcTextSize(text, 0, hide_after_double_hash, wrap_width);
+	return *(Fvector2*)&ImGui::CalcTextSize(ImGui_SafeStr(text), 0, hide_after_double_hash, wrap_width);
 }
 
 IC bool ImGui_IsMouseHoveringRect(Fvector2 min, Fvector2 max)
