@@ -385,6 +385,7 @@ int ps_r4_upscaler = 1;
 int ps_r4_upscaler_quality = 0;
 int ps_r4_dlss_preset = 0;
 int ps_r4_upscaler_automipmap = 1;
+bool g_r4_has_ssfx_taa = false;
 int ps_r4_shader_cache = 1;
 int ps_r4_shader_prewarm = 1;
 int ps_r4_tex_stream = 1;

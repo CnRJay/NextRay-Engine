@@ -254,6 +254,7 @@ void CRender::create()
 	o.ssfx_sss           = shaderExists("ssfx_sss.ps");
 	o.ssfx_bloom             = shaderExists("ssfx_bloom.ps");
 	o.ssfx_taa               = shaderExists("ssfx_taa.ps");
+	g_r4_has_ssfx_taa        = (o.ssfx_taa != 0);
 	o.ssfx_fog               = shaderExists("ssfx_fog_scattering.ps");
 	o.ssfx_motionblur        = shaderExists("ssfx_motion_blur.ps");
 	o.ssfx_mv_header         = shaderExists("screenspace_mvectors.h");

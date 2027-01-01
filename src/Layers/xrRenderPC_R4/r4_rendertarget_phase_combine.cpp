@@ -763,7 +763,7 @@ void CRenderTarget::phase_combine()
 		&& !RImplementation.o.dx10_msaa && m_native_gfx
 		&& (IsScaled()
 			|| (ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-			|| (ps_r4_upscaler == 1 && ps_r4_native_taa != 0 && m_native_gfx->HasHiZThisFrame())));
+			|| (ps_r4_upscaler == 1 && IsEngineTemporalWanted() && m_native_gfx->HasHiZThisFrame())));
 
 	// Forward rendering
 	tm_beg(svp_stats::SEC_C_FWD);

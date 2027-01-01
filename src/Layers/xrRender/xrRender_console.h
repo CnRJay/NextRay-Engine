@@ -337,10 +337,35 @@ extern ECORE_API int ps_r4_upscaler;
 extern ECORE_API int ps_r4_upscaler_quality;
 extern ECORE_API int ps_r4_dlss_preset;
 extern ECORE_API int ps_r4_upscaler_automipmap;
+extern ECORE_API bool g_r4_has_ssfx_taa;
+
+inline bool IsAnyNativeVisualActive()
+{
+	return ps_r4_native_graphics != 0 && (
+		ps_r4_native_exposure != 0 ||
+		ps_r4_native_shadow_stab != 0 ||
+		ps_r4_clustered_lights != 0 ||
+		ps_r4_native_bloom != 0 ||
+		ps_r4_native_wind != 0 ||
+		ps_r4_native_gtao != 0 ||
+		ps_r4_native_contact_shadows != 0 ||
+		ps_r4_volumetric_froxels != 0 ||
+		ps_r4_native_ssr != 0);
+}
 
 inline bool IsEngineTemporalWanted()
 {
-	return (ps_r4_upscaler >= 2) || (ps_r4_upscaler == 1 && ps_r4_native_taa != 0);
+	if (ps_r4_upscaler >= 2)
+		return true;
+	if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+	{
+		// When Native Graphics is off (master toggle 0 or Off preset), yield Native TAA
+		// to external SSS TAA if installed and enabled by the user.
+		if (!IsAnyNativeVisualActive() && g_r4_has_ssfx_taa && ps_ssfx_taa.x > 0.0f)
+			return false;
+		return true;
+	}
+	return false;
 }
 extern ECORE_API int ps_r4_shader_cache;
 extern ECORE_API int ps_r4_shader_prewarm;

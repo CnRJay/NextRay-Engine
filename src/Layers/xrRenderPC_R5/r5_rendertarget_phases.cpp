@@ -2321,7 +2321,7 @@ void CRenderTarget::phase_combine()
 		&& m_native_gfx
 		&& (IsScaled()
 			|| (ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
-			|| (ps_r4_upscaler == 1 && ps_r4_native_taa != 0 && hasHiZ)));
+			|| (ps_r4_upscaler == 1 && IsEngineTemporalWanted() && hasHiZ)));
 
 	// 3. Forward Rendering (Alpha-blended geometry, Particles, Rain, HUD, True PIP Reticle)
 	u_setrt(rt_Generic_0, rt_Heat, rt_ssfx_motion_vectors, baseZB);
@@ -3140,7 +3140,7 @@ void CRenderTarget::phase_combine()
 
 					const auto& RV = Device.m_rt_view;
 					float jx = 0.0f, jy = 0.0f;
-					if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+					if (ps_r4_upscaler == 1 && IsEngineTemporalWanted())
 						GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
 					else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
 						GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
@@ -3224,7 +3224,7 @@ void CRenderTarget::phase_combine()
 
 					const auto& RV = Device.m_rt_view;
 					float jx = 0.0f, jy = 0.0f;
-					if (ps_r4_upscaler == 1 && ps_r4_native_taa != 0)
+					if (ps_r4_upscaler == 1 && IsEngineTemporalWanted())
 						GetNativeTaaJitterPx(RV.dwFrame, jx, jy);
 					else if (ps_r4_upscaler == 3 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
 						GetFsr3JitterPx(RV.dwFrame, Width, DisplayWidth > 0 ? DisplayWidth : Width, jx, jy);
