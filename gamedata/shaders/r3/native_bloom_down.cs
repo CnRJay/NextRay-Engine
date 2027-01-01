@@ -97,7 +97,7 @@ void main(uint3 id : SV_DispatchThreadID)
                   + g_Emissive.SampleLevel(g_SmpLinear, uv + float2(-1.0f,  1.0f) * invSrc, 0.0f)
                   + g_Emissive.SampleLevel(g_SmpLinear, uv + float2( 1.0f,  1.0f) * invSrc, 0.0f);
         float emWeight = saturate((max(em.r, max(em.g, em.b)) + em.a) * 0.25f) * (isHud ? 0.01f : 1.0f);
-        float3 emissive = min((d + e + i + j) * (0.25f * 3.0f * emWeight), 12.0f);
+        float3 emissive = min((d + e + i + j) * (0.25f * 6.0f * emWeight), 14.0f);
 
         a = SoftThreshold(a, thr, knee); b = SoftThreshold(b, thr, knee); c = SoftThreshold(c, thr, knee);
         d = SoftThreshold(d, thr, knee); e = SoftThreshold(e, thr, knee);

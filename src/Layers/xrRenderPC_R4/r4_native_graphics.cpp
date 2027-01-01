@@ -1921,7 +1921,7 @@ void CNativeGraphics::DispatchAndExportBloom(ID3D11ShaderResourceView* sceneSrv,
 	const float threshold = clampr(ps_r4_native_bloom_threshold * (ps_ssfx_bloom_use_presets ? (envThreshold / 1.05f) : 1.0f), 0.45f, 6.0f);
 	const float softKnee = threshold * 0.5f;
 	const float intensity = clampr(ps_r4_native_bloom_intensity * envExposure * (isSVP ? 0.70f : 1.0f), 0.0f, 3.5f);
-	const float filterRadius = clampr(ps_ssfx_bloom_2.x > 0.1f ? (ps_ssfx_bloom_2.x * 0.42f) : 1.15f, 0.75f, 1.65f);
+	const float filterRadius = clampr(ps_ssfx_bloom_2.x > 0.1f ? (ps_ssfx_bloom_2.x * 0.48f) : 1.32f, 0.85f, 1.85f);
 
 	ID3D11RenderTargetView* oldRtvs[8]{};
 	ID3D11DepthStencilView* oldDsv = nullptr;
