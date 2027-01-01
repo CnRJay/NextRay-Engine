@@ -543,6 +543,7 @@ public:
 	void phase_combine_volumetric();
 	void phase_menu_pp();
 	void phase_bus(u32 stage);
+	bool bus_has_scene_writes(u32 stage) const;
 	void phase_rain();
 	void draw_rain(light& RainSetup);
 	void phase_ssfx_taa();

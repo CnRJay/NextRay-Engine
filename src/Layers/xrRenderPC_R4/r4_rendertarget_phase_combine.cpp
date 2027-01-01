@@ -870,7 +870,28 @@ void CRenderTarget::phase_combine()
 		HW.pContext->ResolveSubresource(rt_Generic_0->pSurface, 0, rt_Generic_0_r->pSurface, 0, resolveFmt);
 	}
 
+	const bool capture_bus_scene_reactive = need_upscaler_reactive_delta && bus_has_scene_writes(ShaderBus::stage_scene);
+	if (capture_bus_scene_reactive)
+	{
+		// Snapshot scene before Shader Bus stage_scene overlays (e.g. animated sparks, mist, anomalies)
+		// so DLSS / FSR 3.1 reactive masks cover scene-bus passes without temporal ghosting.
+		ID3DBaseTexture* dstTex = rt_Generic_temp->pTexture->surface_get();
+		ID3DBaseTexture* srcTex = rt_Generic_0->pTexture->surface_get();
+		HW.pContext->CopyResource(dstTex, srcTex);
+		_RELEASE(dstTex);
+		_RELEASE(srcTex);
+	}
+
 	phase_bus(ShaderBus::stage_scene);
+
+	if (capture_bus_scene_reactive)
+	{
+		m_native_gfx->AccumulateUpscalerReactiveDelta(
+			rt_Generic_temp->pTexture->get_SRView(),
+			rt_Generic_0->pTexture->get_SRView(),
+			Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight,
+			0.025f, 1.50f, 0.90f, true);
+	}
 
 	bus_readback_capture(ShaderBus::readback_scene, rt_Generic_0->pSurface);
 	// for msaa we need a resolved color buffer - Holger

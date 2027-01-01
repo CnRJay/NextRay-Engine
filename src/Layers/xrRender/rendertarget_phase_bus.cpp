@@ -690,6 +690,21 @@ static void bus_pass_compute(bus_pass_run& r)
 }
 #endif
 
+bool CRenderTarget::bus_has_scene_writes(u32 stage) const
+{
+	if (stage >= ShaderBus::stage_count)
+		return false;
+	const bool svp = Device.m_SecondViewport.IsSVPFrame();
+	const xr_vector<bus_pass_run>& runs = bus_runs[stage];
+	for (u32 i = 0; i < runs.size(); ++i)
+	{
+		const bus_pass_run& r = runs[i];
+		if (r.spec.enabled && r.writes_scene && (!svp || r.spec.svp))
+			return true;
+	}
+	return false;
+}
+
 // draws the enabled passes of one stage into their targets and puts the engine state back
 void CRenderTarget::phase_bus(u32 stage)
 {

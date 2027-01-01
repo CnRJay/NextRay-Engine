@@ -383,6 +383,7 @@ public:
 	void phase_luminance();
 	void phase_combine();
 	void phase_bus(u32 stage);
+	bool bus_has_scene_writes(u32 stage) const;
 	void phase_combine_volumetric();
 	void phase_pp();
 

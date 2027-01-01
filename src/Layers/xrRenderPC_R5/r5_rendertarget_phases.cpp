@@ -2380,7 +2380,20 @@ void CRenderTarget::phase_combine()
 	}
 
 	// 4. Shader Bus scene stage + readback, then Bloom & Eye-Adaptation Luminance
+	const bool capture_bus_scene_reactive = need_upscaler_reactive_delta && bus_has_scene_writes(ShaderBus::stage_scene);
+	if (capture_bus_scene_reactive)
+	{
+		// Snapshot scene before Shader Bus stage_scene overlays (e.g. animated sparks, mist, anomalies)
+		// so DLSS / FSR 3.1 reactive masks cover scene-bus passes without temporal ghosting.
+		copy_rt(rt_Generic_temp, rt_Generic_0);
+	}
+
 	phase_bus(ShaderBus::stage_scene);
+
+	if (capture_bus_scene_reactive)
+	{
+		m_native_gfx->AccumulateUpscalerReactiveDelta(genTmp, gen0Rt, Width, Height, 0.025f, 1.50f, 0.90f, true);
+	}
 	bus_readback_capture(ShaderBus::readback_scene, rt_Generic_0 ? rt_Generic_0->pSurface : nullptr);
 
 	RCache.set_Stencil(FALSE);
