@@ -11,17 +11,35 @@ void CRenderTarget::phase_smap_spot_clear(ref_rt smap)
 	HW.pContext->ClearDepthStencilView(smap->pZRT, D3D_CLEAR_DEPTH, 1.0f, 0L);
 }
 
+static bool SrvAliasesDsv(ID3D11ShaderResourceView* srv, ID3D11DepthStencilView* dsv)
+{
+	if (!srv || !dsv)
+		return false;
+	ID3D11Resource* srvRes = nullptr;
+	ID3D11Resource* dsvRes = nullptr;
+	srv->GetResource(&srvRes);
+	dsv->GetResource(&dsvRes);
+	const bool aliases = (srvRes != nullptr && srvRes == dsvRes);
+	_RELEASE(srvRes);
+	_RELEASE(dsvRes);
+	return aliases;
+}
+
 void CRenderTarget::phase_smap_spot(light* L)
 {
 	// Targets + viewport
 	//	TODO: DX10: CHeck if we don't need old-style SMAP
-	if (RImplementation.o.HW_smap) u_setrt(rt_smap_surf, NULL, NULL, rt_smap_depth->pZRT);
+	if (RImplementation.o.HW_smap)
+	{
+		// Explicitly unbind rt_smap_depth from all shader stages BEFORE binding it as DSV
+		// to eliminate D3D11 SRV/DSV aliasing hazards (especially on AMD D32F shadow maps).
+		RCache.unbind_texture(rt_smap_depth->pTexture._get());
+		SRVSManager.Apply();
+		u_setrt(rt_smap_surf, NULL, NULL, rt_smap_depth->pZRT);
+	}
 		//else								u_setrt	(rt_smap_surf, NULL, NULL, rt_smap_ZB);
 	else
 		VERIFY(!"Use HW SMap only for DX10!");
-	// Binding rt_smap_depth as DSV causes D3D11 to silently unbind s_smap (slot 0).
-	// Sync the cache so accum_spot doesn't skip rebinding s_smap afterwards.
-	SRVSManager.SetPSResource(0, nullptr);
 	D3D_VIEWPORT VP = {(float)L->X.S.posX, (float)L->X.S.posY, (float)L->X.S.size, (float)L->X.S.size, 0, 1};
 	//CHK_DX								(HW.pDevice->SetViewport(&VP));
 	HW.pContext->RSSetViewports(1, &VP);
@@ -71,6 +89,10 @@ void CRenderTarget::smap_cache_triangle(ID3D11DepthStencilView* dsv, ID3D11Pixel
 	context->PSGetShaderResources(0, 1, &srv);
 	context->PSGetConstantBuffers(0, 1, &cb);
 
+	ID3D11ShaderResourceView* null_srv = nullptr;
+	if (SrvAliasesDsv(srv, dsv))
+		context->PSSetShaderResources(0, 1, &null_srv);
+
 	context->OMSetRenderTargets(0, nullptr, dsv);
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -86,7 +108,6 @@ void CRenderTarget::smap_cache_triangle(ID3D11DepthStencilView* dsv, ID3D11Pixel
 	context->Draw(3, 0);
 
 	// Unbind srv_new BEFORE restoring render targets to avoid D3D11 SRV/DSV aliasing hazards.
-	ID3D11ShaderResourceView* null_srv = nullptr;
 	context->PSSetShaderResources(0, 1, &null_srv);
 	context->IASetInputLayout(layout);
 	context->IASetPrimitiveTopology(topology);
@@ -99,7 +120,8 @@ void CRenderTarget::smap_cache_triangle(ID3D11DepthStencilView* dsv, ID3D11Pixel
 	context->RSSetState(raster);
 	context->PSSetConstantBuffers(0, 1, &cb);
 	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv_old);
-	context->PSSetShaderResources(0, 1, &srv);
+	if (!SrvAliasesDsv(srv, dsv_old))
+		context->PSSetShaderResources(0, 1, &srv);
 
 	for (ID3D11RenderTargetView*& rtv : rtvs)
 		_RELEASE(rtv);
@@ -122,8 +144,9 @@ void CRenderTarget::smap_cache_triangle(ID3D11DepthStencilView* dsv, ID3D11Pixel
 
 void CRenderTarget::phase_smap_cache(light* L)
 {
+	RCache.unbind_texture(rt_smap_cache->pTexture._get());
+	SRVSManager.Apply();
 	u_setrt(rt_smap_surf, NULL, NULL, rt_smap_cache->pZRT);
-	SRVSManager.SetPSResource(0, nullptr);
 	D3D_VIEWPORT VP = { (float)L->smap_cache.x, (float)L->smap_cache.y, (float)L->X.S.size, (float)L->X.S.size, 0, 1 };
 	HW.pContext->RSSetViewports(1, &VP);
 	smap_cache_triangle(rt_smap_cache->pZRT, nullptr, nullptr); // clear only this light's cache tile to far depth

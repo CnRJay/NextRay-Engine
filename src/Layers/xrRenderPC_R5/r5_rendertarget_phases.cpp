@@ -455,6 +455,7 @@ void CRenderTarget::phase_smap_direct(light* L, u32 sub_phase)
 void CRenderTarget::phase_smap_direct(light* L, ref_rt& smap, u32 sub_phase)
 {
 	if (!smap) return;
+	RCache.unbind_texture(smap->pTexture._get());
 	u_setrt(smap->dwWidth, smap->dwHeight, nullptr, nullptr, nullptr, smap->pZRT);
 	if (sub_phase == SE_SUN_RAIN_SMAP && L)
 	{
@@ -483,8 +484,8 @@ void CRenderTarget::phase_smap_spot_clear(ref_rt& smap)
 void CRenderTarget::phase_smap_spot(light* L)
 {
 	if (!rt_smap_depth || !L) return;
+	RCache.unbind_texture(rt_smap_depth->pTexture._get());
 	u_setrt(rt_smap_depth->dwWidth, rt_smap_depth->dwHeight, nullptr, nullptr, nullptr, rt_smap_depth->pZRT);
-	SRVSManager.SetPSResource(0, nullptr);
 	xrDX12::CDx12Backend::Instance().SetViewport(
 		float(L->X.S.posX), float(L->X.S.posY),
 		float(L->X.S.size), float(L->X.S.size),
@@ -515,8 +516,8 @@ void CRenderTarget::phase_smap_cache(light* L)
 	const LONG y1 = std::min<LONG>(LONG(L->smap_cache.y + L->X.S.size), LONG(cacheRt->GetHeight()));
 	D3D12_RECT clearRect{ x0, y0, x1, y1 };
 
+	RCache.unbind_texture(rt_smap_cache->pTexture._get());
 	u_setrt(rt_smap_cache->dwWidth, rt_smap_cache->dwHeight, nullptr, nullptr, nullptr, rt_smap_cache->pZRT);
-	SRVSManager.SetPSResource(0, nullptr);
 	cacheRt->ClearDepthStencilRect(cmd, clearRect, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0);
 	xrDX12::CDx12Backend::Instance().SetViewport(
 		float(L->smap_cache.x), float(L->smap_cache.y),

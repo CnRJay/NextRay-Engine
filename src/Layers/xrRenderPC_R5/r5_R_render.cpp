@@ -2058,7 +2058,7 @@ namespace
 			return false;
 		u32 mask = 0xff;
 		CFrustum frust = VB;
-		return frust.testSphere(L->position, L->range * 0.6f, mask) != fcvNone;
+		return frust.testSphere(L->rt_position(), L->rt_range() * 0.6f, mask) != fcvNone;
 	}
 
 	bool LightHasDecorObjectR5(const light* L)
@@ -2863,11 +2863,12 @@ bool CRender::smap_cache_acquire(light* L, u32 cur_frame)
 {
 	m_smapCacheLock.Enter();
 	light::_smap_cache& C = L->smap_cache;
-	if (C.size != L->X.S.size || memcmp(&C.combine, &L->X.S.combine, sizeof(Fmatrix)) != 0)
+	const Fmatrix& s_combine = L->rt_s_combine();
+	if (C.size != L->X.S.size || memcmp(&C.combine, &s_combine, sizeof(Fmatrix)) != 0)
 	{
 		// Moving or resizing face: draw normally this frame so we never thrash the cache page.
 		C.size = L->X.S.size;
-		C.combine = L->X.S.combine;
+		C.combine = s_combine;
 		C.valid = false;
 		C.uncacheable = false;
 		m_smapCacheLock.Leave();
@@ -2961,11 +2962,12 @@ bool CRender::smap_cache_reusable(light* L, const Fvector& cam_pos)
 	const light::_smap_cache& C = L->smap_cache;
 	if (!C.valid || C.uncacheable)
 		return false;
-	if (C.size != L->X.S.size || memcmp(&C.combine, &L->X.S.combine, sizeof(Fmatrix)) != 0)
+	const Fmatrix& s_combine = L->rt_s_combine();
+	if (C.size != L->X.S.size || memcmp(&C.combine, &s_combine, sizeof(Fmatrix)) != 0)
 		return false;
 	if (C.cells != (L->X.S.size + SMAP_CACHE_CELL - 1) / SMAP_CACHE_CELL)
 		return false;
-	const float camera_distance = cam_pos.distance_to(L->position);
+	const float camera_distance = cam_pos.distance_to(L->rt_position());
 	return _abs(camera_distance - C.camera_distance) <= 0.15f * _max(C.camera_distance, 1.f);
 }
 
@@ -2974,6 +2976,23 @@ static bool LightHasDynamicOpaqueCastersR5(const light* L)
 	for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
 	{
 		if (!L->GMLight.RGraph.mapDynamicPasses[0][iPass].empty())
+			return true;
+	}
+	return false;
+}
+
+static bool LightHasShadowCastersR5(const light* L)
+{
+	if ((L->smap_cache.valid && L->smap_cache.static_casters) ||
+		!L->GMLight.RGraph.mapStaticSorted.Sorted.empty() ||
+		!L->GMLight.RGraph.mapDynamicSorted.Sorted.empty())
+		return true;
+	for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+	{
+		if (!L->GMLight.RGraph.mapStaticPasses[0][iPass].empty() ||
+			!L->GMLight.RGraph.mapDynamicPasses[0][iPass].empty() ||
+			!L->GMLight.RGraph.mapStaticPasses[1][iPass].empty() ||
+			!L->GMLight.RGraph.mapDynamicPasses[1][iPass].empty())
 			return true;
 	}
 	return false;
@@ -2989,7 +3008,7 @@ void CRender::render_light_shadowmap_r5(light* L, bool decorative_light, bool wa
 	if (shadow_cache && smap_cache_acquire(L, cur_frame))
 	{
 		light::_smap_cache& C = L->smap_cache;
-		const float camera_distance = cam_pos.distance_to(L->position);
+		const float camera_distance = cam_pos.distance_to(L->rt_position());
 		const bool need_bake = !C.valid || (_abs(camera_distance - C.camera_distance) > 0.15f * _max(C.camera_distance, 1.f));
 		if (need_bake)
 		{
@@ -3191,14 +3210,7 @@ void CRender::render_lights(light_Package& LP)
 					continue;
 				}
 
-				const bool hasCasters =
-					!L->GMLight.RGraph.mapStaticPasses[0][0].empty() ||
-					!L->GMLight.RGraph.mapDynamicPasses[0][0].empty() ||
-					!L->GMLight.RGraph.mapStaticPasses[1][0].empty() ||
-					!L->GMLight.RGraph.mapDynamicPasses[1][0].empty() ||
-					!L->GMLight.RGraph.mapStaticSorted.Sorted.empty() ||
-					!L->GMLight.RGraph.mapDynamicSorted.Sorted.empty() ||
-					(L->smap_cache.valid && L->smap_cache.static_casters);
+				const bool hasCasters = LightHasShadowCastersR5(L);
 
 				if (hasCasters)
 				{

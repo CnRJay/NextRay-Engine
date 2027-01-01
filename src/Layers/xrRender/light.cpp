@@ -602,8 +602,33 @@ void light::optimize_smap_size()
 	//float	ssa = clampr(range * range / (1.f + dist * dist), 0.f, 1.f);
 
 	const float smap_range = (m_smap_range > 0.f) ? m_smap_range : range;
-	float dist_sqr = Device.vCameraPosition.distance_to_sqr(SpatialComponent->spatial.sphere.P);
+	Fvector sphereP = SpatialComponent->spatial.sphere.P;
 	float R = SpatialComponent->spatial.sphere.R;
+	switch (flags.type)
+	{
+	case IRender_Light::REFLECTED:
+	case IRender_Light::POINT:
+		sphereP = position;
+		R = smap_range;
+		break;
+	case IRender_Light::SPOT:
+		if (cone >= PI_DIV_2)
+		{
+			sphereP.mad(position, direction, smap_range);
+			R = smap_range * tanf(cone / 2.f);
+		}
+		else
+		{
+			R = smap_range / (2.f * _sqr(_cos(cone / 2.f)));
+			sphereP.mad(position, direction, R);
+		}
+		break;
+	case IRender_Light::OMNIPART:
+		R = smap_range * M_SQRT1_2;
+		sphereP.mad(position, direction, R);
+		break;
+	}
+	float dist_sqr = Device.vCameraPosition.distance_to_sqr(sphereP);
 	float R_sqr = _sqr(R);
 	float ssa = dist_sqr < R_sqr ? 1.f : clampr(_sqr(smap_range) / (1.f + (dist_sqr - R_sqr)), 0.f, 1.f);
 
@@ -761,9 +786,17 @@ extern float ps_r2_slight_fade;
 float light::get_LOD()
 {
 	if (!flags.bShadow) return 1;
-	float distSQ = Device.vCameraPosition.distance_to_sqr(SpatialComponent->spatial.sphere.P) + EPS;
-	distance = distSQ;
-	float ssa = ps_r2_slight_fade * SpatialComponent->spatial.sphere.R / distSQ;
+	const bool on_rt = CRenderThread::IsOnRenderThread();
+	const Fvector& camPos = on_rt ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
+#if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4) || (RENDER==R_R5)
+	const Fsphere& sph = rt_sphere();
+#else
+	const Fsphere& sph = SpatialComponent->spatial.sphere;
+#endif
+	float distSQ = camPos.distance_to_sqr(sph.P) + EPS;
+	if (!on_rt)
+		distance = distSQ;
+	float ssa = ps_r2_slight_fade * sph.R / distSQ;
 	float lod = _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
 	return lod;
 }

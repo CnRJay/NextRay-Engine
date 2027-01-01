@@ -4,7 +4,12 @@ void CRenderTarget::phase_smap_direct(light* L, ref_rt smap, u32 sub_phase)
 {
 	//	TODO: DX10: Check thst we will never need old SMap implementation
 	// Targets
-	if (RImplementation.o.HW_smap) u_setrt(rt_smap_surf, NULL, NULL, smap->pZRT);
+	if (RImplementation.o.HW_smap)
+	{
+		RCache.unbind_texture(smap->pTexture._get());
+		SRVSManager.Apply();
+		u_setrt(rt_smap_surf, NULL, NULL, smap->pZRT);
+	}
 		//else								u_setrt	(rt_smap_surf, NULL, NULL, rt_smap_ZB);
 	else
 		VERIFY(!"Use HW SMap only for DX10!");

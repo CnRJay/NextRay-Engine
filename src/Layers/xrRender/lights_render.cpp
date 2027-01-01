@@ -32,7 +32,7 @@ bool check_grass_shadow(light* L, CFrustum VB)
 
 	// Is in view? L->vis.visible?
 	u32 mask = 0xff;
-	if (!VB.testSphere(L->position, L->range * 0.6f, mask))
+	if (!VB.testSphere(L->rt_position(), L->rt_range() * 0.6f, mask))
 		return false;
 
 	return true;
@@ -84,6 +84,19 @@ namespace
 		for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
 		{
 			if (!L->GMLight.RGraph.mapDynamicPasses[0][iPass].empty())
+				return true;
+		}
+		return false;
+	}
+
+	bool LightHasDeferredShadowCasters(const light* L)
+	{
+		if (L->smap_cache.valid && L->smap_cache.static_casters)
+			return true;
+		for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
+		{
+			if (!L->GMLight.RGraph.mapStaticPasses[0][iPass].empty() ||
+				!L->GMLight.RGraph.mapDynamicPasses[0][iPass].empty())
 				return true;
 		}
 		return false;
@@ -202,11 +215,12 @@ bool CRender::smap_cache_acquire(light* L, u32 cur_frame)
 {
 	m_smapCacheLock.Enter();
 	light::_smap_cache& C = L->smap_cache;
-	if (C.size != L->X.S.size || memcmp(&C.combine, &L->X.S.combine, sizeof(Fmatrix)) != 0)
+	const Fmatrix& s_combine = L->rt_s_combine();
+	if (C.size != L->X.S.size || memcmp(&C.combine, &s_combine, sizeof(Fmatrix)) != 0)
 	{
 		// Moving or resizing face: draw normally this frame so we never thrash the cache page.
 		C.size = L->X.S.size;
-		C.combine = L->X.S.combine;
+		C.combine = s_combine;
 		C.valid = false;
 		C.uncacheable = false;
 		m_smapCacheLock.Leave();
@@ -300,11 +314,12 @@ bool CRender::smap_cache_reusable(light* L, const Fvector& cam_pos)
 	const light::_smap_cache& C = L->smap_cache;
 	if (!C.valid || C.uncacheable)
 		return false;
-	if (C.size != L->X.S.size || memcmp(&C.combine, &L->X.S.combine, sizeof(Fmatrix)) != 0)
+	const Fmatrix& s_combine = L->rt_s_combine();
+	if (C.size != L->X.S.size || memcmp(&C.combine, &s_combine, sizeof(Fmatrix)) != 0)
 		return false;
 	if (C.cells != (L->X.S.size + SMAP_CACHE_CELL - 1) / SMAP_CACHE_CELL)
 		return false;
-	const float camera_distance = cam_pos.distance_to(L->position);
+	const float camera_distance = cam_pos.distance_to(L->rt_position());
 	return _abs(camera_distance - C.camera_distance) <= 0.15f * _max(C.camera_distance, 1.f);
 }
 
@@ -312,12 +327,15 @@ void CRender::render_light_shadowmap_r4(light* L, bool decorative_light, bool wa
 {
 	const bool shadow_cache = ps_r4_static_shadow_cache && !decorative_light &&
 		Target && Target->rt_smap_cache._get() && Target->rt_smap_cache->pZRT;
+	const Fvector& l_pos = L->rt_position();
+	const Fmatrix& s_view = L->rt_s_view();
+	const Fmatrix& s_project = L->rt_s_project();
 
 	bool use_cached_static = false;
 	if (shadow_cache && smap_cache_acquire(L, cur_frame))
 	{
 		light::_smap_cache& C = L->smap_cache;
-		const float camera_distance = cam_pos.distance_to(L->position);
+		const float camera_distance = cam_pos.distance_to(l_pos);
 		const bool need_bake = !C.valid || (_abs(camera_distance - C.camera_distance) > 0.15f * _max(C.camera_distance, 1.f));
 		if (need_bake)
 		{
@@ -351,8 +369,8 @@ void CRender::render_light_shadowmap_r4(light* L, bool decorative_light, bool wa
 				{
 					Target->phase_smap_cache(L);
 					RCache.set_xform_world(Fidentity);
-					RCache.set_xform_view(L->X.S.view);
-					RCache.set_xform_project(L->X.S.project);
+					RCache.set_xform_view(s_view);
+					RCache.set_xform_project(s_project);
 					L->GMLight.r_dsgraph_render_static(0, false, 1); // non-tree static opaque casters only
 				}
 				C.static_casters = has_static_non_trees;
@@ -379,8 +397,8 @@ void CRender::render_light_shadowmap_r4(light* L, bool decorative_light, bool wa
 		if (C.has_trees || has_dyn || wantGrassShadow || bForward_Shadows)
 		{
 			RCache.set_xform_world(Fidentity);
-			RCache.set_xform_view(L->X.S.view);
-			RCache.set_xform_project(L->X.S.project);
+			RCache.set_xform_view(s_view);
+			RCache.set_xform_project(s_project);
 			if (C.has_trees)
 				L->GMLight.r_dsgraph_render_static(0, false, 2); // swaying trees overlaid every frame
 			if (has_dyn)
@@ -388,7 +406,7 @@ void CRender::render_light_shadowmap_r4(light* L, bool decorative_light, bool wa
 			if (wantGrassShadow)
 			{
 				Details->fade_distance = -1;
-				Details->light_position.set(L->position);
+				Details->light_position.set(l_pos);
 				Details->hw_Render(L);
 			}
 		}
@@ -396,14 +414,14 @@ void CRender::render_light_shadowmap_r4(light* L, bool decorative_light, bool wa
 	else
 	{
 		RCache.set_xform_world(Fidentity);
-		RCache.set_xform_view(L->X.S.view);
-		RCache.set_xform_project(L->X.S.project);
+		RCache.set_xform_view(s_view);
+		RCache.set_xform_project(s_project);
 		L->GMLight.r_dsgraph_render_static(0, false);
 		L->GMLight.r_dsgraph_render_dynamic(0, true);
 		if (wantGrassShadow)
 		{
 			Details->fade_distance = -1;
-			Details->light_position.set(L->position);
+			Details->light_position.set(l_pos);
 			Details->hw_Render(L);
 		}
 	}
@@ -632,9 +650,6 @@ void CRender::render_lights_shadowmaps(light_Package& LP)
 	{
 		stats.s_used++;
 
-		// Make sure to use the scaled size we computed above
-		L->X.S.size = _max(16u, u32(L->X.S.size * size_factor));
-
 		if (scope_debug >= 3)
 		{
 			float pixels = float(Device.dwWidth * Device.dwHeight);
@@ -665,7 +680,7 @@ void CRender::render_lights_shadowmaps(light_Package& LP)
 			}
 		}
 
-		bool bDeffered_Shadows = L->GMLight.RGraph.mapStaticPasses[0][0].size() || L->GMLight.RGraph.mapDynamicPasses[0][0].size();
+		bool bDeffered_Shadows = LightHasDeferredShadowCasters(L);
 		bool bForward_Shadows = L->GMLight.RGraph.mapStaticPasses[1][0].size() || L->GMLight.RGraph.mapDynamicPasses[1][0].size() || L->GMLight.RGraph.mapStaticSorted.Sorted.size() || L->GMLight.RGraph.mapDynamicSorted.Sorted.size();
 		if (bDeffered_Shadows || bForward_Shadows)
 		{
@@ -818,7 +833,7 @@ void CRender::render_lights(light_Package& LP)
 						L->GMLight.r_dsgraph_capture_dynamic(L->ignore_object);
 					}
 
-					const bool bDeffered_Shadows = L->GMLight.RGraph.mapStaticPasses[0][0].size() || L->GMLight.RGraph.mapDynamicPasses[0][0].size();
+					const bool bDeffered_Shadows = LightHasDeferredShadowCasters(L);
 					const bool bForward_Shadows = L->GMLight.RGraph.mapStaticPasses[1][0].size() || L->GMLight.RGraph.mapDynamicPasses[1][0].size() || L->GMLight.RGraph.mapStaticSorted.Sorted.size() || L->GMLight.RGraph.mapDynamicSorted.Sorted.size();
 					if (bDeffered_Shadows || bForward_Shadows)
 					{
@@ -1167,7 +1182,7 @@ void CRender::render_lights_submit(light_Package& LP)
 					PIX_EVENT(RENDER_SHADOWS);
 					phase = PHASE_SMAP;
 					const bool decorative_light = (L->decor_object[0] != nullptr) || (L->decor_object[1] != nullptr) || (L->decor_object[2] != nullptr) || (L->decor_object[3] != nullptr) || (L->decor_object[4] != nullptr) || (L->decor_object[5] != nullptr);
-					const bool bDeffered_Shadows = L->GMLight.RGraph.mapStaticPasses[0][0].size() || L->GMLight.RGraph.mapDynamicPasses[0][0].size();
+					const bool bDeffered_Shadows = LightHasDeferredShadowCasters(L);
 					const bool bForward_Shadows = L->GMLight.RGraph.mapStaticPasses[1][0].size() || L->GMLight.RGraph.mapDynamicPasses[1][0].size() || L->GMLight.RGraph.mapStaticSorted.Sorted.size() || L->GMLight.RGraph.mapDynamicSorted.Sorted.size();
 					if (bDeffered_Shadows || bForward_Shadows)
 					{
