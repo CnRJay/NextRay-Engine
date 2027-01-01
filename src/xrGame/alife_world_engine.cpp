@@ -26,6 +26,8 @@
 #include "relation_registry.h"
 #include "date_time.h"
 #include "Level.h"
+#include "GameTaskManager.h"
+#include "GameTask.h"
 #include "Explosive.h"
 #include "CustomMonster.h"
 #include "ai/stalker/ai_stalker.h"
@@ -1480,6 +1482,28 @@ bool CALifeWorldEngine::is_squad_eligible_for_world_engine(const CSE_ALifeOnline
 		}
 	}
 
+	// Protect any squad that is an active quest target or contains an active quest turn-in/target NPC
+	if (g_pGameLevel && Level().game && Level().CurrentEntity())
+	{
+		const vGameTasks& tasks = Level().GameTaskManager().GetGameTasks();
+		for (const SGameTaskKey& tk : tasks)
+		{
+			const CGameTask* task = tk.game_task;
+			if (!task || task->GetTaskState() != eTaskStateInProgress)
+				continue;
+			const ALife::_OBJECT_ID map_id = task->m_map_object_id;
+			if (map_id == ALife::INVALID_OBJECT_ID)
+				continue;
+			if (map_id == group->ID)
+				return false;
+			for (const auto& kv : members)
+			{
+				if (kv.second && kv.second->g_Alive() && kv.first == map_id)
+					return false;
+			}
+		}
+	}
+
 	// Fast raw Lua state checks for dynamically registered story objects, companions, hostages,
 	// and scripted/task target overrides on sim_squad_scripted instances.
 	lua_State* L = ai().script_engine().lua();
@@ -1594,6 +1618,20 @@ bool CALifeWorldEngine::is_squad_eligible_for_world_engine(const CSE_ALifeOnline
 						}
 					}
 				}
+			}
+		}
+		lua_settop(L, top);
+
+		// 5. sim_offline_combat.task_giver_squads[group->ID] (active task-giver squads in Anomaly/G.A.M.M.A.)
+		lua_getglobal(L, "sim_offline_combat");
+		if (lua_istable(L, -1))
+		{
+			lua_getfield(L, -1, "task_giver_squads");
+			if (lua_istable(L, -1))
+			{
+				lua_rawgeti(L, -1, static_cast<int>(group->ID));
+				if (lua_toboolean(L, -1))
+					return restore_and_reject();
 			}
 		}
 		lua_settop(L, top);

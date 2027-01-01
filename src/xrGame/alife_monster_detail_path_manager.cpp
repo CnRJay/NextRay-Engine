@@ -296,12 +296,25 @@ void CALifeMonsterDetailPathManager::follow_path(const ALife::_TIME_ID& time_del
 			// Continuous offline movement on the active level: smoothly advance o_Position & snap
 			// m_tNodeID to the navmesh floor along the edge so squads walk cleanly across switch_distance
 			// instead of teleporting 100-250m per graph vertex hop.
+			// Skip when blocked from switching online (e.g. Anomaly/G.A.M.M.A. excl_dist) or already
+			// inside online_distance() so an offline squad cannot glide invisibly under the player's nose
+			// while they chase its marker inside excl_dist.
 			if (g_alife_overhaul && g_alife_continuous_move && distance_between > EPS_S)
 			{
-				const CLevelGraph* lg = ai().get_level_graph();
-				const CGameLevelCrossTable* ct = ai().get_cross_table();
-				const GameGraph::CVertex* v_cur = ai().game_graph().vertex(cur_gv);
-				const GameGraph::CVertex* v_next = ai().game_graph().vertex(next_gv);
+				CSE_ALifeDynamicObject& obj = object().get_object();
+				const CALifeSimulator* sim = ai().get_alife();
+				bool allow_continuous = obj.can_switch_online();
+				if (allow_continuous && sim && sim->initialized() && sim->graph().actor())
+				{
+					const float online_d = sim->online_distance();
+					if (sim->graph().actor()->o_Position.distance_to_sqr(obj.o_Position) <= (online_d * online_d))
+						allow_continuous = false;
+				}
+
+				const CLevelGraph* lg = allow_continuous ? ai().get_level_graph() : nullptr;
+				const CGameLevelCrossTable* ct = allow_continuous ? ai().get_cross_table() : nullptr;
+				const GameGraph::CVertex* v_cur = allow_continuous ? ai().game_graph().vertex(cur_gv) : nullptr;
+				const GameGraph::CVertex* v_next = allow_continuous ? ai().game_graph().vertex(next_gv) : nullptr;
 				if (lg && ct && v_cur && v_next &&
 				    v_cur->level_id() == v_next->level_id() &&
 				    v_cur->level_id() == lg->level_id())
@@ -309,9 +322,24 @@ void CALifeMonsterDetailPathManager::follow_path(const ALife::_TIME_ID& time_del
 					const float t = clampr(m_walked_distance / distance_between, 0.f, 1.f);
 					Fvector interp_pos;
 					interp_pos.lerp(v_cur->level_point(), v_next->level_point(), t);
-					if (lg->valid_vertex_position(interp_pos))
+
+					// Bound per-tick displacement so a path replan resetting m_walked_distance never snaps
+					// o_Position backwards across the map in a single tick.
+					Fvector step_target = interp_pos;
+					const Fvector cur_pos = obj.o_Position;
+					const float max_step = _max(update_distance * 2.f, 12.f);
+					const float delta_sqr = cur_pos.distance_to_sqr(interp_pos);
+					if (delta_sqr > (max_step * max_step))
 					{
-						const u32 cur_node = object().get_object().m_tNodeID;
+						Fvector dir;
+						dir.sub(interp_pos, cur_pos);
+						dir.mul(max_step / _sqrt(delta_sqr));
+						step_target.add(cur_pos, dir);
+					}
+
+					if (lg->valid_vertex_position(step_target))
+					{
+						const u32 cur_node = obj.m_tNodeID;
 						const u32 hint_node = (lg->valid_vertex_id(cur_node) &&
 						                       ct->vertex(cur_node).game_vertex_id() == cur_gv)
 							? cur_node
@@ -322,16 +350,16 @@ void CALifeMonsterDetailPathManager::follow_path(const ALife::_TIME_ID& time_del
 							u32 snapped = u32(-1);
 							// Walk connected, accessible navmesh nodes so squads never jump across walls/locked doors,
 							// and preserve the (m_tGraphID, m_tNodeID) cross-table invariant strictly.
-							lg->farthest_vertex_in_direction(hint_node, hint_pos, interp_pos, snapped, nullptr, true);
+							lg->farthest_vertex_in_direction(hint_node, hint_pos, step_target, snapped, nullptr, true);
 							if (lg->valid_vertex_id(snapped) && lg->is_accessible(snapped) &&
 							    ct->vertex(snapped).game_vertex_id() == cur_gv)
 							{
 								const Fvector snapped_pos = lg->vertex_position(snapped);
-								if (snapped_pos.distance_to_sqr(interp_pos) < (25.f * 25.f) &&
-								    _abs(snapped_pos.y - interp_pos.y) < 3.f)
+								if (snapped_pos.distance_to_sqr(step_target) < (25.f * 25.f) &&
+								    _abs(snapped_pos.y - step_target.y) < 3.f)
 								{
-									object().get_object().m_tNodeID = snapped;
-									object().get_object().o_Position = snapped_pos;
+									obj.m_tNodeID = snapped;
+									obj.o_Position = snapped_pos;
 								}
 							}
 						}

@@ -9,6 +9,7 @@
 #include "stdafx.h"
 #include "alife_switch_manager.h"
 #include "xrServer_Objects_ALife.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 #include "alife_graph_registry.h"
 #include "alife_object_registry.h"
 #include "alife_schedule_registry.h"
@@ -192,6 +193,10 @@ void CALifeSwitchManager::try_switch_online(CSE_ALifeDynamicObject* I)
 				Device.dwTimeGlobal,I->name_replace(),I->ID)
 		);
 #endif
+		const bool is_heavy_switch =
+			(smart_cast<CSE_ALifeOnlineOfflineGroup*>(I) != nullptr) ||
+			(smart_cast<CSE_ALifeMonsterAbstract*>(I) != nullptr);
+
 		if (Device.dwPrecacheFrame == 0 && graph().actor())
 		{
 			const float dist_sqr = graph().actor()->o_Position.distance_to_sqr(I->o_Position);
@@ -218,11 +223,14 @@ void CALifeSwitchManager::try_switch_online(CSE_ALifeDynamicObject* I)
 			}
 #endif
 
-			// Spread distant (>45m) squad/wave online switches across ticks to eliminate 150m switch_distance spikes;
-			// nearby spawns (<45m) and initial level loads (dwPrecacheFrame > 0) are never deferred.
-			if (g_alife_switch_online_max > 0 &&
+			// Spread distant (>130m) heavy creature/squad online switches across ticks to eliminate
+			// switch_distance spikes without letting trivial items/stashes starve approaching squads
+			// or deferring squads into Anomaly/G.A.M.M.A.'s online exclusion radius (excl_dist).
+			if (is_heavy_switch &&
+				g_alife_switch_online_max > 0 &&
 				m_online_switches_this_tick >= static_cast<u32>(g_alife_switch_online_max) &&
-				dist_sqr > (45.f * 45.f))
+				dist_sqr > (130.f * 130.f) &&
+				I->can_switch_offline())
 			{
 				return;
 			}
@@ -230,7 +238,7 @@ void CALifeSwitchManager::try_switch_online(CSE_ALifeDynamicObject* I)
 
 		I->try_switch_online();
 
-		if (I->m_bOnline)
+		if (is_heavy_switch && I->m_bOnline)
 			++m_online_switches_this_tick;
 
 		if (!I->m_bOnline && !I->keep_saved_data_anyway())
