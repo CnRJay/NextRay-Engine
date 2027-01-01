@@ -185,7 +185,8 @@ namespace
 		ShaderElement* E = fv->shader->E[0]._get();
 		if (!E || E->passes.empty())
 			return false;
-		if (E->flags.iPriority > 0 || E->flags.bStrictB2F || E->flags.bDistort)
+		// In X-Ray, iPriority 0..1 (iPriority/2 == 0) is deferred opaque (default 1); 2..3 is forward/transparent.
+		if (E->flags.iPriority > 1 || E->flags.bStrictB2F || E->flags.bDistort)
 			return false;
 		SPass* P = E->passes[0]._get();
 		if (!P)
@@ -1092,6 +1093,10 @@ void CMeshletManagerDX12::BuildFromVisuals(
 		g.indices.insert(g.indices.end(), dxrTreeIndices.begin(), dxrTreeIndices.end());
 		CDxrManagerDX12::Instance().SetLevelGeometry(std::move(dxrGeometry));
 		CDxrManagerDX12::Instance().EnsureLevelAS();
+	}
+	else if (xrDX12::CDx12Device::Instance().GetCaps().supportsRaytracing11)
+	{
+		Msg("! [DX12 DXR 1.1] Level collected 0 opaque solid triangles for BLAS; hardware ray tracing will stay inactive.");
 	}
 
 	m_meshletCount = u32(allMeshlets.size());
