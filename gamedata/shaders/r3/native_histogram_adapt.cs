@@ -36,11 +36,11 @@ void main(uint gIdx : SV_GroupIndex)
         float avgLum = 0.0f;
         if (totalWeight > 1.0f)
         {
-            // Include bin 0 (quantized black pixels) in the distribution and trim the bottom 4% dark floor
-            // and top 10% glare/anomaly-particle spikes so stepping into toxic/psy/electric/fire anomalies
-            // never drives a positive-feedback darkness collapse.
-            float loCut = totalWeight * 0.04f;
-            float hiCut = totalWeight * 0.90f;
+            // Trim only the extreme bottom 2% black floor and top 2.5% glare/anomaly-particle spikes:
+            // preserves real overcast dusk skies so dark scenes stay moody instead of over-lifting shadows,
+            // while still preventing fire/electric/psy anomaly spikes from collapsing exposure.
+            float loCut = totalWeight * 0.02f;
+            float hiCut = totalWeight * 0.975f;
             float accumW = 0.0f;
             float keptW = 0.0f;
             float keptLogSum = 0.0f;
@@ -69,13 +69,11 @@ void main(uint gIdx : SV_GroupIndex)
 
             if (keptW > 1e-3f)
             {
-                // Stock X-Ray bloom_luminance_3.ps uses linear arithmetic mean; pure geometric mean
-                // underestimates outdoor luminance by 1.5x-2.5x via Jensen's inequality and overexposes
-                // daylight scenes. Blend 85% trimmed linear mean + 15% log mean for exact stock calibration
-                // with histogram glare stability.
+                // Stock X-Ray bloom_luminance_3.ps uses linear arithmetic mean; keep 96% trimmed linear mean
+                // + 4% log mean so dusk, night, and daylight exposure closely match stock/Atmospherics calibration.
                 float linAvg = keptLinSum / keptW;
                 float geoAvg = exp2(keptLogSum / keptW);
-                avgLum = lerp(geoAvg, linAvg, 0.85f);
+                avgLum = lerp(geoAvg, linAvg, 0.96f);
             }
         }
 
