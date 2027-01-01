@@ -497,6 +497,17 @@ static class s3ds_param_4 : public R_constant_setup
 	}
 }    s3ds_param_4;
 
+// Reflex Sights
+extern Fvector4 ps_reflex_param;
+
+static class reflex_param : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_reflex_param.x, ps_reflex_param.y, ps_reflex_param.z, ps_reflex_param.w);
+	}
+}    reflex_param;
+
 //--DSR-- SilencerOverheat_start
 static class cl_silencer_glowing : public R_constant_setup
 {
@@ -1227,6 +1238,14 @@ static class ssfx_hud_hemi : public R_constant_setup
 	}
 }    ssfx_hud_hemi;
 
+static class ssfx_issvp : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, Device.m_SecondViewport.IsSVPFrame() ? 1.f : 0.f, 0.f, 0.f, 0.f);
+	}
+}    ssfx_issvp;
+
 static class ssfx_bloom_1 : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
@@ -1848,6 +1867,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("ssfx_bloom_1", &ssfx_bloom_1);
 	r_Constant("ssfx_bloom_2", &ssfx_bloom_2);
 
+	r_Constant("ssfx_issvp", &ssfx_issvp);
 	r_Constant("ssfx_hud_hemi", &ssfx_hud_hemi);
 	r_Constant("ssfx_il_setup", &ssfx_il);
 	r_Constant("ssfx_il_setup2", &ssfx_il_setup1);
@@ -1910,6 +1930,9 @@ void CBlender_Compile::SetMapping()
 	r_Constant("s3ds_param_3", &s3ds_param_3);
 	r_Constant("s3ds_param_4", &s3ds_param_4);
 	RegisterSvpConstants(*this); // pip binders and their names live in svp_constants.cpp
+
+	// Reflex Sights
+	r_Constant("reflex_param", &reflex_param);
 
 	// crookr
 	r_Constant("fakescope_params1", &binder_fakescope_params);
