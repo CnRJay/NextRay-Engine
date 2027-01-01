@@ -67,6 +67,7 @@ void CGpuGrassCuller::ResetResidentPool()
 	m_poolBlockCap = 0;
 	m_uploadInstScratch.clear();
 	m_uploadMetaScratch.clear();
+	m_uploadOrderScratch.clear();
 }
 
 bool CGpuGrassCuller::EnsureShaders()
@@ -131,12 +132,25 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 
 	if (instanceCap > m_instanceCap || !m_culledBuf || !m_culledSrv || !m_culledUav)
 	{
+		const u32 prevCap = m_instanceCap;
 		SafeReleaseGrass(m_culledUav);
 		SafeReleaseGrass(m_culledSrv);
 		SafeReleaseGrass(m_culledBuf);
 		m_instanceCap = 0;
 
-		const u32 newCap = std::max(instanceCap, 65536u);
+		// Grow geometrically (~1.5x headroom, aligned to 4096) so walking through dense grass
+		// does not synchronously destroy and reallocate a multi-MB UAV buffer every few steps.
+		constexpr u32 kMaxElems = u32(0x7FFFFFFFull / u64(CDetailManager::hw_InstanceStride));
+		u32 newCap = std::max(65536u, prevCap ? (prevCap + std::max(prevCap >> 1u, 16384u)) : 65536u);
+		while (newCap < instanceCap)
+		{
+			const u32 step = std::max(newCap >> 1u, 16384u);
+			if (newCap > kMaxElems - step) { newCap = instanceCap; break; }
+			newCap += step;
+		}
+		newCap = (newCap + 4095u) & ~4095u;
+		if (newCap > kMaxElems)
+			newCap = instanceCap;
 		const u64 culledBytes = u64(newCap) * u64(CDetailManager::hw_InstanceStride);
 		if (culledBytes > 0x7FFFFFFFull)
 		{
@@ -192,13 +206,19 @@ bool CGpuGrassCuller::EnsureBuffers(u32 instanceCap, u32 bucketCount)
 
 	if (bucketCount > m_bucketCap || !m_indirectArgsBuf || !m_indirectArgsUav || !m_bucketMetaBuf || !m_bucketMetaSrv)
 	{
+		const u32 prevBuckets = m_bucketCap;
 		SafeReleaseGrass(m_indirectArgsUav);
 		SafeReleaseGrass(m_indirectArgsBuf);
 		SafeReleaseGrass(m_bucketMetaSrv);
 		SafeReleaseGrass(m_bucketMetaBuf);
 		m_bucketCap = 0;
 
-		const u32 newBuckets = std::max(bucketCount, 128u);
+		u32 newBuckets = std::max(128u, prevBuckets ? (prevBuckets * 2u) : 128u);
+		while (newBuckets < bucketCount)
+		{
+			if (newBuckets > (UINT32_MAX / 2u)) { newBuckets = bucketCount; break; }
+			newBuckets *= 2u;
+		}
 		const u64 argBytes = u64(newBuckets) * 20ull;
 		const u64 metaBytes = u64(newBuckets) * u64(sizeof(SGrassBucketMetaGPU));
 		if (argBytes > 0x7FFFFFFFull || metaBytes > 0x7FFFFFFFull)
@@ -539,7 +559,8 @@ bool CGpuGrassCuller::UploadResidentBlocks(
 	constexpr u32 kBlkElems = CDetailManager::kResidentBlockSize;
 	constexpr u32 kMaxRunBlocks = 256u;
 
-	xr_vector<u32> order;
+	auto& order = m_uploadOrderScratch;
+	order.clear();
 	order.reserve(uploadCount);
 	for (u32 i = 0; i < uploadCount; ++i)
 	{
@@ -613,10 +634,18 @@ bool CGpuGrassCuller::EnsureResidentDynamicBuffers(u32 activeBlockCount, u32 nOb
 
 	if (activeBlockCount > m_activeBlockCap || !m_activeBlocksBuf || !m_activeBlocksSrv)
 	{
+		const u32 prevCap = m_activeBlockCap;
 		SafeReleaseGrass(m_activeBlocksSrv);
 		SafeReleaseGrass(m_activeBlocksBuf);
 		m_activeBlockCap = 0;
-		const u32 newCap = std::max(activeBlockCount, 2048u);
+		u32 newCap = std::max(2048u, prevCap ? (prevCap + std::max(prevCap >> 1u, 512u)) : 2048u);
+		while (newCap < activeBlockCount)
+		{
+			const u32 step = std::max(newCap >> 1u, 512u);
+			if (newCap > UINT32_MAX - step) { newCap = activeBlockCount; break; }
+			newCap += step;
+		}
+		newCap = (newCap + 255u) & ~255u;
 		const u64 bytes = u64(newCap) * u64(sizeof(CDetailManager::SResidentActiveBlock));
 		if (bytes > 0x7FFFFFFFull)
 		{
@@ -662,10 +691,16 @@ bool CGpuGrassCuller::EnsureResidentDynamicBuffers(u32 activeBlockCount, u32 nOb
 	const u32 lookupNeeded = u32(lookupNeeded64);
 	if (lookupNeeded > m_lookupCap || !m_bucketLookupBuf || !m_bucketLookupSrv)
 	{
+		const u32 prevCap = m_lookupCap;
 		SafeReleaseGrass(m_bucketLookupSrv);
 		SafeReleaseGrass(m_bucketLookupBuf);
 		m_lookupCap = 0;
-		const u32 newCap = std::max(lookupNeeded, 256u);
+		u32 newCap = std::max(256u, prevCap ? (prevCap * 2u) : 256u);
+		while (newCap < lookupNeeded)
+		{
+			if (newCap > (UINT32_MAX / 2u)) { newCap = lookupNeeded; break; }
+			newCap *= 2u;
+		}
 		const u64 bytes = u64(newCap) * u64(sizeof(u32));
 		D3D11_BUFFER_DESC bd{};
 		bd.ByteWidth = u32(bytes);
@@ -698,10 +733,16 @@ bool CGpuGrassCuller::EnsureResidentDynamicBuffers(u32 activeBlockCount, u32 nOb
 
 	if (nObj > m_objRadiiCap || !m_objRadiiBuf || !m_objRadiiSrv)
 	{
+		const u32 prevCap = m_objRadiiCap;
 		SafeReleaseGrass(m_objRadiiSrv);
 		SafeReleaseGrass(m_objRadiiBuf);
 		m_objRadiiCap = 0;
-		const u32 newCap = std::max(nObj, 64u);
+		u32 newCap = std::max(64u, prevCap ? (prevCap * 2u) : 64u);
+		while (newCap < nObj)
+		{
+			if (newCap > (UINT32_MAX / 2u)) { newCap = nObj; break; }
+			newCap *= 2u;
+		}
 		const u64 bytes = u64(newCap) * u64(sizeof(float));
 		if (bytes > 0x7FFFFFFFull)
 		{

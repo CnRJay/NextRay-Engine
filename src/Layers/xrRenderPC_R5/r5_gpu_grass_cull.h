@@ -145,6 +145,7 @@ private:
 	xrDX12::CDx12NativeBuffer m_activeBlocksBuf;
 	xrDX12::CDx12NativeBuffer m_bucketLookupBuf;
 	xrDX12::CDx12NativeBuffer m_objRadiiBuf;
+	xr_vector<u32> m_uploadOrderScratch;
 };
 
 #endif // USE_DX12

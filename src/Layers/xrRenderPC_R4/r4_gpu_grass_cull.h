@@ -168,6 +168,7 @@ private:
 	// Reusable scratch buffers for coalesced multi-block resident uploads
 	xr_vector<CDetailManager::InstanceHW> m_uploadInstScratch;
 	xr_vector<u32> m_uploadMetaScratch;
+	xr_vector<u32> m_uploadOrderScratch;
 };
 
 #endif // USE_DX11
