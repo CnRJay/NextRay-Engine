@@ -18,12 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 **Fixes**
 - Fixed quest NPCs who move between maps staying invisible at their map marker or jumping around until you walk far away
-- Fixed campfire and point-light volumetric fog briefly blowing out too bright after applying options menu changes or on standard Screen Space Shaders volumetric presets
 - Fixed horizontal black lines on 3D PDA screens and wearable watch displays when using DLSS or FSR below native resolution
 - Fixed Screen Space Shaders motion blur being skipped when DLSS or FSR scales resolution
-- Fixed NextRay Advanced Graphics overexposing dusk and overcast scenes, restored warm indirect bounce light and per-light campfire contact shadows, and tuned volumetric fog for golden sun shafts and warm campfire haze
+- Fixed NextRay Advanced Graphics overexposing dusk and overcast scenes, restored warm indirect bounce light, and tuned volumetric fog for golden sun shafts and warm campfire haze
 - Removed the duplicate Advanced Graphics toggle from the options menu so Quality Preset controls Off through Ultra in one place
-- Fixed Screen Space Shaders TAA staying off when NextRay Advanced Graphics is turned off
 - Fixed grass flickering and dark speckling while moving under DLSS, FSR, and Native TAA
 - Fixed single faces of dynamic point lights flickering or dropping shadows around anomalies and campfires
 - Fixed Scripted Weapon Attachments 3D scopes shrinking the screen image inside the lens and fixed parallax reflex sights not responding to settings
@@ -47,7 +45,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Raised the object count warning threshold to match the expanded 32-bit object ID limit so high-object saves stop firing false limit warnings
 - Fixed a crash when loading or transitioning into levels like Dead City if a mutant or NPC picked an invalid pathfinding destination after a failed path
 - Fixed a crash on reload when NPCs tried to run door scripts while the level was unloading
-- Fixed DLSS, FSR, and Native TAA stopping or running at full resolution when NextRay Advanced Graphics is turned off so upscaling works independently with classic shaders and lowers GPU load again
+- Fixed DLSS, FSR, and Native TAA stopping or running at full resolution when NextRay Advanced Graphics is turned off so upscaling works independently with classic shaders and Screen Space Shaders TAA while lowering GPU load again
 - Fixed Wearable Devices watches and wrist PDAs looking blurry or ghosted under DLSS, FSR, and Native TAA while keeping night vision and gasmask effects working on them
 - Fixed a thread race with the 3D PDA HDR flag while recording the PDA screen
 - Fixed a random silent crash when world weapon or gear attachments were removed while the render thread was drawing the previous frame
