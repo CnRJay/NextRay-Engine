@@ -1123,11 +1123,11 @@ bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CD
 		return false;
 
 	// Fast-clear full RT to neutral white so any untouched half stays 1.0
-	dstSssTmpRt->TransitionTo(cmd, D3D12_RESOURCE_STATE_RENDER_TARGET);
 	const float whiteRGBA[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-	cmd->ClearRenderTargetView(dstSssTmpRt->GetRTV(), whiteRGBA, 0, nullptr);
+	dstSssTmpRt->ClearColor(cmd, whiteRGBA);
 
 	const auto& RV = Device.m_rt_view;
+	m_cbData.mView = RV.mView;
 	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
 	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
 	const SCbvSlice cb0 = UploadFrameCB();
@@ -1138,6 +1138,8 @@ bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CD
 	const float compatOmniLen = (ps_ssfx_sss.y > 0.05f) ? clampr(ps_ssfx_sss.y, 0.35f, 2.0f) : 1.0f;
 	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
 
+	const float halfMode = (anySlot03 && !anySlot47) ? 1.0f : 0.0f;
+
 	SNativeDynContactCB cbDyn{};
 	for (int s = 0; s < 8; ++s)
 	{
@@ -1147,7 +1149,7 @@ bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CD
 			(_abs(posFade[s].x) + _abs(posFade[s].y) + _abs(posFade[s].z) + _abs(posFade[s].w)) > 0.0f);
 		cbDyn.vDynLightRange[s].set(r * r, r, active ? 1.0f : 0.0f, 0.0f);
 	}
-	cbDyn.vDynExtParams.set(userLen * compatOmniLen, kExtStepsByQuality[q], userStrength, 0.0f);
+	cbDyn.vDynExtParams.set(userLen * compatOmniLen, kExtStepsByQuality[q], userStrength, halfMode);
 	const SCbvSlice cb1 = UploadCB(&cbDyn, sizeof(cbDyn));
 
 	// Half-viewport optimization when only slots 0..3 are active (95% of scenes)

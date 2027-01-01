@@ -48,6 +48,7 @@ public:
 	bool ConsumeCameraCut() { const bool cut = m_cameraCutThisFrame; m_cameraCutThisFrame = false; return cut; }
 
 	bool IsReady() const { return m_shadersReady && m_width > 0 && m_height > 0; }
+	bool CanRun() const { return !(m_initAttempted && !m_shadersReady); }
 	bool HasHiZThisFrame() const { return m_hizBuiltThisFrame; }
 	bool HasGtaoThisFrame() const { return m_gtaoBuiltThisFrame; }
 	bool HasContactShadowsThisFrame() const { return m_contactBuiltThisFrame; }

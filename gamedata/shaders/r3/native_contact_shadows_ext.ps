@@ -9,7 +9,7 @@ cbuffer NativeDynContactCB : register(b1)
 {
     float4 vDynLightPosFade[8]; // xyz = view-space light pos, w = fadeAtten (0 = full, 1 = faded out)
     float4 vDynLightRange[8];   // x = rangeSq, y = range, z = active (0/1), w = unused
-    float4 vDynExtParams;       // x = lenMul, y = numSteps, z = strength, w = unused
+    float4 vDynExtParams;       // x = lenMul, y = numSteps, z = strength, w = halfMode (0=both, 1=left, 2=right)
 };
 
 Texture2D<float2>   g_HiZ           : register(t0);
@@ -50,7 +50,7 @@ float LoadMvB(int2 p)
 
 float TraceDynamicLight(
     float3 viewPos, float3 viewN, float viewZ,
-    float dzPx, bool isFlora, bool isTerrain,
+    float dzPx, bool isFlora, bool isTerrain, bool isPbrGrass, float canopyH, float3 upView,
     float nearLen, float nearThick, float slopeTol,
     float3 lightViewPos, float lightRangeSq, float fadeAtten,
     float lenMul, uint numSteps, float invSteps, float jitter, float strength,
@@ -109,6 +109,8 @@ float TraceDynamicLight(
 
     float baseDetail = 0.003f + dzPx * slopeTol;
     float maxThickBand = max(nearThick, 0.24f);
+    // Atmospherics PBR grass canopy self-shadow protection: keeps campfire-lit grass tips glowing while roots shadow deeply
+    float canopyScale = isPbrGrass ? (rayLen * dot(toLight, upView) / max(zEnd, 1e-4f)) : 0.0f;
     float prevRayZ = zStart;
     float occlusion = 0.0f;
 
@@ -159,7 +161,8 @@ float TraceDynamicLight(
             if (floraThin)
                 thick = min(thick, detail + max(0.055f, stepDz * 1.05f));
 
-            if (delta > detail && delta < thick)
+            bool canopyOwn = isPbrGrass && (abs(sMvB + 0.54f) < 0.015f) && (t * curZ * canopyScale < canopyH);
+            if (delta > detail && delta < thick && !canopyOwn)
             {
                 float rayFade = 1.0f - smoothstep(0.50f, 1.0f, t);
                 float edgeW = saturate((delta - detail) / 0.014f);
@@ -183,10 +186,13 @@ float4 main(PSIn i) : SV_Target
     uint2 dims = uint2(vScreenParams.xy);
     int2 maxPix = int2(dims) - 1;
 
-    // rt_ssfx_sss_tmp packs slots 0..3 into left half [0..0.5) and slots 4..7 into right half [0.5..1.0).
-    // Compute scene UV directly from SV_Position so both half-width and full-width viewports stay bit-exact.
-    float uRt = i.pos.x * vScreenParams.z;
-    bool rightHalf = (uRt >= 0.5f);
+    // rt_ssfx_sss_tmp packs slots 0..3 into left half and slots 4..7 into right half.
+    // Classify half using exact integer pixel coords + explicit halfMode so odd render widths
+    // (e.g. 1707x960 at 1440p DLSS/FSR Quality) never misclassify the center column.
+    int halfMode = int(vDynExtParams.w + 0.5f);
+    uint splitX = dims.x >> 1u;
+    uint rtPx = uint(i.pos.x);
+    bool rightHalf = (halfMode == 2) ? true : ((halfMode == 1) ? false : (rtPx >= splitX));
     uint slotBase = rightHalf ? 4u : 0u;
 
     // Quick active-slot check for this half
@@ -197,8 +203,10 @@ float4 main(PSIn i) : SV_Target
     if (!anyActive)
         return float4(1.0f, 1.0f, 1.0f, 1.0f);
 
+    float halfSpan = rightHalf ? float(max(dims.x - splitX, 1u)) : float(max((halfMode == 1) ? ((dims.x + 1u) >> 1u) : splitX, 1u));
+    float localX = rightHalf ? (i.pos.x - float(splitX)) : i.pos.x;
     float2 sceneUV = float2(
-        saturate(rightHalf ? ((uRt - 0.5f) * 2.0f) : (uRt * 2.0f)),
+        saturate(localX / halfSpan),
         saturate(i.pos.y * vScreenParams.w));
     int2 ipix = clamp(int2(sceneUV * float2(dims)), int2(0, 0), maxPix);
 
@@ -216,12 +224,20 @@ float4 main(PSIn i) : SV_Target
 
     bool isTerrain = IsSsfxTerrainTag(mvB);
     float mtl = UnpackGBufMtl(gpos.w);
+    bool isPbrGrass = !isTerrain && (abs(mvB + 0.54f) < 0.015f);
     bool isFlora = !isTerrain && (IsFloraMtl(mtl) || IsAtmosFloraTag(mvB));
 
-    // Reconstruct true view-space position & normal (vProjParams.zw automatically handles TAA jitter)
+    // Reconstruct view-space position & normal (handles off-axis SVP projection via vProjParams.zw)
     float2 pixUV = (float2(ipix) + 0.5f) * vScreenParams.zw;
     float3 viewPos = ReconstructViewPos(pixUV, viewZ);
     float3 viewN = UnpackGBufNormal(gpos.xy);
+    float3 upView = isPbrGrass ? normalize(mul(float3(0.0f, 1.0f, 0.0f), (float3x3)mView)) : float3(0.0f, 1.0f, 0.0f);
+    float canopyH = 0.0f;
+    if (isPbrGrass)
+    {
+        float grassAo = saturate((mvB + 0.54f) * 100.0f + 0.5f);
+        canopyH = 0.275f * pow(saturate(log(max(grassAo, 0.47f)) / log(0.47f)), 1.0f / 2.75f);
+    }
 
     // Per-pixel depth slope (matches ddx_fine/ddy_fine tolerance so mud & grass stay acne-free)
     float zR = LoadPos(min(ipix + int2(1, 0), maxPix)).z;
@@ -271,7 +287,7 @@ float4 main(PSIn i) : SV_Target
         {
             result[k] = TraceDynamicLight(
                 viewPos, viewN, viewZ,
-                dzPx, isFlora, isTerrain,
+                dzPx, isFlora, isTerrain, isPbrGrass, canopyH, upView,
                 nearLen, nearThick, slopeTol,
                 vDynLightPosFade[slot].xyz, vDynLightRange[slot].x, vDynLightPosFade[slot].w,
                 lenMul, numSteps, invSteps, jitter, strength,

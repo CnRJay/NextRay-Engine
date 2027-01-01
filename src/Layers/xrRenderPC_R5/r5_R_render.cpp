@@ -1486,11 +1486,15 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	}
 
 	const bool dxrReadyHere = (!svp_pass && ps_r4_native_graphics && ps_r5_dxr && CDxrManagerDX12::Instance().IsReady());
-	const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && Target->m_native_gfx) || (dxrReadyHere && ps_r5_dxr_ao);
-	const bool nativeContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && Target->m_native_gfx) || (dxrReadyHere && ps_r5_dxr_shadows);
+	const bool dxrDynLightsHere = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights && CDxrManagerDX12::Instance().IsReady());
+	const bool nativeGfxAvail = (Target->m_native_gfx && Target->m_native_gfx->CanRun());
+	const bool nativeGtaoHere = (ps_r4_native_graphics && ps_r4_native_gtao && nativeGfxAvail) || (dxrReadyHere && ps_r5_dxr_ao);
+	const bool nativeSunContactHere = (ps_r4_native_graphics && ps_r4_native_contact_shadows && nativeGfxAvail) || (dxrReadyHere && ps_r5_dxr_shadows);
+	const bool nativeDynContactHere = dxrDynLightsHere || (ps_r4_native_graphics && ps_r4_native_contact_shadows && nativeGfxAvail);
 	const bool need_ssfx_special_pos = (o.ssfx_special_pos && Target->s_ssfx_special_pos && Target->rt_ssfx_pos_special)
 		&& ((!nativeGtaoHere && o.ssfx_ao && ps_ssfx_ao.y > 0.0f)
-			|| (!nativeContactHere && o.ssfx_sss && (ps_ssfx_sss_quality.z > 0.0f || ps_ssfx_sss_quality.w > 0.0f)));
+			|| (o.ssfx_sss && ((!nativeSunContactHere && ps_ssfx_sss_quality.z > 0.0f)
+				|| (!nativeDynContactHere && ps_ssfx_sss_quality.w > 0.0f))));
 
 	{
 		PIX_EVENT(DEFER_PART1_SPLIT);
@@ -1815,8 +1819,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
 				{
 					Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
-					if (Target->m_native_gfx->HasContactShadowsThisFrame())
-						native_contact_handled = true;
+					native_contact_handled = true;
+				}
+				else if (dxrReadyHere && ps_r5_dxr_shadows && !sunActive)
+				{
+					native_contact_handled = true;
 				}
 
 				mtCmdTasks.wait();
@@ -1856,6 +1863,10 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				else if (!skipNightContactForDxr && ps_r4_native_contact_shadows && allow_contact_vp && Target->m_native_gfx->HasHiZThisFrame())
 				{
 					Target->m_native_gfx->DispatchContactShadows(posRt, mvRt, sunActive, svp_pass);
+					native_contact_handled = true;
+				}
+				else if (dxrReadyHere && ps_r5_dxr_shadows && !sunActive)
+				{
 					native_contact_handled = true;
 				}
 			}
@@ -1910,10 +1921,12 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 
 		const bool dxr_dyn_lights_handled = (ps_r4_native_graphics && ps_r5_dxr && ps_r5_dxr_dyn_lights &&
 			CDxrManagerDX12::Instance().IsReady());
+		const bool want_native_dyn_contact = (ps_r4_native_graphics && ps_r4_native_contact_shadows &&
+			Target->m_native_gfx && Target->m_native_gfx->HasHiZThisFrame() &&
+			Target->rt_ssfx_sss_tmp && Target->rt_ssfx_sss_tmp->pSurface);
 		if (!dxr_dyn_lights_handled && ps_ssfx_sss_quality.w > 0.0f)
 		{
-			if (native_contact_handled && Target->m_native_gfx && Target->m_native_gfx->HasHiZThisFrame() &&
-				Target->rt_ssfx_sss_tmp && Target->rt_ssfx_sss_tmp->pSurface)
+			if (want_native_dyn_contact)
 			{
 				Fvector4 dynPosFade[8];
 				float dynRange[8];
@@ -1921,6 +1934,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 				const bool hasLights = Target->collect_ssfx_sss_ext_lights(LP_normal, dynPosFade, dynRange, any03, any47);
 				if (hasLights)
 				{
+					// On legacy barriers, wait for async GTAO before transitioning posRt/mvRt/m_hizTex to PS state
+					auto& dxDev = xrDX12::CDx12Device::Instance();
+					if (!dxDev.IsEnhancedBarriersActive() && Target->m_asyncAoGiFence != 0 && !dxDev.HasDirectWaitedFor(Target->m_asyncAoGiFence))
+						dxDev.SyncDirectAfterAsyncFence(Target->m_asyncAoGiFence);
+
 					xrDX12::CDx12RenderTarget* posRt = (Target->rt_Position && Target->rt_Position->pSurface) ? Target->rt_Position->pSurface->renderTarget : nullptr;
 					xrDX12::CDx12RenderTarget* mvRt = (Target->rt_ssfx_motion_vectors && Target->rt_ssfx_motion_vectors->pSurface) ? Target->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
 					const bool ranNativeExt = Target->m_native_gfx->DispatchDynamicContactShadows(

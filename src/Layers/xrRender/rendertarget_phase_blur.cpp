@@ -999,6 +999,40 @@ bool CRenderTarget::collect_ssfx_sss_ext_lights(light_Package& LP, Fvector4 outP
 		}
 	};
 
+	// True PIP SVP pass reuses Main's LightSlot[0..7] without mutating slots or overwriting L->sss_id,
+	// so TargetMain's subsequent accum_point/accum_spot never samples a corrupted slot ID.
+	const bool isSvpView = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp;
+	if (isSvpView)
+	{
+		for (int slot = 0; slot < 8; slot++)
+		{
+			light* SL = LightSlot[slot];
+			if (!SL || !SL->rt_active())
+				continue;
+			const Fvector sl_pos = SL->rt_position();
+			const float sl_range = SL->rt_range();
+			const float sl_stable_range = (SL->m_smap_range > 0.f) ? _max(SL->m_smap_range, sl_range) : sl_range;
+			const float sl_dist = SL->rt_distance();
+			const float Dist = Device.m_rt_view.vCameraPosition.distance_to(sl_pos);
+			if (Dist > (sl_stable_range * 2.0f))
+				continue;
+
+			Fvector L_pos;
+			Device.m_rt_view.mView.transform_tiny(L_pos, sl_pos);
+			const float MaxAtte = 1.0f - (clampr((sl_dist - 780) / -100, 0.f, 1.f));
+			const float Atte = 1.0f - (clampr((Dist - sl_stable_range * 1.9f) / -(sl_stable_range / 2.0f), 0.f, 1.f));
+			const float fadeAtten = std::max(MaxAtte, Atte);
+			outPosFade[slot].set(L_pos.x, L_pos.y, L_pos.z, fadeAtten);
+			outRange[slot] = sl_stable_range * 1.05f;
+			if (fadeAtten < 1.0f && (_abs(L_pos.x) + _abs(L_pos.y) + _abs(L_pos.z) + _abs(fadeAtten)) > 0.0f)
+			{
+				if (slot < 4) outAny03 = true;
+				else          outAny47 = true;
+			}
+		}
+		return (outAny03 || outAny47);
+	}
+
 	// Shadows must render for each viewport
 	const u32 cur_vp = CRenderThread::IsOnRenderThread() ? Device.m_rt_view.dwViewport : Device.dwViewport;
 	if (cur_vp > sss_currentframe)

@@ -1586,8 +1586,9 @@ bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* po
 	const FLOAT whiteRGBA[4] = { 1.f, 1.f, 1.f, 1.f };
 	HW.pContext->ClearRenderTargetView(dstSssTmpRtv, whiteRGBA);
 
-	// Refresh b0 screen/projection params in case DispatchContactShadows returned early on dark night frames
+	// Refresh b0 view/screen/projection params in case DispatchContactShadows returned early on dark night frames
 	const auto& RV = Device.m_rt_view;
+	m_cbData.mView = RV.mView;
 	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
 	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
 	UploadFrameCB();
@@ -1598,6 +1599,8 @@ bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* po
 	const float compatOmniLen = (ps_ssfx_sss.y > 0.05f) ? clampr(ps_ssfx_sss.y, 0.35f, 2.0f) : 1.0f;
 	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
 
+	const float halfMode = (anySlot03 && !anySlot47) ? 1.0f : ((!anySlot03 && anySlot47) ? 2.0f : 0.0f);
+
 	SNativeDynContactCB cbDyn{};
 	for (int s = 0; s < 8; ++s)
 	{
@@ -1607,7 +1610,7 @@ bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* po
 			(_abs(posFade[s].x) + _abs(posFade[s].y) + _abs(posFade[s].z) + _abs(posFade[s].w)) > 0.0f);
 		cbDyn.vDynLightRange[s].set(r * r, r, active ? 1.0f : 0.0f, 0.0f);
 	}
-	cbDyn.vDynExtParams.set(userLen * compatOmniLen, kExtStepsByQuality[q], userStrength, 0.0f);
+	cbDyn.vDynExtParams.set(userLen * compatOmniLen, kExtStepsByQuality[q], userStrength, halfMode);
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
 	if (SUCCEEDED(HW.pContext->Map(m_cbDynContact, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
