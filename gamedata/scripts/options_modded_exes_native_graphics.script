@@ -18,7 +18,6 @@ local PAGE_PATH = "modded_exes/visual/native_graphics"
 -- Off, Low, Medium, High, Ultra. Same values as s_graphics_tiers in xrRender_console.cpp.
 -- false means "leave unchanged / ignore when matching" (used by Off so quality choices aren't wiped).
 local TIERS = {
-	r4_native_graphics                = { 1, 1, 1, 1, 1 },
 	r4_native_exposure                = { 0, 1, 1, 1, 1 },
 	r4_native_shadow_stab             = { 0, 1, 1, 1, 1 },
 	r4_clustered_lights               = { 0, 1, 1, 1, 1 },
@@ -34,10 +33,11 @@ local TIERS = {
 	r4_native_ssr_quality             = { false, 0, 1, 1, 2 },
 }
 
+local _native_gfx_touched = false
+
 -- The preset that the values on the page add up to, applied or not. "0" (Custom) when they match none.
 local function shown_preset()
-	local master = ui_options.opt_temp[PAGE_PATH .. "/r4_native_graphics"] or get_console_cmd(0, "r4_native_graphics")
-	if tostring(master) == "0" then
+	if not _native_gfx_touched and tostring(get_console_cmd(0, "r4_native_graphics")) == "0" then
 		return "1"
 	end
 	for tier = 1, 5 do
@@ -79,6 +79,7 @@ local function ensure_preset_hook()
 			local content = i and self:GetContent(path, opt, v)
 			local tier = content and content[i] and tonumber(content[i][1])
 			if tier and tier > 0 then
+				_native_gfx_touched = true
 				for id, values in pairs(TIERS) do
 					local target = values[tier]
 					if target ~= false then
@@ -92,8 +93,20 @@ local function ensure_preset_hook()
 			self._preset_refresh = true
 			return
 		end
+		if path == PAGE_PATH and TIERS[opt] and not _native_gfx_touched and tostring(get_console_cmd(0, "r4_native_graphics")) == "0" then
+			-- Recover cleanly from a legacy r4_native_graphics 0 in user.ltx: keep untouched effects off
+			for id, values in pairs(TIERS) do
+				if id ~= opt and values[1] == 0 then
+					local opt_v = self:GetOption(path .. "/" .. id)
+					if opt_v then
+						self:CacheValue(path, id, "0", opt_v)
+					end
+				end
+			end
+		end
 		orig_cb_list(self, ctrl, path, opt, v)
 		if path == PAGE_PATH and TIERS[opt] then
+			_native_gfx_touched = true
 			self._preset_refresh = true
 		end
 	end
@@ -116,7 +129,48 @@ local function ensure_preset_hook()
 	local orig_accept = UI.On_Accept
 	UI.On_Accept = function(self, ...)
 		clear_preset_row(self) -- set by the Default button
+		if _native_gfx_touched and tostring(get_console_cmd(0, "r4_native_graphics")) == "0" then
+			exec_console_cmd("r4_native_graphics 1")
+		end
+		_native_gfx_touched = false
 		return orig_accept(self, ...)
+	end
+
+	local orig_cancel = UI.On_Cancel
+	if orig_cancel then
+		UI.On_Cancel = function(self, ...)
+			_native_gfx_touched = false
+			return orig_cancel(self, ...)
+		end
+	end
+
+	local orig_discard = UI.On_Discard
+	if orig_discard then
+		UI.On_Discard = function(self, ...)
+			_native_gfx_touched = false
+			return orig_discard(self, ...)
+		end
+	end
+
+	local orig_reset = UI.OnButton_Reset
+	if orig_reset then
+		UI.OnButton_Reset = function(self, ...)
+			if self.last_path == PAGE_PATH then
+				_native_gfx_touched = false
+			end
+			return orig_reset(self, ...)
+		end
+	end
+
+	local orig_default = UI.OnButton_Default
+	if orig_default then
+		UI.OnButton_Default = function(self, ...)
+			if self.last_path == PAGE_PATH then
+				_native_gfx_touched = true
+				self._preset_refresh = true
+			end
+			return orig_default(self, ...)
+		end
 	end
 	return true
 end
@@ -139,7 +193,6 @@ local _full = filter_false(page {
 			{ "5", "native_preset_ultra" },
 		},
 	},
-	list_bool { id = "r4_native_graphics", def = "1" },
 	button {
 		id = "r4_optimize_legacy_btn",
 		functor_ui = on_optimize_legacy,
