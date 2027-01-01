@@ -18,6 +18,9 @@
   <a href="https://github.com/CnRJay/NextRay-Engine/wiki">
     <img src="https://img.shields.io/badge/Wiki-Documentation-8957e5?style=for-the-badge&logo=readthedocs&logoColor=white" alt="NextRay Engine Wiki" />
   </a>
+  <a href="https://discord.com/channels/912320241713958912/1445642460779909211">
+    <img src="https://img.shields.io/badge/Discord-Support%20%26%20Test%20Builds-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord Support and Test Builds" />
+  </a>
   <img src="https://img.shields.io/badge/DirectX%2011-x64-0078D4?style=for-the-badge" alt="DirectX 11 x64" />
   <a href="./License.txt">
     <img src="https://img.shields.io/badge/License-Non--Commercial-d73a49?style=for-the-badge" alt="License" />
@@ -28,6 +31,8 @@
   <a href="https://github.com/CnRJay/NextRay-Engine/releases/latest"><b>Download</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="https://github.com/CnRJay/NextRay-Engine/wiki"><b>Wiki</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://discord.com/channels/912320241713958912/1445642460779909211"><b>Discord</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#features"><b>Features</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
@@ -48,7 +53,8 @@
 
 Built for heavily modded Anomaly setups like **G.A.M.M.A.**<br />
 Higher FPS, smoother combat, faster loading, DLSS and FSR, 3D volumetric fog, and True PIP scopes.<br />
-Guides, settings, and modder docs are on the **[Wiki](https://github.com/CnRJay/NextRay-Engine/wiki)**.
+Guides, settings, and modder docs are on the **[Wiki](https://github.com/CnRJay/NextRay-Engine/wiki)**.<br />
+Join the **[Discord channel](https://discord.com/channels/912320241713958912/1445642460779909211)** for direct support and early test builds.
 
 <br />
 
@@ -262,7 +268,7 @@ If one of them fixes it, include that in your report. See the [Troubleshooting &
 <summary><b>How do I report a bug?</b></summary>
 <br />
 
-[Open an issue](https://github.com/CnRJay/NextRay-Engine/issues) and say what happened and how to repeat it. Attach the newest `xray_*.log` from `appdata/logs`, plus the `.mdmp` file if there is one.
+[Open an issue](https://github.com/CnRJay/NextRay-Engine/issues) or drop by the [Discord channel](https://discord.com/channels/912320241713958912/1445642460779909211) and say what happened and how to repeat it. Attach the newest `xray_*.log` from `appdata/logs`, plus the `.mdmp` file if there is one.
 
 For low FPS or stutters, use the **ProfiledDX11** zip, run `prof_capture 1000` in the console when it happens, and attach the `.opt` file from `appdata/logs`.
 
