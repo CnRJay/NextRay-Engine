@@ -735,7 +735,11 @@ void CDSGraphManager::AddToRenderQueue(R_dsgraph::RenderQueue& queue, const R_ds
 	}
 
 	queue.sorted = false; // the sole insertion path, an append drops the sort memo
+#if RENDER != R_R1
+	queue.emplace_back(item, pass, i_mask[CDSGraphManager::fl_shmap]);
+#else
 	queue.emplace_back(item, pass);
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

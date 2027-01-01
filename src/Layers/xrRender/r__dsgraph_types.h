@@ -169,7 +169,7 @@ namespace R_dsgraph
         R_constant_table* pCS;
 		STextureList* pTextures;
 
-        RenderPacket(const DSGraphItem<u32, false>& _item, const SPass& pass) : item(_item)
+        RenderPacket(const DSGraphItem<u32, false>& _item, const SPass& pass, bool isSmap = false) : item(_item)
         {
             // Extract resource pointers from shader pass (previously used as map keys)
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
@@ -198,7 +198,24 @@ namespace R_dsgraph
             u64 keyHigh = 0;
             u64 keyLow = 0;
 
-            keyHigh |= ((u64)pState >> 4 & 0xFFFF) << 48;
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
+            if (isSmap)
+            {
+                // In shadow-map passes, sort opaque depth-only casters (null PS / "dumb" / "shadow_direct_base")
+                // strictly before alpha-tested casters (e.g. shadow_direct_base_aref) so hardware Early-Z
+                // rejects occluded foliage/aref pixels before running pixel shaders.
+                const char* psName = (pass.ps && pass.ps->ps) ? pass.ps->cName.c_str() : nullptr;
+                const bool isOpaqueSmap = (!psName
+                    || (psName[0] == 'd' && 0 == xr_strcmp(psName, "dumb"))
+                    || (psName[0] == 's' && 0 == xr_strcmp(psName, "shadow_direct_base")));
+                keyHigh |= (isOpaqueSmap ? 0ULL : 1ULL) << 63;
+                keyHigh |= (((u64)pState >> 4) & 0x7FFFULL) << 48;
+            }
+            else
+#endif
+            {
+                keyHigh |= ((u64)pState >> 4 & 0xFFFF) << 48;
+            }
 
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
             keyHigh |= ((u64)pGS >> 4 & 0xFFFF) << 32;
