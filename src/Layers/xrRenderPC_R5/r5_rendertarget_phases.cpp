@@ -2611,6 +2611,14 @@ void CRenderTarget::phase_combine()
 			RCache.override_Texture(s_rtNameHeat, rt_upscaled_heat->pTexture);
 	}
 
+	// Run SSS Motion Blur post-upscale at 100% display resolution when DLSS/FSR scales internal resolution
+	if (want_ssfx_mblur && hw_upscaler_ready && isScaledMain)
+	{
+		m_post_display_res = true;
+		phase_ssfx_motion_blur();
+		m_post_display_res = false;
+	}
+
 	// Suppress ssfx_jitter for all post-upscaling/post-TAA draws (deferred 3DSS, eye overlays,
 	// and HUD_AFTER_UPSCALING: 3D PDA pda_overlay, reflex reticles, weapon laser dots) so shaders
 	// calling ssfx_taa_jitter() stay rock-solid on the unjittered display-resolution frame.
