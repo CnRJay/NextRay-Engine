@@ -277,6 +277,8 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 			{
 				if (BufDesc.Name && 0 == xr_strcmp(BufDesc.Name, "dt_instances"))
 					dt_instance_size = u16(BufDesc.Size);
+				else if (BufDesc.Name && 0 == xr_strcmp(BufDesc.Name, "tree_instances"))
+					tree_instance_size = u16(BufDesc.Size);
 				continue;
 			}
 

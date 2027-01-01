@@ -9,9 +9,14 @@
 
 #include "FBasicVisual.h"
 #include "CHudInitializer.h"
-#if RENDER == R_R5
+#if RENDER == R_R4
+#include "FTreeVisual.h"
+#include "../xrRenderPC_R4/r4_gpu_tree_instancer.h"
+#elif RENDER == R_R5
 #include "FVisual.h"
+#include "FTreeVisual.h"
 #include "../xrRenderPC_R5/r5_meshlet_culler.h"
+#include "../xrRenderPC_R5/r5_gpu_tree_instancer.h"
 #include "../xrRenderPC_R5/r5_console.h"
 #endif
 
@@ -435,8 +440,243 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 		}
 #endif
 
+#if RENDER == R_R4 || RENDER == R_R5
+		// GPU-Driven Tree Instancing (MT_TREE_ST + MT_TREE_PM) across G-buffer, shadow cascades, spot shadows, and SVP.
+		// Driven strictly by each shader pass's reflected ABI (tree_instance_size == 64) so live cvar toggles
+		// or non-instanced custom mod shaders can never mismatch compiled VS inputs.
+		struct STreeRunItem
+		{
+			SGeometry*    geom;
+			u32           baseVertex;
+			u32           vertCount;
+			u32           startIndex;
+			u32           primCount;
+			FTreeVisual*  tree;
+		};
+		struct STreeDrawEntry
+		{
+			u32      bucketIdx;
+			u32      srcBase;
+			u32      count;
+			u32      baseVertex;
+			u32      vertCount;
+			u32      startIndex;
+			u32      primCount;
+			ref_geom geom;
+		};
+		struct STreeRunRange
+		{
+			u32 firstEntry;
+			u32 entryCount;
+		};
+		static constexpr u32 kTreePktNormal = u32(-1);
+		static constexpr u32 kTreePktSkip   = u32(-2);
+		static xr_vector<xrTreeInstancing::STreeInstanceGPU>   s_treeInstances;
+		static xr_vector<xrTreeInstancing::STreeBoundsGPU>     s_treeBounds;
+		static xr_vector<xrTreeInstancing::STreeBucketMetaGPU> s_treeBuckets;
+		static xr_vector<STreeDrawEntry>                       s_treeDrawEntries;
+		static xr_vector<STreeRunRange>                        s_treeRunRanges;
+		static xr_vector<u32>                                  s_pktToTreeRun;
+		static xr_vector<STreeRunItem>                         s_runTreeItems;
+
+		bool treeInstActive = false;
+		const bool scanTrees =
+			static_geometry && !BusMask &&
+			(RImplementation.phase == CRender::PHASE_NORMAL || RImplementation.phase == CRender::PHASE_SMAP) &&
+			(tree_filter != 1);
+
+		if (scanTrees && !queue.empty())
+		{
+			s_treeInstances.clear();
+			s_treeBounds.clear();
+			s_treeBuckets.clear();
+			s_treeDrawEntries.clear();
+			s_treeRunRanges.clear();
+
+			const float treeSbcScale = ps_r__Tree_SBC * 1.3333f;
+			bool anyTreeRun = false;
+			u32 treeSvpReject = 0;
+			u32 treeSvpSsaCulled = 0;
+			u32 treeSvpTiny = 0;
+
+			auto samePacketState = [](const R_dsgraph::RenderPacket& a, const R_dsgraph::RenderPacket& b) -> bool
+			{
+				return a.pState == b.pState && a.pGS == b.pGS && a.pHS == b.pHS && a.pDS == b.pDS &&
+					a.pVS == b.pVS && a.pPS == b.pPS && a.pCS == b.pCS && a.pTextures == b.pTextures;
+			};
+
+			size_t runStart = 0;
+			while (runStart < queue.size())
+			{
+				size_t runEnd = runStart + 1;
+				while (runEnd < queue.size() && samePacketState(queue[runStart], queue[runEnd]))
+					++runEnd;
+
+				R_constant_table* runCS = queue[runStart].pCS;
+				if (!runCS || runCS->tree_instance_size != xrTreeInstancing::kTreeInstanceStride)
+				{
+					runStart = runEnd;
+					continue;
+				}
+
+				if (!anyTreeRun)
+				{
+					anyTreeRun = true;
+					s_pktToTreeRun.assign(queue.size(), kTreePktNormal);
+				}
+
+				s_runTreeItems.clear();
+				size_t firstTreePkt = size_t(-1);
+
+				for (size_t k = runStart; k < runEnd; ++k)
+				{
+					auto& item = queue[k].item;
+					if (!item.pVisual)
+						continue;
+					const u32 vtype = item.pVisual->Type;
+					if (vtype != MT_TREE_ST && vtype != MT_TREE_PM)
+						continue;
+					if (item.fov != 0.f)
+						continue;
+
+					if (svp_cull_reject(item.pVisual, item.pMatrix))
+					{
+						if (ps_r__svp_stats) ++treeSvpReject;
+						s_pktToTreeRun[k] = kTreePktSkip;
+						continue;
+					}
+					if (s_svp_ssa_cull > 0.f && !item.pMatrix && item.ssa < s_svp_ssa_cull)
+					{
+						if (ps_r__svp_stats) ++treeSvpSsaCulled;
+						s_pktToTreeRun[k] = kTreePktSkip;
+						continue;
+					}
+					if (ps_r__svp_stats && !Device.m_SecondViewport.m_render_pass_is_svp && item.ssa < r_ssaLOD_A)
+						++treeSvpTiny;
+
+					FTreeVisual* tree = static_cast<FTreeVisual*>(item.pVisual);
+					u32 vertCount = tree->vCount;
+					u32 startIndex = tree->iBase;
+					u32 primCount = tree->dwPrimitives;
+					if (vtype == MT_TREE_PM)
+					{
+						const float LOD = calcLOD(svp_ssa(item.ssa), tree->vis.sphere.R);
+						static_cast<FTreeVisual_PM*>(tree)->ResolveLODGeometry(LOD, vertCount, startIndex, primCount);
+					}
+					if (primCount == 0 || vertCount == 0)
+					{
+						s_pktToTreeRun[k] = kTreePktSkip;
+						continue;
+					}
+
+					if (firstTreePkt == size_t(-1))
+						firstTreePkt = k;
+					s_pktToTreeRun[k] = kTreePktSkip;
+					s_runTreeItems.push_back({ tree->rm_geom._get(), tree->vBase, vertCount, startIndex, primCount, tree });
+				}
+
+				if (!s_runTreeItems.empty() && firstTreePkt != size_t(-1))
+				{
+					if (s_runTreeItems.size() > 1)
+					{
+						std::sort(s_runTreeItems.begin(), s_runTreeItems.end(),
+							[](const STreeRunItem& a, const STreeRunItem& b)
+							{
+								if (a.geom != b.geom) return a.geom < b.geom;
+								if (a.baseVertex != b.baseVertex) return a.baseVertex < b.baseVertex;
+								if (a.startIndex != b.startIndex) return a.startIndex < b.startIndex;
+								if (a.primCount != b.primCount) return a.primCount < b.primCount;
+								return a.vertCount < b.vertCount;
+							});
+					}
+
+					const u32 firstEntry = u32(s_treeDrawEntries.size());
+					size_t i = 0;
+					while (i < s_runTreeItems.size())
+					{
+						const STreeRunItem& head = s_runTreeItems[i];
+						size_t j = i + 1;
+						while (j < s_runTreeItems.size() &&
+							s_runTreeItems[j].geom == head.geom &&
+							s_runTreeItems[j].baseVertex == head.baseVertex &&
+							s_runTreeItems[j].startIndex == head.startIndex &&
+							s_runTreeItems[j].primCount == head.primCount &&
+							s_runTreeItems[j].vertCount == head.vertCount)
+						{
+							++j;
+						}
+
+						const u32 srcBase = u32(s_treeInstances.size());
+						const u32 count = u32(j - i);
+						const u32 bucketIdx = u32(s_treeBuckets.size());
+
+						for (size_t m = i; m < j; ++m)
+						{
+							xrTreeInstancing::STreeInstanceGPU inst{};
+							xrTreeInstancing::STreeBoundsGPU bnd{};
+							s_runTreeItems[m].tree->PackInstanceRecord(treeSbcScale, inst, bnd);
+							s_treeInstances.push_back(inst);
+							s_treeBounds.push_back(bnd);
+						}
+
+						xrTreeInstancing::STreeBucketMetaGPU meta{};
+						meta.srcBase = srcBase;
+						meta.srcCount = count;
+						meta.dstBase = srcBase;
+						meta.indexCount = head.primCount * 3u;
+						meta.startIndex = head.startIndex;
+						meta.baseVertex = head.baseVertex;
+						s_treeBuckets.push_back(meta);
+
+						s_treeDrawEntries.push_back({
+							bucketIdx, srcBase, count,
+							head.baseVertex, head.vertCount, head.startIndex, head.primCount,
+							head.tree->rm_geom
+						});
+						i = j;
+					}
+
+					const u32 runRangeIdx = u32(s_treeRunRanges.size());
+					s_treeRunRanges.push_back({ firstEntry, u32(s_treeDrawEntries.size()) - firstEntry });
+					s_pktToTreeRun[firstTreePkt] = runRangeIdx;
+				}
+
+				runStart = runEnd;
+			}
+
+			if (!s_treeInstances.empty())
+			{
+				const bool isMainGbuf = (_priority == 0 && RImplementation.phase == CRender::PHASE_NORMAL && !Device.m_SecondViewport.IsSVPFrame());
+				treeInstActive = CGpuTreeInstancer::Instance().PreparePass(
+					s_treeInstances.data(),
+					u32(s_treeInstances.size()),
+					s_treeBounds.data(),
+					s_treeBuckets.data(),
+					u32(s_treeBuckets.size()),
+					isMainGbuf);
+				if (treeInstActive)
+				{
+					if (ps_r__svp_stats)
+					{
+						svp_stats_cull_reject += treeSvpReject;
+						svp_stats_ssa_culled += treeSvpSsaCulled;
+						svp_stats_tiny += treeSvpTiny;
+					}
+					if (treeSvpSsaCulled > 0 && !svp_ledger_ssa_culled)
+						svp_ledger_ssa_culled = 1;
+				}
+			}
+		}
+		static shared_str strTreeInstBase("tree_instance_base");
+#endif
+
         for (size_t pktIdx = 0; pktIdx < queue.size(); ++pktIdx)
         {
+#if RENDER == R_R4 || RENDER == R_R5
+            const u32 treeRunTag = treeInstActive ? s_pktToTreeRun[pktIdx] : kTreePktNormal;
+            if (treeRunTag == kTreePktSkip)
+                continue;
+#endif
             auto& packet = queue[pktIdx];
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
             u32 value = 0;
@@ -453,9 +693,22 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 if ((tree_filter == 1 && is_tree) || (tree_filter == 2 && !is_tree))
                     continue;
             }
+#if RENDER == R_R4 || RENDER == R_R5
+            if (treeRunTag == kTreePktNormal)
+            {
+                // Never fall through an instanced-ABI tree shader to non-instanced FTreeVisual::Render with unbound t4
+                if (packet.pCS && packet.pCS->tree_instance_size == xrTreeInstancing::kTreeInstanceStride &&
+                    packet.item.pVisual && (packet.item.pVisual->Type == MT_TREE_ST || packet.item.pVisual->Type == MT_TREE_PM))
+                    continue;
+                if (svp_cull_reject(packet.item.pVisual, packet.item.pMatrix)) { if (ps_r__svp_stats) ++svp_stats_cull_reject; continue; } // pip skip off-cone SVP geometry
+                if (s_svp_ssa_cull > 0.f && !packet.item.pMatrix && packet.item.ssa < s_svp_ssa_cull) { if (ps_r__svp_stats) ++svp_stats_ssa_culled; if (!svp_ledger_ssa_culled) svp_ledger_ssa_culled = 1; continue; } // pip skip tiny STATIC clutter only (null matrix), never dynamic NPCs/items (matrix carriers)
+                if (ps_r__svp_stats && !Device.m_SecondViewport.m_render_pass_is_svp && packet.item.ssa < r_ssaLOD_A) ++svp_stats_tiny; // overlay count only, main view
+            }
+#else
             if (svp_cull_reject(packet.item.pVisual, packet.item.pMatrix)) { if (ps_r__svp_stats) ++svp_stats_cull_reject; continue; } // pip skip off-cone SVP geometry
             if (s_svp_ssa_cull > 0.f && !packet.item.pMatrix && packet.item.ssa < s_svp_ssa_cull) { if (ps_r__svp_stats) ++svp_stats_ssa_culled; if (!svp_ledger_ssa_culled) svp_ledger_ssa_culled = 1; continue; } // pip skip tiny STATIC clutter only (null matrix), never dynamic NPCs/items (matrix carriers)
             if (ps_r__svp_stats && !Device.m_SecondViewport.m_render_pass_is_svp && packet.item.ssa < r_ssaLOD_A) ++svp_stats_tiny; // overlay count only, main view
+#endif
 
             if (packet.pState != pState)
             {
@@ -513,6 +766,30 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 RImplementation.apply_lmaterial();
             }
 
+#if RENDER == R_R4 || RENDER == R_R5
+            if (treeRunTag != kTreePktNormal)
+            {
+                FTreeVisual::BindSharedInstancedConstants();
+                CGpuTreeInstancer::Instance().BindInstanceSRV();
+
+                const STreeRunRange& range = s_treeRunRanges[treeRunTag];
+                SGeometry* curTreeGeom = nullptr;
+                for (u32 bi = 0; bi < range.entryCount; ++bi)
+                {
+                    STreeDrawEntry& e = s_treeDrawEntries[range.firstEntry + bi];
+                    if (e.geom._get() != curTreeGeom)
+                    {
+                        curTreeGeom = e.geom._get();
+                        RCache.set_Geometry(e.geom);
+                    }
+                    RCache.set_c(strTreeInstBase, float(e.srcBase), 0.f, 0.f, 0.f);
+                    CGpuTreeInstancer::Instance().DrawBucket(
+                        e.bucketIdx, e.count, e.baseVertex, e.vertCount, e.startIndex, e.primCount);
+                    RCache.stat.r.s_flora.add(e.vertCount * e.count);
+                }
+                continue;
+            }
+#endif
 			auto& item = packet.item;
 			// Opaque custom-FOV geometry keeps all of its original material passes.
 			CCustomFOVInitializer projection(item.fov, true);
@@ -595,6 +872,13 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 #endif
 			item.pVisual->Render(LOD);
 		}
+
+#if RENDER == R_R4 || RENDER == R_R5
+		if (treeInstActive)
+			CGpuTreeInstancer::Instance().EndPass();
+		if (!s_treeDrawEntries.empty())
+			s_treeDrawEntries.clear(); // unconditionally release ref_geom references after pass
+#endif
 
 		if (_clear)
 		{

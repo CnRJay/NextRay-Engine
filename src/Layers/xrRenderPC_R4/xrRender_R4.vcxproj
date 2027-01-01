@@ -585,6 +585,8 @@
     <ClInclude Include="r4_texture_compressor.h" />
     <ClInclude Include="bc7_encoder.h" />
     <ClInclude Include="r4_gpu_grass_cull.h" />
+    <ClInclude Include="r4_gpu_tree_instancer.h" />
+    <ClInclude Include="..\xrRender\TreeInstancingShader.h" />
     <ClInclude Include="r4_meshlet_culler.h" />
     <ClInclude Include="r4_image_io.h" />
     <ClInclude Include="r4_dxc_compiler.h" />
@@ -845,6 +847,7 @@
     <ClCompile Include="r4_texture_streamer.cpp" />
     <ClCompile Include="r4_texture_compressor.cpp" />
     <ClCompile Include="r4_gpu_grass_cull.cpp" />
+    <ClCompile Include="r4_gpu_tree_instancer.cpp" />
     <ClCompile Include="r4_meshlet_culler.cpp" />
     <ClCompile Include="r4_image_io.cpp" />
     <ClCompile Include="r4_dxc_compiler.cpp" />

@@ -6,11 +6,13 @@
 #if defined(USE_DX11)
 #include "../xrRenderPC_R4/r4_texture_streamer.h"
 #include "../xrRenderPC_R4/r4_gpu_grass_cull.h"
+#include "../xrRenderPC_R4/r4_gpu_tree_instancer.h"
 #include "../xrRenderPC_R4/r4_meshlet_culler.h"
 #include "../xrRenderPC_R4/r4_dxc_compiler.h"
 #elif defined(USE_DX12)
 #include "../xrRenderPC_R5/r5_texture_streamer.h"
 #include "../xrRenderPC_R5/r5_gpu_grass_cull.h"
+#include "../xrRenderPC_R5/r5_gpu_tree_instancer.h"
 #include "../xrRenderPC_R5/r5_meshlet_culler.h"
 #include "../xrRenderPC_R4/r4_dxc_compiler.h"
 #endif
@@ -26,11 +28,13 @@ void CResourceManager::OnDeviceDestroy(BOOL)
 	CTextureStreamer::Instance().DrainAndShutdown();
 	dx10ClearFallbackTextureCache();
 	CGpuGrassCuller::Instance().Destroy();
+	CGpuTreeInstancer::Instance().Destroy();
 	CMeshletManager::Instance().Destroy();
 	xrShaderCompiler::ShutdownDXC();
 #elif defined(USE_DX12)
 	CTextureStreamerDX12::Instance().DrainAndShutdown();
 	CGpuGrassCuller::Instance().Destroy();
+	CGpuTreeInstancer::Instance().Destroy();
 	CMeshletManagerDX12::Instance().Destroy();
 	xrShaderCompiler::ShutdownDXC();
 #endif

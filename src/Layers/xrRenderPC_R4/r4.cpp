@@ -11,6 +11,7 @@
 #include "../xrRender/dxWallMarkArray.h"
 #include "../xrRender/dxUIShader.h"
 #include "../xrRender/xrRender_console.h" // r__shader_debug
+#include "../xrRender/TreeInstancingShader.h"
 #include "r4_shader_cache.h"
 #include "r4_native_wind.h"
 #include "svp_stats.h" // pip render-stats overlay, query pool release on reset/destroy
@@ -2075,6 +2076,20 @@ HRESULT CRender::shader_compile(
 		++len;
 	}
 
+	if (ps_r__tree_instancing)
+	{
+		defines[def_it].Name = "TREE_INSTANCING";
+		defines[def_it].Definition = xrTreeInstancing::kTreeInstancingAbiVersionStr;
+		def_it++;
+		sh_name[len] = xrTreeInstancing::kTreeInstancingAbiVersionStr[0];
+		++len;
+	}
+	else
+	{
+		sh_name[len] = '0';
+		++len;
+	}
+
 	if (o.ssfx_core)
 	{
 		defines[def_it].Name = "DT_HAS_SSS_CORE";
@@ -2397,17 +2412,41 @@ HRESULT CRender::shader_compile(
 		DWORD compileFlags = Flags;
 		if (r__shader_debug)
 			compileFlags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
-		_result =
-			D3DCompile(
-				pSrcData,
-				SrcDataLen,
-				"", //NULL, //LPCSTR pFileName,	//	NVPerfHUD bug workaround.
+		std::string treeInstSrc;
+		if (xrTreeInstancing::TryInstrumentTreeVS(
+			pSrcData, SrcDataLen, name, defines, &Includer, pFunctionName, pTarget, treeInstSrc))
+		{
+			LPD3DBLOB instErr = NULL;
+			_result = D3DCompile(
+				treeInstSrc.data(),
+				treeInstSrc.size(),
+				"",
 				defines, &Includer, pFunctionName,
 				pTarget,
 				compileFlags, 0,
 				&pShaderBuf,
-				&pErrorBuf
-			);
+				&instErr);
+			if (FAILED(_result) || !pShaderBuf)
+			{
+				_RELEASE(pShaderBuf);
+				_result = E_FAIL;
+			}
+			_RELEASE(instErr);
+		}
+		if (FAILED(_result) || !pShaderBuf)
+		{
+			_result =
+				D3DCompile(
+					pSrcData,
+					SrcDataLen,
+					"", //NULL, //LPCSTR pFileName,	//	NVPerfHUD bug workaround.
+					defines, &Includer, pFunctionName,
+					pTarget,
+					compileFlags, 0,
+					&pShaderBuf,
+					&pErrorBuf
+				);
+		}
 
 		if (FAILED(_result) && !(compileFlags & D3DCOMPILE_AVOID_FLOW_CONTROL) &&
 			pErrorBuf && pErrorBuf->GetBufferPointer() &&
@@ -2510,6 +2549,7 @@ u64 CRender::ComputeShaderSettingsSignature() const
 	           (u64(o.ssfx_special_pos) << 18) | (u64(o.ssfx_terrain_build) << 19) |
 	           (u64(o.ssfx_rain_ripples) << 20) | (u64(o.ssfx_water_waves_build) << 21) |
 	           (u64(o.ssfx_ice) << 22) | (u64(o.ssfx_mv_header) << 23) | (u64(o.ssfx_sss_extra) << 24));
+	h = mix(h, u64(ps_r__detail_instancing != 0) | (u64(ps_r__tree_instancing ? xrTreeInstancing::kTreeInstancingAbiVersion : 0u) << 1));
 	return h;
 }
 

@@ -98,7 +98,7 @@ public:
 	{
 		//	Actually these values are 128
 		mtMaxPixelShaderTextures = 128,
-		mtMaxVertexShaderTextures = 4,
+		mtMaxVertexShaderTextures = 16,
 		mtMaxGeometryShaderTextures = 16,
 #	if defined(USE_DX11) || defined(USE_DX12)
 		mtMaxHullShaderTextures = 16,

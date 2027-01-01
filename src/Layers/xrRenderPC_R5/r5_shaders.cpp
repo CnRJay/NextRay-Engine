@@ -4,6 +4,7 @@
 #include "../xrRenderDX12/dx12_shader.h"
 #include "../xrRenderDX12/dx12_pso_cache.h"
 #include "../xrRender/ResourceManager.h"
+#include "../xrRender/TreeInstancingShader.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../../xrEngine/shader_bus.h"
 
@@ -418,6 +419,7 @@ HRESULT CRender::shader_compile(
 	pushDef("SSFX_SSS_OMNI_QUALITY", c_ssfx_sss_omni_quality);
 
 	if (ps_r__detail_instancing) pushDef("DETAILS_INSTANCING", "1");
+	if (ps_r__tree_instancing) pushDef("TREE_INSTANCING", xrTreeInstancing::kTreeInstancingAbiVersionStr);
 	if (o.ssfx_core) pushDef("DT_HAS_SSS_CORE", "1");
 	if (o.ssfx_mv_header) pushDef("DT_HAS_MV_HEADER", "1");
 	if (o.ssfx_motionvectors) pushDef("DT_HAS_SSS_MV", "1");
@@ -517,18 +519,67 @@ HRESULT CRender::shader_compile(
 
 	// Compile strict SM 5.0 first (avoids DX9 semantic aliasing like POSITION0 vs SV_Position in 3DSS scopes);
 	// fall back to D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY only for legacy DX9-syntax shaders.
-	HRESULT hr = D3DCompile(
-		pSrcData,
-		SrcDataLen,
-		name,
-		defines,
-		&includer,
-		pFunctionName,
-		pTarget,
-		strictFlags,
-		0,
-		&codeBlob,
-		&errBlob);
+	HRESULT hr = E_FAIL;
+	std::string treeInstSrc;
+	if (xrTreeInstancing::TryInstrumentTreeVS(
+		pSrcData, SrcDataLen, name, defines, &includer, pFunctionName, pTarget, treeInstSrc))
+	{
+		Microsoft::WRL::ComPtr<ID3DBlob> instErr;
+		hr = D3DCompile(
+			treeInstSrc.data(),
+			treeInstSrc.size(),
+			name,
+			defines,
+			&includer,
+			pFunctionName,
+			pTarget,
+			strictFlags,
+			0,
+			&codeBlob,
+			&instErr);
+		if (FAILED(hr) || !codeBlob)
+		{
+			Microsoft::WRL::ComPtr<ID3DBlob> compatCode, compatErr;
+			const HRESULT hrCompat = D3DCompile(
+				treeInstSrc.data(),
+				treeInstSrc.size(),
+				name,
+				defines,
+				&includer,
+				pFunctionName,
+				pTarget,
+				strictFlags | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY,
+				0,
+				&compatCode,
+				&compatErr);
+			if (SUCCEEDED(hrCompat) && compatCode)
+			{
+				hr = hrCompat;
+				codeBlob = compatCode;
+			}
+		}
+		if (FAILED(hr) || !codeBlob)
+		{
+			codeBlob.Reset();
+			hr = E_FAIL;
+		}
+	}
+
+	if (FAILED(hr) || !codeBlob)
+	{
+		hr = D3DCompile(
+			pSrcData,
+			SrcDataLen,
+			name,
+			defines,
+			&includer,
+			pFunctionName,
+			pTarget,
+			strictFlags,
+			0,
+			&codeBlob,
+			&errBlob);
+	}
 
 	if (FAILED(hr) || !codeBlob)
 	{
@@ -595,5 +646,6 @@ u64 CRender::ComputeShaderSettingsSignature() const
 	           (u64(o.ssfx_special_pos) << 18) | (u64(o.ssfx_terrain_build) << 19) |
 	           (u64(o.ssfx_rain_ripples) << 20) | (u64(o.ssfx_water_waves_build) << 21) |
 	           (u64(o.ssfx_ice) << 22) | (u64(o.ssfx_mv_header) << 23) | (u64(o.ssfx_sss_extra) << 24));
+	h = mix(h, u64(ps_r__detail_instancing != 0) | (u64(ps_r__tree_instancing ? xrTreeInstancing::kTreeInstancingAbiVersion : 0u) << 1));
 	return h;
 }

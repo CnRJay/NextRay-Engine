@@ -171,6 +171,7 @@
     <ClCompile Include="r5_volumetric_froxels.cpp" />
     <ClCompile Include="r5_native_wind.cpp" />
     <ClCompile Include="r5_gpu_grass_cull.cpp" />
+    <ClCompile Include="r5_gpu_tree_instancer.cpp" />
     <ClCompile Include="r5_texture_streamer.cpp" />
     <ClCompile Include="..\xrRenderPC_R4\r4_texture_compressor.cpp" />
     <ClCompile Include="r5_meshlet_culler.cpp" />

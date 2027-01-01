@@ -46,6 +46,7 @@ void R_constant_table::_copy(const R_constant_table& Other)
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	m_CBTable = Other.m_CBTable;
 	dt_instance_size = Other.dt_instance_size;
+	tree_instance_size = Other.tree_instance_size;
 #endif
 }
 
@@ -307,6 +308,8 @@ void R_constant_table::merge(R_constant_table* T)
 	// only the stage that declares the record carries a size, the null stages leave it alone
 	if (T->dt_instance_size)
 		dt_instance_size = T->dt_instance_size;
+	if (T->tree_instance_size)
+		tree_instance_size = T->tree_instance_size;
 #endif	//	USE_DX10
 }
 
@@ -319,6 +322,7 @@ void R_constant_table::clear()
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_DX12)
 	m_CBTable.clear();
 	dt_instance_size = 0;
+	tree_instance_size = 0;
 #endif	//
 }
 

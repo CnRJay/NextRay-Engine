@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "r4_shader_cache.h"
 #include "../xrRender/xrRender_console.h"
+#include "../xrRender/TreeInstancingShader.h"
 #include "../../xrEngine/x_ray.h"
 #if defined(USE_DX12)
 #include "../xrRenderDX12/dx12_device.h"
@@ -952,18 +953,83 @@ HRESULT CDX11ShaderCache::CompileOrLoadFromSource(
 
 	CCachedShaderInclude includer(*this, rootDir);
 	ID3DBlob* pShaderBuf = nullptr;
-	HRESULT hr = D3DCompile(
-		pSrcData,
-		srcDataLen,
-		"", // NVPerfHUD workaround preserved from original r4.cpp
-		pDefines,
-		&includer,
-		pFunctionName,
-		pTarget,
-		compileFlags,
-		0,
-		&pShaderBuf,
-		ppErrorMsgs);
+	HRESULT hr = E_FAIL;
+
+	std::string treeInstSrc;
+	if (xrTreeInstancing::TryInstrumentTreeVS(
+		pSrcData, srcDataLen, shaderName, pDefines, &includer, pFunctionName, pTarget, treeInstSrc))
+	{
+		ID3DBlob* instErr = nullptr;
+		hr = D3DCompile(
+			treeInstSrc.data(),
+			treeInstSrc.size(),
+			"",
+			pDefines,
+			&includer,
+			pFunctionName,
+			pTarget,
+			compileFlags,
+			0,
+			&pShaderBuf,
+			&instErr);
+#if defined(USE_DX12)
+		if ((FAILED(hr) || !pShaderBuf) && !(compileFlags & D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY))
+		{
+			ID3DBlob* compatBuf = nullptr;
+			ID3DBlob* compatErr = nullptr;
+			const HRESULT hrCompat = D3DCompile(
+				treeInstSrc.data(),
+				treeInstSrc.size(),
+				"",
+				pDefines,
+				&includer,
+				pFunctionName,
+				pTarget,
+				compileFlags | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY,
+				0,
+				&compatBuf,
+				&compatErr);
+			if (SUCCEEDED(hrCompat) && compatBuf)
+			{
+				_RELEASE(pShaderBuf);
+				_RELEASE(instErr);
+				pShaderBuf = compatBuf;
+				instErr = compatErr;
+				hr = hrCompat;
+			}
+			else
+			{
+				_RELEASE(compatBuf);
+				_RELEASE(compatErr);
+			}
+		}
+#endif
+		if (FAILED(hr) || !pShaderBuf)
+		{
+			Msg("~ [TreeInstancing] Instrumented VS compile failed for '%s', falling back to standard VS: %s",
+				shaderName ? shaderName : "",
+				(instErr && instErr->GetBufferPointer()) ? static_cast<LPCSTR>(instErr->GetBufferPointer()) : "unknown");
+			_RELEASE(pShaderBuf);
+			hr = E_FAIL;
+		}
+		_RELEASE(instErr);
+	}
+
+	if (FAILED(hr) || !pShaderBuf)
+	{
+		hr = D3DCompile(
+			pSrcData,
+			srcDataLen,
+			"", // NVPerfHUD workaround preserved from original r4.cpp
+			pDefines,
+			&includer,
+			pFunctionName,
+			pTarget,
+			compileFlags,
+			0,
+			&pShaderBuf,
+			ppErrorMsgs);
+	}
 
 	// Older d3dcompiler_47.dll builds (e.g., Wine/Proton/Win7) can hit error X4580 on [branch] early-returns
 	// in SV_Position vertex shaders (such as Atmos 2.69 atmos_light_volume.h). Retry once with flow control flattened.
@@ -1518,18 +1584,84 @@ void CDX11ShaderCache::PrewarmManifest(u64 settingsSig)
 					CCachedShaderInclude includer(*this, job.parentDir);
 					ID3DBlob* blob = nullptr;
 					ID3DBlob* err = nullptr;
-					HRESULT hr = D3DCompile(
+					HRESULT hr = E_FAIL;
+					std::string treeInstSrc;
+					if (xrTreeInstancing::TryInstrumentTreeVS(
 						job.file->bytes.data(),
 						job.file->dataSize,
-						"",
+						job.entry.sourceRelPath.c_str(),
 						macros.data(),
 						&includer,
 						job.entry.entryPoint.c_str(),
 						job.entry.target.c_str(),
-						job.entry.compileFlags,
-						0,
-						&blob,
-						&err);
+						treeInstSrc))
+					{
+						hr = D3DCompile(
+							treeInstSrc.data(),
+							treeInstSrc.size(),
+							"",
+							macros.data(),
+							&includer,
+							job.entry.entryPoint.c_str(),
+							job.entry.target.c_str(),
+							job.entry.compileFlags,
+							0,
+							&blob,
+							&err);
+#if defined(USE_DX12)
+						if ((FAILED(hr) || !blob) && !(job.entry.compileFlags & D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY))
+						{
+							ID3DBlob* compatBuf = nullptr;
+							ID3DBlob* compatErr = nullptr;
+							const HRESULT hrCompat = D3DCompile(
+								treeInstSrc.data(),
+								treeInstSrc.size(),
+								"",
+								macros.data(),
+								&includer,
+								job.entry.entryPoint.c_str(),
+								job.entry.target.c_str(),
+								job.entry.compileFlags | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY,
+								0,
+								&compatBuf,
+								&compatErr);
+							if (SUCCEEDED(hrCompat) && compatBuf)
+							{
+								_RELEASE(blob);
+								_RELEASE(err);
+								blob = compatBuf;
+								err = compatErr;
+								hr = hrCompat;
+							}
+							else
+							{
+								_RELEASE(compatBuf);
+								_RELEASE(compatErr);
+							}
+						}
+#endif
+						if (FAILED(hr) || !blob)
+						{
+							_RELEASE(blob);
+							_RELEASE(err);
+							hr = E_FAIL;
+						}
+					}
+					if (FAILED(hr) || !blob)
+					{
+						hr = D3DCompile(
+							job.file->bytes.data(),
+							job.file->dataSize,
+							"",
+							macros.data(),
+							&includer,
+							job.entry.entryPoint.c_str(),
+							job.entry.target.c_str(),
+							job.entry.compileFlags,
+							0,
+							&blob,
+							&err);
+					}
 
 					if (SUCCEEDED(hr) && blob)
 					{

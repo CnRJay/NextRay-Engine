@@ -3,6 +3,7 @@
 #include "r5_ui_render.h"
 #include "r5_native_wind.h"
 #include "r5_gpu_grass_cull.h"
+#include "r5_gpu_tree_instancer.h"
 #include "r5_texture_streamer.h"
 #include "r5_meshlet_culler.h"
 #include "r5_upscaler.h"
@@ -394,6 +395,7 @@ void CRender::destroy()
 	CTextureStreamerDX12::Instance().DrainAndShutdown();
 	CMeshletManagerDX12::Instance().Destroy();
 	CGpuGrassCuller::Instance().Destroy();
+	CGpuTreeInstancer::Instance().Destroy();
 	xr_delete(Wallmarks);
 	xr_delete(Details);
 	xr_delete(Models);
@@ -448,6 +450,7 @@ void CRender::reset_begin()
 	}
 
 	CGpuGrassCuller::Instance().Destroy();
+	CGpuTreeInstancer::Instance().Destroy();
 	deleteTargets();
 	m_rain_smap_cache.valid = false;
 	HWOCC.occq_destroy();

@@ -149,18 +149,120 @@ struct FTreeVisual_setup
 	}
 };
 
+namespace
+{
+	FTreeVisual_setup s_tree_tvs[2];
+	FTreeVisual_setup s_tree_prev_tvs[2];
+
+	void BindTreeWindAndBendersShared(bool isSmap, bool alwaysUploadBenders)
+	{
+		const bool on_rt = CRenderThread::IsOnRenderThread();
+		const u32 cur_vp = on_rt ? Device.m_rt_view.dwViewport : Device.dwViewport;
+		const bool svp = Device.m_SecondViewport.IsSVPFrame(); // pip this viewport's prev-wind slot
+		if (s_tree_tvs[svp].dwFrame != cur_vp)
+		{
+			s_tree_prev_tvs[svp] = s_tree_tvs[svp]; // Save previous frame calculations
+			s_tree_tvs[svp].calculate(cur_vp);
+		}
+
+		RCache.tree.set_consts(s_tree_tvs[svp].scale, s_tree_tvs[svp].scale, 0, 0); // consts/scale
+		RCache.tree.set_wave(s_tree_tvs[svp].wave); // wave
+		RCache.tree.set_wind(s_tree_tvs[svp].wind); // wind
+
+		if (!isSmap)
+		{
+			RCache.set_c(c_prev_wave, s_tree_prev_tvs[svp].wave);
+			RCache.set_c(c_prev_wind, s_tree_prev_tvs[svp].wind);
+		}
+
+#if RENDER==R_R4 || RENDER==R_R3 || RENDER==R_R5
+		if (ps_ssfx_grass_interactive.y > 0)
+		{
+			// Pack grass benders once per viewport instead of re-looping for every tree draw.
+			static u32 s_benders_vp = u32(-1);
+			static int s_benders_qty = -1;
+			static Fvector4 s_benders_curr[32];
+			static Fvector4 s_benders_prev[32];
+			static R_constant* s_last_benders_c = nullptr;
+			static R_constant* s_last_prev_benders_c = nullptr;
+			static u32 s_last_benders_upload_vp = u32(-1);
+
+			const int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
+			if (s_benders_vp != cur_vp || s_benders_qty != BendersQty)
+			{
+				s_benders_vp = cur_vp;
+				s_benders_qty = BendersQty;
+				s_last_benders_c = nullptr;
+				s_last_prev_benders_c = nullptr;
+				ZeroMemory(s_benders_curr, sizeof(s_benders_curr));
+				ZeroMemory(s_benders_prev, sizeof(s_benders_prev));
+
+				const bool use_snap = Device.m_rt_env.valid;
+				const Fvector& cam_pos = on_rt ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
+				IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
+
+				if (ps_ssfx_grass_interactive.x > 0)
+					s_benders_curr[0].set(cam_pos.x, cam_pos.y, cam_pos.z, -1.0f);
+				s_benders_curr[16].set(0.0f, -99.0f, 0.0f, 1.0f);
+
+				for (int Bend = 1; Bend < BendersQty; Bend++)
+				{
+					if (use_snap)
+					{
+						s_benders_curr[Bend].set(Device.m_rt_env.grass_pos[Bend]);
+						s_benders_curr[Bend + 16].set(Device.m_rt_env.grass_dir[Bend]);
+					}
+					else
+					{
+						s_benders_curr[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
+						s_benders_curr[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
+					}
+				}
+
+				for (int Bend = 0; Bend < BendersQty; Bend++)
+				{
+					if (use_snap)
+					{
+						s_benders_prev[Bend].set(Device.m_rt_env.grass_prev_pos[Bend]);
+						s_benders_prev[Bend + 16].set(Device.m_rt_env.grass_prev_dir[Bend]);
+					}
+					else
+					{
+						s_benders_prev[Bend].set(GData.prev_pos[Bend]);
+						s_benders_prev[Bend + 16].set(GData.prev_dir[Bend]);
+					}
+				}
+			}
+
+			if (R_constant* cBenders = RCache.get_c(c_c_BendersPos))
+			{
+				if (alwaysUploadBenders || s_last_benders_upload_vp != cur_vp || s_last_benders_c != cBenders)
+				{
+					RCache.set_c(c_c_BendersSetup, ps_ssfx_int_grass_params_1);
+					RCache.set_c_bytes(cBenders, s_benders_curr, sizeof(s_benders_curr));
+					s_last_benders_c = cBenders;
+					s_last_benders_upload_vp = cur_vp;
+				}
+			}
+			if (!isSmap)
+			{
+				if (R_constant* cPrevBenders = RCache.get_c(c_c_PrevBendersPos))
+				{
+					if (alwaysUploadBenders || s_last_benders_upload_vp != cur_vp || s_last_prev_benders_c != cPrevBenders)
+					{
+						RCache.set_c_bytes(cPrevBenders, s_benders_prev, sizeof(s_benders_prev));
+						s_last_prev_benders_c = cPrevBenders;
+					}
+				}
+			}
+		}
+#endif
+	}
+}
+
 void FTreeVisual::Render(float LOD)
 {
 	PROF_EVENT("FTreeVisual::Render");
-	const bool on_rt = CRenderThread::IsOnRenderThread();
-	const u32 cur_vp = on_rt ? Device.m_rt_view.dwViewport : Device.dwViewport;
-	const bool svp = Device.m_SecondViewport.IsSVPFrame(); // pip this viewport's prev-wind slot
-	static FTreeVisual_setup tvs[2], prev_tvs[2];
-	if (tvs[svp].dwFrame != cur_vp)
-	{
-		prev_tvs[svp] = tvs[svp]; // Save previous frame calculations
-		tvs[svp].calculate(cur_vp);
-	}
 	const bool isSmap = (RImplementation.phase == CRender::PHASE_SMAP);
 	// setup constants
 #if RENDER!=R_R1
@@ -173,15 +275,7 @@ void FTreeVisual::Render(float LOD)
 #endif
 	float s = ps_r__Tree_SBC;
 	RCache.tree.set_m_xform(xform); // matrix
-	RCache.tree.set_consts(tvs[svp].scale, tvs[svp].scale, 0, 0); // consts/scale
-	RCache.tree.set_wave(tvs[svp].wave); // wave
-	RCache.tree.set_wind(tvs[svp].wind); // wind
-
-	if (!isSmap)
-	{
-		RCache.set_c(c_prev_wave, prev_tvs[svp].wave);
-		RCache.set_c(c_prev_wind, prev_tvs[svp].wind);
-	}
+	BindTreeWindAndBendersShared(isSmap, false);
 
 #if RENDER!=R_R1
 	if (!isSmap)
@@ -198,92 +292,15 @@ void FTreeVisual::Render(float LOD)
 	                       s * c_bias.rgb.z + desc.ambient.z, s * c_bias.hemi); // bias
 	RCache.tree.set_c_sun(s * c_scale.sun, s * c_bias.sun, 0, 0); // sun
 #endif
-
-#if RENDER==R_R4 || RENDER==R_R3 || RENDER==R_R5
-
-	if (ps_ssfx_grass_interactive.y > 0)
-	{
-		// Pack grass benders once per viewport instead of re-looping for every tree draw.
-		static u32 s_benders_vp = u32(-1);
-		static int s_benders_qty = -1;
-		static Fvector4 s_benders_curr[32];
-		static Fvector4 s_benders_prev[32];
-		static R_constant* s_last_benders_c = nullptr;
-		static R_constant* s_last_prev_benders_c = nullptr;
-		static u32 s_last_benders_upload_vp = u32(-1);
-
-		const int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
-		if (s_benders_vp != cur_vp || s_benders_qty != BendersQty)
-		{
-			s_benders_vp = cur_vp;
-			s_benders_qty = BendersQty;
-			s_last_benders_c = nullptr;
-			s_last_prev_benders_c = nullptr;
-			ZeroMemory(s_benders_curr, sizeof(s_benders_curr));
-			ZeroMemory(s_benders_prev, sizeof(s_benders_prev));
-
-			const bool use_snap = Device.m_rt_env.valid;
-			const Fvector& cam_pos = on_rt ? Device.m_rt_view.vCameraPosition : Device.vCameraPosition;
-			IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
-
-			if (ps_ssfx_grass_interactive.x > 0)
-				s_benders_curr[0].set(cam_pos.x, cam_pos.y, cam_pos.z, -1.0f);
-			s_benders_curr[16].set(0.0f, -99.0f, 0.0f, 1.0f);
-
-			for (int Bend = 1; Bend < BendersQty; Bend++)
-			{
-				if (use_snap)
-				{
-					s_benders_curr[Bend].set(Device.m_rt_env.grass_pos[Bend]);
-					s_benders_curr[Bend + 16].set(Device.m_rt_env.grass_dir[Bend]);
-				}
-				else
-				{
-					s_benders_curr[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
-					s_benders_curr[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
-				}
-			}
-
-			for (int Bend = 0; Bend < BendersQty; Bend++)
-			{
-				if (use_snap)
-				{
-					s_benders_prev[Bend].set(Device.m_rt_env.grass_prev_pos[Bend]);
-					s_benders_prev[Bend + 16].set(Device.m_rt_env.grass_prev_dir[Bend]);
-				}
-				else
-				{
-					s_benders_prev[Bend].set(GData.prev_pos[Bend]);
-					s_benders_prev[Bend + 16].set(GData.prev_dir[Bend]);
-				}
-			}
-		}
-
-		// Upload bender arrays only when shader pass or viewport changes (skips redundant 512B copies across tree batches)
-		if (R_constant* cBenders = RCache.get_c(c_c_BendersPos))
-		{
-			if (s_last_benders_upload_vp != cur_vp || s_last_benders_c != cBenders)
-			{
-				RCache.set_c(c_c_BendersSetup, ps_ssfx_int_grass_params_1);
-				RCache.set_c_bytes(cBenders, s_benders_curr, sizeof(s_benders_curr));
-				s_last_benders_c = cBenders;
-				s_last_benders_upload_vp = cur_vp;
-			}
-		}
-		if (!isSmap)
-		{
-			if (R_constant* cPrevBenders = RCache.get_c(c_c_PrevBendersPos))
-			{
-				if (s_last_benders_upload_vp != cur_vp || s_last_prev_benders_c != cPrevBenders)
-				{
-					RCache.set_c_bytes(cPrevBenders, s_benders_prev, sizeof(s_benders_prev));
-					s_last_prev_benders_c = cPrevBenders;
-				}
-			}
-		}
-	}
-#endif
 }
+
+#if defined(USE_DX11) || defined(USE_DX12)
+void FTreeVisual::BindSharedInstancedConstants()
+{
+	const bool isSmap = (RImplementation.phase == CRender::PHASE_SMAP);
+	BindTreeWindAndBendersShared(isSmap, true);
+}
+#endif
 
 #define PCOPY(a)	a = pFrom->a
 
@@ -390,6 +407,23 @@ void FTreeVisual_PM::Render(float LOD)
 	RCache.Render(D3DPT_TRIANGLELIST, vBase, 0, SW.num_verts, iBase + SW.offset, SW.num_tris);
 	RCache.stat.r.s_flora.add(SW.num_verts);
 }
+
+#if defined(USE_DX11) || defined(USE_DX12)
+void FTreeVisual_PM::ResolveLODGeometry(float LOD, u32& outVertCount, u32& outIndexStart, u32& outPrimCount)
+{
+	int lod_id = last_lod;
+	if (LOD >= 0.f)
+	{
+		lod_id = iFloor((1.f - LOD) * float(pSWI->count - 1) + 0.5f);
+		last_lod = lod_id;
+	}
+	VERIFY(lod_id >= 0 && lod_id < int(pSWI->count));
+	const FSlideWindow& SW = pSWI->sw[lod_id];
+	outVertCount = SW.num_verts;
+	outIndexStart = iBase + SW.offset;
+	outPrimCount = SW.num_tris;
+}
+#endif
 
 void FTreeVisual_PM::Copy(dxRender_Visual* pSrc)
 {

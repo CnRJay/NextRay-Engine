@@ -159,6 +159,8 @@ Fvector ps_r__Tree_Wave = {.1f, .01f, .11f};
 float ps_r__Tree_SBC = 1.5f; // scale bias correct
 // vertex cache plus overdraw reorder of the tree index ranges, read once at level load
 int ps_r__tree_ib_reorder = 1;
+// hardware GPU instancing for MT_TREE_ST and MT_TREE_PM (DX11 + DX12)
+int ps_r__tree_instancing = 1;
 
 float ps_r__WallmarkTTL = 50.f;
 float ps_r__WallmarkSHIFT = 0.0001f;
@@ -399,6 +401,7 @@ int ps_r4_gpu_grass_cull = 1;
 int ps_r4_gpu_grass_hiz = 1;
 int ps_r4_gpu_grass_lod = 1;
 int ps_r4_gpu_grass_resident = 1;
+int ps_r4_gpu_tree_hiz = 1;
 int ps_r4_dithered_lod = 1;
 int ps_r4_meshlets = 1;
 int ps_r4_meshlets_hiz = 1;
@@ -1648,6 +1651,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__detail_density_curve", &ps_r__Detail_density_curve, 0.25f, 12.0f);
 	CMD4(CCC_Integer, "r__detail_instancing", &ps_r__detail_instancing, 0, 1);
 	CMD4(CCC_Integer, "r__tree_ib_reorder", &ps_r__tree_ib_reorder, 0, 1);
+	CMD4(CCC_Integer, "r__tree_instancing", &ps_r__tree_instancing, 0, 1);
 	CMD1(CCC_DetailsReload, "details_reload");
 
 #ifdef DEBUG
@@ -1980,6 +1984,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r4_gpu_grass_hiz", &ps_r4_gpu_grass_hiz, 0, 1);
 	CMD4(CCC_Integer, "r4_gpu_grass_lod", &ps_r4_gpu_grass_lod, 0, 1);
 	CMD4(CCC_Integer, "r4_gpu_grass_resident", &ps_r4_gpu_grass_resident, 0, 1);
+	CMD4(CCC_Integer, "r4_gpu_tree_hiz", &ps_r4_gpu_tree_hiz, 0, 1);
 	CMD4(CCC_Integer, "r4_dithered_lod", &ps_r4_dithered_lod, 0, 1);
 	CMD4(CCC_Integer, "r4_meshlets", &ps_r4_meshlets, 0, 1);
 	CMD4(CCC_Integer, "r4_meshlets_hiz", &ps_r4_meshlets_hiz, 0, 1);

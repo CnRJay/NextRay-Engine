@@ -86,6 +86,8 @@ extern ECORE_API float ps_r__Tree_SBC; // scale bias correct
 extern ECORE_API Fvector ps_r__Tree_Wave;
 // vertex cache plus overdraw reorder of the tree index ranges, read once at level load
 extern ECORE_API int ps_r__tree_ib_reorder;
+// hardware GPU instancing for MT_TREE_ST and MT_TREE_PM (DX11 + DX12)
+extern ECORE_API int ps_r__tree_instancing;
 
 extern ECORE_API float ps_r__WallmarkTTL;
 extern ECORE_API float ps_r__WallmarkSHIFT;
@@ -380,6 +382,7 @@ extern ECORE_API int ps_r4_gpu_grass_cull;
 extern ECORE_API int ps_r4_gpu_grass_hiz;
 extern ECORE_API int ps_r4_gpu_grass_lod;
 extern ECORE_API int ps_r4_gpu_grass_resident;
+extern ECORE_API int ps_r4_gpu_tree_hiz;
 extern ECORE_API int ps_r4_dithered_lod;
 extern ECORE_API int ps_r4_meshlets;
 extern ECORE_API int ps_r4_meshlets_hiz;

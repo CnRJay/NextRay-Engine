@@ -412,9 +412,11 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 				pTable->GetDesc(&BufDesc);
 				if (BufDesc.Type != D3D_CT_CBUFFER)
 				{
-					// reflection drops after parse so keep the declared detail record size now
+					// reflection drops after parse so keep the declared detail/tree record size now
 					if (BufDesc.Name && 0 == xr_strcmp(BufDesc.Name, "dt_instances"))
 						dt_instance_size = u16(BufDesc.Size);
+					else if (BufDesc.Name && 0 == xr_strcmp(BufDesc.Name, "tree_instances"))
+						tree_instance_size = u16(BufDesc.Size);
 					continue;
 				}
 
