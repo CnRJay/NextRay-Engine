@@ -297,8 +297,11 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             // Atmos 2.69 pseudo-PBR & SSS24 terrain encode standing puddles in gloss [0.52 .. 0.80]
             // with normals flattened upward (worldN.y > 0.90), separating them from damp bumpy dirt/mud.
+            // Guard against glossy red blood stains falsely triggering mirror sky-puddle reflections.
             float3 worldN = normalize(mul(viewN, (float3x3)mInvView));
-            extPuddle = smoothstep(0.52f, 0.78f, gloss) * smoothstep(0.90f, 0.98f, worldN.y);
+            float bloodRed = gcol.r / max(max(gcol.g, gcol.b), 1e-4f);
+            float notBlood = 1.0f - smoothstep(1.8f, 2.6f, bloodRed);
+            extPuddle = smoothstep(0.52f, 0.78f, gloss) * smoothstep(0.90f, 0.98f, worldN.y) * notBlood;
         }
 
         if (extPuddle <= 0.04f)
@@ -315,9 +318,11 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     else if (maybeExtNonTerrainPuddle)
     {
-        // Flat standing water on non-terrain surfaces (asphalt/concrete)
+        // Flat standing water on non-terrain surfaces (asphalt/concrete), excluding glossy blood stains
         float3 worldN = normalize(mul(viewN, (float3x3)mInvView));
-        float extPuddle = smoothstep(0.76f, 0.90f, gloss) * smoothstep(0.94f, 0.99f, worldN.y);
+        float bloodRed = gcol.r / max(max(gcol.g, gcol.b), 1e-4f);
+        float notBlood = 1.0f - smoothstep(1.8f, 2.6f, bloodRed);
+        float extPuddle = smoothstep(0.76f, 0.90f, gloss) * smoothstep(0.94f, 0.99f, worldN.y) * notBlood;
         if (extPuddle > 0.04f)
         {
             puddleMask = extPuddle;

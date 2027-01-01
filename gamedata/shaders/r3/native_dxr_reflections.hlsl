@@ -182,7 +182,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         }
         else
         {
-            extPuddle = smoothstep(0.52f, 0.78f, gloss) * smoothstep(0.90f, 0.98f, worldN.y);
+            float bloodRed = gcol.r / max(max(gcol.g, gcol.b), 1e-4f);
+            float notBlood = 1.0f - smoothstep(1.8f, 2.6f, bloodRed);
+            extPuddle = smoothstep(0.52f, 0.78f, gloss) * smoothstep(0.90f, 0.98f, worldN.y) * notBlood;
         }
         if (extPuddle <= 0.04f)
         {
@@ -198,7 +200,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     }
     else if (maybeExtNonTerrainPuddle)
     {
-        float extPuddle = smoothstep(0.76f, 0.90f, gloss) * smoothstep(0.94f, 0.99f, worldN.y);
+        float bloodRed = gcol.r / max(max(gcol.g, gcol.b), 1e-4f);
+        float notBlood = 1.0f - smoothstep(1.8f, 2.6f, bloodRed);
+        float extPuddle = smoothstep(0.76f, 0.90f, gloss) * smoothstep(0.94f, 0.99f, worldN.y) * notBlood;
         if (extPuddle > 0.04f)
         {
             puddleMask = extPuddle;
