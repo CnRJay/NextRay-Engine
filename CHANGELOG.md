@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 **Fixes**
 - Fixed micro-stutters while walking through dense grass caused by GPU grass buffers reallocating as visible grass grew
+- Fixed night vision looking pixelated or washed out under DLSS, FSR, Native TAA, and native volumetric fog
 - Fixed True PIP scopes missing native contact shadows and matching grass ambient occlusion when NextRay Advanced Graphics is enabled
 - Fixed DX12 crashing on game exit after closing the renderer
 - Fixed Alt-Tab being blocked while the game builds its initial shader cache on startup and level load
