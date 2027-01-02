@@ -14,10 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Optimized GPU frame times across contact shadows, ambient occlusion, shadow map rendering, Ultra volumetric fog, volumetric spotlights, redundant position buffer copies, and idle scope buffer copies with identical visual quality
 - Added native per-light contact shadows for campfires, lamps, and flashlights that replace the legacy multi-pass Screen Space Shadows chain with a single Hi-Z pass for sharper grass shadows and higher FPS
 - Added native playback support for non-44.1 kHz OGG audio files so 48 kHz, 96 kHz, 32 kHz, and 24 kHz mod tracks play cleanly instead of being muted
+- Added additive HUD and weapon animation support and animation helper functions for mods like GOAT v4
 - Added an in-memory DX11 fallback texture cache so missing bump maps and textures no longer hit disk or stall streaming when NPCs and items load in
 
 **Fixes**
 - Fixed micro-stutters while walking through dense grass caused by GPU grass buffers reallocating as visible grass grew
+- Fixed True PIP scopes missing native contact shadows and matching grass ambient occlusion when NextRay Advanced Graphics is enabled
 - Fixed DX12 crashing on game exit after closing the renderer
 - Fixed Alt-Tab being blocked while the game builds its initial shader cache on startup and level load
 - Fixed quest NPCs who move between maps staying invisible at their map marker or jumping around until you walk far away
