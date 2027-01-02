@@ -101,6 +101,9 @@ private:
 	BlendSVec blend_cycles[MAX_PARTS];
 	BlendSVec blend_fx;
 	animation::channels channels;
+    //additive blends
+    BlendSVec blend_additives[MAX_PARTS];
+
 protected:
 	// internal functions
 	virtual void IBoneInstances_Create();
@@ -111,7 +114,7 @@ protected:
 	CBlend* IBlend_Create();
 private:
 	void IBlendSetup(CBlend& B, u16 part, u8 channel, MotionID motion_ID, BOOL bMixing, float blendAccrue,
-	                 float blendFalloff, float Speed, BOOL noloop, PlayCallback Callback, LPVOID CallbackParam);
+                     float blendFalloff, float Speed, BOOL noloop, PlayCallback Callback, LPVOID CallbackParam, BOOL SkipFirstFrame);
 	void IFXBlendSetup(CBlend& B, MotionID motion_ID, float blendAccrue, float blendFalloff, float Power, float Speed,
 	                   u16 bone);
 	//.	bool						LoadMotions				(LPCSTR N, IReader *data);
@@ -155,6 +158,10 @@ public:
 	                     u8 channel = 0);
 	void LL_FadeCycle(u16 partition, float falloff, u8 mask_channel = (1 << 0));
 	void LL_CloseCycle(u16 partition, u8 mask_channel = (1 << 0));
+    // additive anims
+    void LL_CloseAddCycles(u16 partition, u8 mask_channel = (1 << 2), u16 BlendID = 0);
+    void CloseAddCycles(u16 partition, u16 BlendID = 0);
+
 	void LL_SetChannelFactor(u16 channel, float factor);
 
 	CBlendInstance& LL_GetBlendInstance(u16 bone_id)
@@ -180,6 +187,9 @@ public:
 	                  u8 channel = 0);
 	CBlend* PlayCycle(u16 partition, MotionID M, BOOL bMixIn = TRUE, PlayCallback Callback = 0,
 	                  LPVOID CallbackParam = 0, u8 channel = 0, float speed = 1.f);
+    // additive animations
+    xr_vector<shared_str> ListCycles();
+
 	// fx'es
 	MotionID ID_FX(LPCSTR N);
 	MotionID ID_FX_Safe(LPCSTR N);

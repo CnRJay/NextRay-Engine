@@ -95,6 +95,13 @@ IC void Dequantize(CKey& K, const CBlend& BD, const CMotion& M)
 		time = 0.f;
 	u32 frame = iFloor(time);
 	float delta = clampr(time - float(frame), 0.f, 1.f);
+
+	// skip first frame if SkipFirstFrame is used
+	// count is total frames of animation (constant per motion), frame is global frame
+	if (BD.SkipFirstFrame && count != 0 && ((frame % count) == 0))
+	{
+		frame++;
+	}
 	// rotation
 	if (M.test_flag(flRKeyAbsent))
 	{
@@ -199,75 +206,6 @@ IC void Dequantize(CKey& K, const CBlend& BD, const CMotion& M)
 }
 
 
-#ifndef _EDITOR
-extern int ps_r__anim_smooth_blend;
-#endif
-
-IC float EffectiveBlendWeight(const CBlend* B)
-{
-	const float raw = B->blendAmount;
-#ifndef _EDITOR
-	if (ps_r__anim_smooth_blend && B->blendPower > EPS_S)
-	{
-		const float u = clampr(raw / B->blendPower, 0.f, 1.f);
-		return (u * u * (3.f - 2.f * u)) * B->blendPower;
-	}
-#endif
-	return raw;
-}
-
-IC void MixInterlerp(CKey& Result, const CKey* R, const CBlend* const BA[MAX_BLENDED], int b_count)
-{
-	VERIFY(MAX_BLENDED >= b_count);
-	switch (b_count)
-	{
-	case 0:
-		Result.Q.set(0, 0, 0, 0);
-		Result.T.set(0, 0, 0);
-		break;
-	case 1:
-		Result = R[0];
-		break;
-	case 2:
-		{
-			float w0 = EffectiveBlendWeight(BA[0]);
-			float w1 = EffectiveBlendWeight(BA[1]);
-			float ws = w0 + w1;
-			float w;
-			if (fis_zero(ws)) w = 0;
-			else w = w1 / ws;
-			KEY_Interp(Result, R[0], R[1], clampr(w, 0.f, 1.f));
-		}
-		break;
-	default:
-		{
-			float total = 0;
-			ConsistantKey S[MAX_BLENDED];
-			for (int i = 0; i < b_count; i++)
-				S[i].set(R + i, EffectiveBlendWeight(BA[i]));
-
-			std::sort(S, S + b_count);
-			CKey tmp;
-			total = S[0].w;
-			tmp = *S[0].K;
-			for (int cnt = 1; cnt < b_count; cnt++)
-			{
-				total += S[cnt].w;
-				float d;
-				if (fis_zero(total)) d = 0.0f;
-				else d = S[cnt].w / total;
-
-				d = clampr(d, 0.f, 1.f);
-
-				KEY_Interp(Result, tmp, *S[cnt].K, d);
-				tmp = Result;
-			}
-		}
-		break;
-	}
-}
-
-
 IC void key_sub(CKey& rk, const CKey& k0, const CKey& k1) //sub right
 {
 	Fquaternion q;
@@ -313,6 +251,98 @@ IC void key_mad(CKey& res, const CKey& k0, const CKey& k1, float v)
 	key_add(res, k, k0);
 }
 
+#ifndef _EDITOR
+extern int ps_r__anim_smooth_blend;
+#endif
+
+IC float EffectiveBlendWeight(const CBlend* B)
+{
+	const float raw = B->blendAmount;
+#ifndef _EDITOR
+	if (ps_r__anim_smooth_blend && B->blendPower > EPS_S)
+	{
+		const float u = clampr(raw / B->blendPower, 0.f, 1.f);
+		return (u * u * (3.f - 2.f * u)) * B->blendPower;
+	}
+#endif
+	return raw;
+}
+
+// shift this function down so i have access to the key functions, also added channel_def to check for additive blends
+IC void MixInterlerp(CKey &Result, const CKey *R, const CBlend *const BA[MAX_BLENDED], int b_count, const animation::channel_def &ch)
+{
+    VERIFY(MAX_BLENDED >= b_count);
+
+    // verdatim, additive animations:
+    // if the channel is 2 (additive), then add the final blends together instead of
+    // mixing (lerping) them based off of blend amount
+    // this is already done in MixChannels but not for here
+    if (ch.rule.extern_ == animation::add)
+    {
+        if (b_count <= 0)
+        {
+            key_identity(Result);
+            return;
+        }
+        CKey tmp = *R;
+        for (int cnt = 1; cnt < b_count; cnt++)
+        {
+            key_add(Result, *(R + cnt), tmp);
+            tmp = Result;
+        }
+        Result = tmp;
+        return;
+    }
+
+    switch (b_count)
+    {
+    case 0:
+        Result.Q.set(0, 0, 0, 0);
+        Result.T.set(0, 0, 0);
+        break;
+    case 1:
+        Result = R[0];
+        break;
+    case 2: {
+        float w0 = EffectiveBlendWeight(BA[0]);
+        float w1 = EffectiveBlendWeight(BA[1]);
+        float ws = w0 + w1;
+        float w;
+        if (fis_zero(ws))
+            w = 0;
+        else
+            w = w1 / ws;
+        KEY_Interp(Result, R[0], R[1], clampr(w, 0.f, 1.f));
+    }
+    break;
+    default: {
+        float total = 0;
+        ConsistantKey S[MAX_BLENDED];
+        for (int i = 0; i < b_count; i++)
+            S[i].set(R + i, EffectiveBlendWeight(BA[i]));
+
+        std::sort(S, S + b_count);
+        CKey tmp;
+        total = S[0].w;
+        tmp = *S[0].K;
+        for (int cnt = 1; cnt < b_count; cnt++)
+        {
+            total += S[cnt].w;
+            float d;
+            if (fis_zero(total))
+                d = 0.0f;
+            else
+                d = S[cnt].w / total;
+
+            d = clampr(d, 0.f, 1.f);
+
+            KEY_Interp(Result, tmp, *S[cnt].K, d);
+            tmp = Result;
+        }
+    }
+    break;
+    }
+}
 
 IC void keys_substruct(CKey* R, const CKey* BR, int b_count)
 {
@@ -406,7 +436,7 @@ IC void MixAdd(CKey& Result, const CKey* R, const float* BA, int b_count)
 IC void process_single_channel(CKey& Result, const animation::channel_def& ch, const CKey* R,
                                const CBlend* const BA[MAX_BLENDED], int b_count)
 {
-	MixInterlerp(Result, R, BA, b_count);
+	MixInterlerp(Result, R, BA, b_count, ch);
 	VERIFY(_valid( Result.T ));
 	VERIFY(_valid( Result.Q ));
 }

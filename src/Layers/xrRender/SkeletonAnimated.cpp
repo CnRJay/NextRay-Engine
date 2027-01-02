@@ -267,6 +267,24 @@ MotionID CKinematicsAnimated::ID_Cycle_Safe(shared_str N)
 	return motion_ID;
 }
 
+xr_vector<shared_str> CKinematicsAnimated::ListCycles()
+{
+    xr_vector<shared_str> ret;
+    for (int k = int(m_Motions.size()) - 1; k >= 0; --k)
+    {
+        shared_motions *s_mots = &m_Motions[k].motions;
+
+        accel_map::iterator S = s_mots->cycle()->begin();
+        accel_map::iterator E = s_mots->cycle()->end();
+        for (; S != E; S++)
+        {
+            std::pair<const shared_str, unsigned short> map = (*S);
+            ret.push_back(map.first);
+        }
+    }
+    return ret;
+}
+
 MotionID CKinematicsAnimated::ID_Cycle(LPCSTR N)
 {
 	MotionID motion_ID = ID_Cycle_Safe(N);
@@ -343,6 +361,57 @@ void CKinematicsAnimated::LL_CloseCycle(u16 part, u8 mask_channel /*= (1<<0)*/)
 	//blend_cycles[part].clear	(); // ?
 }
 
+void CKinematicsAnimated::CloseAddCycles(u16 partition, u16 BlendID)
+{
+
+    LL_CloseAddCycles(partition, 1 << u8(2), BlendID);
+}
+
+void CKinematicsAnimated::LL_CloseAddCycles(u16 part, u8 mask_channel /*= (1<<0)*/, u16 BlendID)
+{
+    if (BI_NONE == part)
+        return Msg("part %d is BI_NONE", part);
+    if (part >= MAX_PARTS)
+        return Msg("part %d is >= MAX_PARTS %d ", part, MAX_PARTS);
+
+    xrCriticalSectionGuard guard(&UCalc_Mutex);
+
+    // destroy cycle(s)
+    BlendSVec& part_blends = blend_cycles[part];
+    for (BlendSVecIt I = part_blends.begin(); I != part_blends.end();)
+    {
+        if (!*I)
+        {
+            part_blends.erase(I);
+            continue;
+        }
+        CBlend &B = *(*I);
+        if (!(mask_channel & (1 << B.channel)))
+        {
+            ++I;
+            continue;
+        }
+
+        // clear blend if blend is not provided or if it matches the current blend's id
+        if ((BlendID == 0) || B.Add_ID == BlendID)
+        {
+            CPartDef *P = (*m_Partition)[B.bone_or_part];
+            if (nullptr != P)
+            {
+                for (u32 i = 0; i < P->bones.size(); i++)
+                    Bone_Motion_Stop_IM((*bones)[P->bones[i]], *I);
+            }
+
+            // verdatim additive animations
+            B.Add_ID = u16(65535);
+            B.set_free_state();
+            part_blends.erase(I);
+            continue;
+        }
+        ++I;
+    }
+}
+
 float CKinematicsAnimated::get_animation_length(MotionID motion_ID)
 {
 	VERIFY(motion_ID.slot<m_Motions.size());
@@ -364,7 +433,7 @@ float CKinematicsAnimated::get_animation_length(MotionID motion_ID)
 
 void CKinematicsAnimated::IBlendSetup(CBlend& B, u16 part, u8 channel, MotionID motion_ID, BOOL bMixing,
                                       float blendAccrue, float blendFalloff, float Speed, BOOL noloop,
-                                      PlayCallback Callback, LPVOID CallbackParam)
+                                      PlayCallback Callback, LPVOID CallbackParam, BOOL SkipFirstFrame)
 {
 	VERIFY(B.channel<MAX_CHANNELS);
 	// Setup blend params
@@ -397,6 +466,36 @@ void CKinematicsAnimated::IBlendSetup(CBlend& B, u16 part, u8 channel, MotionID 
 
 	B.channel = channel;
 	B.fall_at_end = B.stop_at_end && (channel > 1);
+
+    // verdatim, additive animation blend defs, use separate vector for additive blends. if empty space exists, use it. Otherwise push back.
+    B.SkipFirstFrame = SkipFirstFrame;
+    if (channel == 2)
+    {
+        constexpr u32 kMaxAddBlends = MAX_BLENDED * MAX_CHANNELS;
+        BlendSVecIt I = blend_additives[part].begin(), E = blend_additives[part].end();
+        u16 cnt = 1;
+        for (; I != E; ++I)
+        {
+            CBlend* b = *I;
+            // 65535 is the dummy value; also reclaim slots whose pool entry was freed or reused on another channel
+            if (!b || b->Add_ID == u16(65535) || b->channel != 2 || b->blend_state() == CBlend::eFREE_SLOT)
+            {
+                blend_additives[part][cnt - 1] = &B;
+                B.Add_ID = cnt;
+                return;
+            }
+            cnt++;
+        }
+        if (blend_additives[part].size() < kMaxAddBlends)
+        {
+            B.Add_ID = cnt;
+            blend_additives[part].push_back(&B);
+        }
+        else
+        {
+            B.Add_ID = u16(65535);
+        }
+    }
 }
 
 void CKinematicsAnimated::IFXBlendSetup(CBlend& B, MotionID motion_ID, float blendAccrue, float blendFalloff,
@@ -423,6 +522,8 @@ void CKinematicsAnimated::IFXBlendSetup(CBlend& B, MotionID motion_ID, float ble
 
 	B.channel = 0;
 	B.fall_at_end = FALSE;
+
+    B.SkipFirstFrame = 0;
 }
 
 CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMixing, float blendAccrue,
@@ -512,6 +613,8 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 							Bone_Motion_Stop_IM((*bones)[P->bones[i]], victim);
 					}
 					part_blends.erase(victim_it);
+					if (victim->channel == 2)
+						victim->Add_ID = u16(65535);
 					evicted_dcb = GetBlendDestroyCallback();
 					if (evicted_dcb)
 						evicted = victim;
@@ -524,9 +627,17 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 		B = IBlend_Create();
 		if (B)
 		{
+			BOOL SkipFirstFrame = FALSE;
+			if (channel == 2)
+			{
+				CMotionDef* m_def = m_Motions[motion_ID.slot].motions.motion_def(motion_ID.idx);
+				if (m_def)
+					SkipFirstFrame = m_def->SkipFirstFrame();
+			}
+
 			_DBG_SINGLE_USE_MARKER;
 			IBlendSetup(*B, part, channel, motion_ID, bMixing, blendAccrue, blendFalloff, Speed, noloop, Callback,
-			            CallbackParam);
+			            CallbackParam, SkipFirstFrame);
 			for (u32 i = 0; i < P->bones.size(); i++)
 			{
 				if (!(*bones)[P->bones[i]])
@@ -542,6 +653,8 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 			{
 				for (u32 i = 0; i < P->bones.size(); i++)
 					Bone_Motion_Stop_IM((*bones)[P->bones[i]], B);
+				if (B->channel == 2)
+					B->Add_ID = u16(65535);
 				B->set_free_state();
 				B = nullptr;
 			}
@@ -685,6 +798,8 @@ void CKinematicsAnimated::DestroyCycle(CBlend& B)
 			for (u32 i = 0; i < P->bones.size(); i++)
 				Bone_Motion_Stop_IM((*bones)[P->bones[i]], &B);
 		}
+		if (B.channel == 2)
+			B.Add_ID = u16(65535);
 		dcb = GetBlendDestroyCallback();
 		// Mark free immediately if no external destroy callback needs the CBlend reference.
 		if (!dcb)
@@ -747,6 +862,9 @@ void CKinematicsAnimated::LL_UpdateTracks(float dt, bool b_force, bool leave_ble
 						for (u32 i = 0; i < P->bones.size(); i++)
 							Bone_Motion_Stop_IM((*bones)[P->bones[i]], &B);
 					}
+					// for additive animations, set value of blend id to 65535 when the blend is destroyed
+					if (B.channel == 2)
+						B.Add_ID = u16(65535);
 					if (GetBlendDestroyCallback() && destroy_blends.size() < MAX_BLENDED_POOL)
 					{
 						// Keep slot reserved until BlendDestroy(*B) runs outside UCalc_Mutex.
@@ -989,6 +1107,8 @@ void CKinematicsAnimated::IBlend_Startup()
 	for (u32 i = 0; i < MAX_PARTS; i++)
 		blend_cycles[i].clear();
 	blend_fx.clear();
+    for (u32 i = 0; i < MAX_PARTS; i++)
+        blend_additives[i].clear();
 	ChannelFactorsStartup();
 }
 
