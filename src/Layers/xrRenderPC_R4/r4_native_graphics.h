@@ -19,6 +19,7 @@ public:
 		m_prevViewProjValid = false;
 		m_historyValid = false;
 		m_contactHistoryValid = false;
+		m_dynContactHistoryValid = false;
 		m_ssrHistoryValid = false;
 		m_taaHistoryValid = false;
 		if (cameraCut)
@@ -80,8 +81,9 @@ public:
 
 	// Direct-to-RT Native Hi-Z Per-Light Dynamic Contact Shadows (replaces phase_ssfx_special_pos + phase_ssfx_sss_ext)
 	bool DispatchDynamicContactShadows(ID3D11ShaderResourceView* posSrv, ID3D11ShaderResourceView* motionVecSrv,
-		ID3D11RenderTargetView* dstSssTmpRtv, const Fvector4 posFade[8], const float range[8],
-		bool anySlot03, bool anySlot47, u32 width, u32 height, bool msaa);
+		ID3D11RenderTargetView* dstSssTmpRtv, ID3D11ShaderResourceView* dstSssTmpSrv,
+		const Fvector4 posFade[8], const float range[8],
+		bool anySlot03, bool anySlot47, u32 width, u32 height, bool msaa, bool isSVP);
 
 	// Standalone multiplicative apply of contact shadows directly onto the direct sun accumulator
 	void ApplyContactShadowsToAccumulator(ID3D11RenderTargetView* accumRtv, u32 width, u32 height);
@@ -210,6 +212,7 @@ private:
 	bool m_prevViewProjValid = false;
 	bool m_historyValid = false;
 	bool m_contactHistoryValid = false;
+	bool m_dynContactHistoryValid = false;
 	bool m_ssrHistoryValid = false;
 	bool m_taaHistoryValid = false;
 	bool m_cameraCutThisFrame = false;
@@ -221,6 +224,8 @@ private:
 	u32 m_hizMipCount = 0;
 	u32 m_gtaoCurrentIdx = 0;
 	u32 m_contactCurrentIdx = 0;
+	u32 m_dynContactCurrentIdx = 0;
+	u32 m_dynContactLastFrame = 0;
 	u32 m_ssrCurrentIdx = 0;
 	u32 m_taaCurrentIdx = 0;
 	u32 m_frameCounter = 0;
@@ -254,6 +259,8 @@ private:
 	ID3D11ComputeShader* m_csContactDenoiseMsaa = nullptr;
 	ID3D11PixelShader* m_psContactExt = nullptr;
 	ID3D11PixelShader* m_psContactExtMsaa = nullptr;
+	ID3D11ComputeShader* m_csContactExtDenoise = nullptr;
+	ID3D11ComputeShader* m_csContactExtDenoiseMsaa = nullptr;
 	ID3D11Buffer* m_cbDynContact = nullptr;
 
 	ID3D11VertexShader* m_vsApply = nullptr;
@@ -336,6 +343,10 @@ private:
 	ID3D11Texture2D* m_contactResolvedTex[2]{};
 	ID3D11ShaderResourceView* m_contactResolvedSrv[2]{};
 	ID3D11UnorderedAccessView* m_contactResolvedUav[2]{};
+
+	ID3D11Texture2D* m_dynContactHistTex[2]{};
+	ID3D11ShaderResourceView* m_dynContactHistSrv[2]{};
+	ID3D11UnorderedAccessView* m_dynContactHistUav[2]{};
 
 	// Tier 3: Stochastic Hi-Z GGX SSR buffers
 	ID3D11Texture2D* m_ssrRawTex = nullptr;

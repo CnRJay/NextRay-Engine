@@ -944,7 +944,7 @@ void CRender::RenderSubmit()
 			TargetSVP->SetActive(true);
 			svp_stats::note_svp_blend();
 			svp_stats::section_begin(svp_stats::SEC_SVP_LIGHTS);
-			Device.m_SecondViewport.force_svp_sss = (ps_r__svp_sss_sun != 0);
+			Device.m_SecondViewport.force_svp_sss = (ps_r__svp_sss_sun != 0 || (ps_r4_native_graphics && ps_r4_native_contact_shadows));
 			accum();
 			Device.m_SecondViewport.force_svp_sss = false;
 			svp_stats::section_end(svp_stats::SEC_SVP_LIGHTS);
@@ -1814,7 +1814,8 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 	}
 
 	// Native DX12 Tier 0: HUD Mask Stamp + Hi-Z Depth Pyramid + Async Wind + DXR 1.1 / Contact Shadows + MT Sampler Feedback
-	const bool allow_contact_vp = (!svp_pass || ps_r__svp_sss_sun != 0);
+	const bool native_svp_contact = (ps_r4_native_graphics && ps_r4_native_contact_shadows);
+	const bool allow_contact_vp = (!svp_pass || ps_r__svp_sss_sun != 0 || native_svp_contact);
 	bool native_contact_handled = false;
 	if (!svp_pass)
 		CDxrManagerDX12::Instance().ResetFrameFlags();
@@ -2090,7 +2091,7 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 					xrDX12::CDx12RenderTarget* mvRt = (Target->rt_ssfx_motion_vectors && Target->rt_ssfx_motion_vectors->pSurface) ? Target->rt_ssfx_motion_vectors->pSurface->renderTarget : nullptr;
 					const bool ranNativeExt = Target->m_native_gfx->DispatchDynamicContactShadows(
 						posRt, mvRt, Target->rt_ssfx_sss_tmp->pSurface->renderTarget,
-						dynPosFade, dynRange, any03, any47, Target->Width, Target->Height);
+						dynPosFade, dynRange, any03, any47, Target->Width, Target->Height, svp_pass);
 					Target->m_ssfx_sss_ext_valid = ranNativeExt;
 					Target->m_ssfx_sss_ext_rendered = ranNativeExt;
 				}

@@ -210,6 +210,7 @@ void CNativeGraphics::ReleaseSizeResources()
 	for (int i = 0; i < 2; ++i) m_gtaoResolvedTex[i].Destroy();
 	m_contactRawTex.Destroy();
 	for (int i = 0; i < 2; ++i) m_contactResolvedTex[i].Destroy();
+	for (int i = 0; i < 2; ++i) m_dynContactHistTex[i].Destroy();
 	m_ssrRawTex.Destroy();
 	m_ssrMetaTex.Destroy();
 	for (int i = 0; i < 2; ++i) m_ssrResolvedTex[i].Destroy();
@@ -233,6 +234,8 @@ void CNativeGraphics::ReleaseSizeResources()
 	m_historyValid = false;
 	m_contactHistoryValid = false;
 	m_contactCurrentIdx = 0;
+	m_dynContactHistoryValid = false;
+	m_dynContactCurrentIdx = 0;
 	m_ssrHistoryValid = false;
 	m_taaHistoryValid = false;
 	m_hizBuiltThisFrame = false;
@@ -390,7 +393,8 @@ bool CNativeGraphics::EnsureShaders()
 	st->vsApply           = CompileShader("native_apply.vs", EShaderStage::Vertex);
 
 	st->psApply           = CompileShader("native_apply.ps", EShaderStage::Pixel);
-	st->psContactExt      = CompileShader("native_contact_shadows_ext.ps", EShaderStage::Pixel);
+	st->psContactExt        = CompileShader("native_contact_shadows_ext.ps", EShaderStage::Pixel);
+	st->csContactExtDenoise = CompileShader("native_contact_shadows_ext_denoise.cs", EShaderStage::Compute);
 	st->psSsrApply        = CompileShader("native_ssr_apply.ps", EShaderStage::Pixel);
 	st->psRcasApply       = CompileShader("native_rcas_apply.ps", EShaderStage::Pixel);
 	st->psPosHeatUpscale  = CompileShader("native_pos_heat_upscale.ps", EShaderStage::Pixel);
@@ -408,7 +412,7 @@ bool CNativeGraphics::EnsureShaders()
 		!st->csContact || !st->csContactDenoise ||
 		!st->csSsrTrace || !st->csSsrResolve || !st->csTaa || !st->csMvPrepare || !st->csReactiveDelta ||
 		!st->csBloomDown || !st->csBloomUp || !st->csHistBuild || !st->csHistAdapt ||
-		!st->vsApply || !st->psApply || !st->psContactExt || !st->psSsrApply ||
+		!st->vsApply || !st->psApply || !st->psContactExt || !st->csContactExtDenoise || !st->psSsrApply ||
 		!st->psRcasApply || !st->psPosHeatUpscale || !st->psDepthUpscale ||
 		!st->psBloomExport || !st->psExposureExport || !st->psHudStamp)
 	{
@@ -461,6 +465,8 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 		!m_gtaoResolvedTex[1].Create("NativeGtaoRes1", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_contactResolvedTex[0].Create("NativeContactRes0", width, height, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
 		!m_contactResolvedTex[1].Create("NativeContactRes1", width, height, DXGI_FORMAT_R16G16_FLOAT, 1, true) ||
+		!m_dynContactHistTex[0].Create("NativeDynContactHist0", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true) ||
+		!m_dynContactHistTex[1].Create("NativeDynContactHist1", width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 1, true) ||
 		!m_ssrResolvedTex[0].Create("NativeSsrRes0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_ssrResolvedTex[1].Create("NativeSsrRes1", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
 		!m_taaHistoryTex[0].Create("NativeTaaHist0", width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true) ||
@@ -584,6 +590,8 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 	m_gtaoResolvedTex[1].ClearUavFloat(cmd, 0.0f, 0.5f, 1.0f, 1.0f);
 	m_contactResolvedTex[0].ClearUavFloat(cmd, 1.0f, 0.0f, 0.0f, 0.0f);
 	m_contactResolvedTex[1].ClearUavFloat(cmd, 1.0f, 0.0f, 0.0f, 0.0f);
+	m_dynContactHistTex[0].ClearUavFloat(cmd, 1.0f, 1.0f, 1.0f, 1.0f);
+	m_dynContactHistTex[1].ClearUavFloat(cmd, 1.0f, 1.0f, 1.0f, 1.0f);
 	m_ssrResolvedTex[0].ClearUavFloat(cmd, 0.0f, 0.0f, 0.0f, 0.0f);
 	m_ssrResolvedTex[1].ClearUavFloat(cmd, 0.0f, 0.0f, 0.0f, 0.0f);
 	m_taaHistoryTex[0].ClearUavFloat(cmd, 0.0f, 0.0f, 0.0f, 0.0f);
@@ -881,7 +889,7 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 	}
 
 	static const float kStepsByQuality[3] = { 10.0f, 12.0f, 18.0f };
-	const int q = clampr(ps_r4_native_contact_shadows_quality, 0, 2);
+	const int q = isSVP ? 0 : clampr(ps_r4_native_contact_shadows_quality, 0, 2);
 	const float userLen = clampr(ps_r4_native_contact_shadows_len, 0.2f, 2.0f);
 	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
 	const float compatLen = (ps_ssfx_sss.x > 0.05f) ? clampr(ps_ssfx_sss.x, 0.35f, 2.0f) : 1.0f;
@@ -901,8 +909,8 @@ void CNativeGraphics::DispatchContactShadows(CDx12RenderTarget* posRt, CDx12Rend
 	m_cbData.vGtaoExtra.w = float(m_frameCounter & 63u);
 	m_cbData.vSsrExtra.w = hudViewScale;
 	m_cbData.vContactParams.set(userLen * compatLen, kStepsByQuality[q], 0.05f, 0.10f * clampr(userLen, 0.55f, 1.35f));
-	// Low uses a fixed checkerboard; Medium and High trace full resolution for crisp grass and HUD weapon details.
-	const bool checkerboard = (q == 0);
+	// Low uses a fixed checkerboard on main view; SVP and Medium/High trace full resolution for crisp grass inside optics.
+	const bool checkerboard = (!isSVP && q == 0);
 	m_cbData.vMisc.set(float(m_hizMipCount), isSVP ? 1.0f : 0.0f, checkerboard ? 1.0f : 0.0f, clampr(userStrength, 0.1f, 1.5f));
 	const SCbvSlice cb = UploadFrameCB();
 
@@ -967,7 +975,8 @@ void CNativeGraphics::DispatchGTAO(CDx12RenderTarget* posRt, CDx12RenderTarget* 
 
 	static const float kSlices[3] = { 2.0f, 2.0f, 3.0f };
 	static const float kSteps[3]  = { 2.0f, 3.0f, 4.0f };
-	const int q = isSVP ? 0 : clampr(ps_r4_native_gtao_quality, 0, 2);
+	const int userQ = clampr(ps_r4_native_gtao_quality, 0, 2);
+	const int q = isSVP ? _min(userQ, 1) : userQ;
 
 	const float radius = clampr(ps_r4_native_gtao_radius, 0.2f, 4.0f);
 	const float intensity = clampr(ps_r4_native_gtao_intensity, 0.0f, 3.0f);
@@ -1109,7 +1118,7 @@ void CNativeGraphics::ExportContactShadows(CDx12RenderTarget* dstRt, u32 width, 
 
 bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CDx12RenderTarget* mvRt,
 	CDx12RenderTarget* dstSssTmpRt, const Fvector4 posFade[8], const float range[8],
-	bool anySlot03, bool anySlot47, u32 width, u32 height)
+	bool anySlot03, bool anySlot47, u32 width, u32 height, bool isSVP)
 {
 	PIX_EVENT(NATIVE_DYNAMIC_CONTACT_SHADOWS);
 	if (!m_hizBuiltThisFrame || !m_shadersReady || !m_shared || !m_shared->vsApply || !m_shared->psContactExt ||
@@ -1126,19 +1135,25 @@ bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CD
 	const float whiteRGBA[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	dstSssTmpRt->ClearColor(cmd, whiteRGBA);
 
-	const auto& RV = Device.m_rt_view;
-	m_cbData.mView = RV.mView;
-	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
-	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
-	const SCbvSlice cb0 = UploadFrameCB();
-
 	static const float kExtStepsByQuality[3] = { 8.0f, 10.0f, 12.0f };
-	const int q = clampr(ps_r4_native_contact_shadows_quality, 0, 2);
+	const int q = isSVP ? 0 : clampr(ps_r4_native_contact_shadows_quality, 0, 2);
 	const float userLen = clampr(ps_r4_native_contact_shadows_len, 0.2f, 2.0f);
 	const float compatOmniLen = (ps_ssfx_sss.y > 0.05f) ? clampr(ps_ssfx_sss.y, 0.35f, 2.0f) : 1.0f;
 	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
 
 	const float halfMode = (anySlot03 && !anySlot47) ? 1.0f : 0.0f;
+	const bool contiguousHist = (m_dynContactHistoryValid && !isSVP && (m_dynContactLastFrame + 1u == m_frameCounter));
+	const float dynTemporal = contiguousHist ? 0.72f : 0.0f;
+
+	const auto& RV = Device.m_rt_view;
+	m_cbData.mView = RV.mView;
+	m_cbData.mInvView = RV.mInvView;
+	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
+	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
+	m_cbData.vGtaoExtra.z = dynTemporal;
+	m_cbData.vGtaoExtra.w = float(m_frameCounter & 63u);
+	m_cbData.vMisc.set(float(m_hizMipCount), isSVP ? 1.0f : 0.0f, halfMode, userStrength);
+	const SCbvSlice cb0 = UploadFrameCB();
 
 	SNativeDynContactCB cbDyn{};
 	for (int s = 0; s < 8; ++s)
@@ -1164,6 +1179,30 @@ bool CNativeGraphics::DispatchDynamicContactShadows(CDx12RenderTarget* posRt, CD
 	SDescriptorIndex smps[1] = { SmpPointClamp() };
 	DrawFullscreenPS(m_shared->vsApply.get(), m_shared->psContactExt.get(), cb0, cb1,
 		outRts, 1, nullptr, drawW, height, srvs, 4, smps, 1, EBlendMode::Replace);
+
+	// Pass 2: 3x3 depth+normal bilateral + motion-vector temporal denoise -> copy back into rt_ssfx_sss_tmp
+	const u32 prevIdx = m_dynContactCurrentIdx;
+	const u32 curIdx = 1u - prevIdx;
+	if (m_shared->csContactExtDenoise && m_dynContactHistTex[prevIdx].IsValid() && m_dynContactHistTex[curIdx].IsValid())
+	{
+		SSrvBind dSrvs[4] = {
+			SSrvBind::FromRT(dstSssTmpRt),
+			SSrvBind::FromRT(posRt),
+			SSrvBind::FromTex2D(m_dynContactHistTex[prevIdx]),
+			SSrvBind::FromRT(mvRt)
+		};
+		SUavBind dUavs[1] = { SUavBind::FromTex2D(m_dynContactHistTex[curIdx]) };
+		SDescriptorIndex dSmps[1] = { SmpLinearClamp() };
+		DispatchCS(m_shared->csContactExtDenoise.get(), cb0, {}, dSrvs, 4, dUavs, 1, dSmps, 1,
+			(width + 7u) / 8u, (height + 7u) / 8u, 1u);
+
+		DrawFullscreenApply(dstSssTmpRt, SSrvBind::FromTex2D(m_dynContactHistTex[curIdx]),
+			SSrvBind::Null(), SSrvBind::Null(), SSrvBind::Null(), width, height, 6, EBlendMode::Replace);
+
+		m_dynContactCurrentIdx = curIdx;
+		m_dynContactHistoryValid = !isSVP;
+		m_dynContactLastFrame = m_frameCounter;
+	}
 	return true;
 }
 

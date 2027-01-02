@@ -101,7 +101,7 @@ float TraceDynamicLight(
     [loop]
     for (uint s = 0u; s < numSteps; ++s)
     {
-        float t = (float(s) + jitter) * invSteps;
+        float t = (float(s) + 0.15f + jitter * 0.70f) * invSteps;
         float2 curUV = startScr.xy + rayDeltaUV * t;
         if (any(curUV < 0.0005f) || any(curUV > 0.9995f))
             break;
@@ -148,10 +148,12 @@ float TraceDynamicLight(
             bool canopyOwn = isPbrGrass && (abs(sMvB + 0.54f) < 0.015f) && (t * curZ * canopyScale < canopyH);
             if (delta > detail && delta < thick && !canopyOwn)
             {
-                // Match Atmospherics/SSS24 Omni mode (!soft): take full bold shadow immediately on first
-                // valid occluder hit without edge-ramp dilution so thin grass stalks cast deep dark shadows.
-                occlusion = 1.0f - smoothstep(0.50f, 1.0f, t);
-                break;
+                // Keep bold full dark shadows on solid grass stalks while softening sub-centimeter
+                // grazing hits so undenoised dynamic contact shadows don't speckle on grass.
+                float edgeW = smoothstep(detail, detail + 0.012f, delta);
+                occlusion = max(occlusion, (1.0f - smoothstep(0.50f, 1.0f, t)) * edgeW);
+                if (occlusion > 0.96f)
+                    break;
             }
         }
 
@@ -256,8 +258,10 @@ float4 main(PSIn i) : SV_Target
     float invSteps = 1.0f / float(numSteps);
     float strength = vDynExtParams.z;
 
-    // Deterministic spatial STBN (frame 0) keeps 1-2 px grass blades rock-steady with zero ghost trails
-    float jitter = SampleSTBN(g_STBN, uint2(ipix), 0u).z;
+    // Temporal STBN on main view feeds the 3x3 bilateral + temporal denoiser for grain-free grass shadows;
+    // deterministic frame 0 on SVP avoids temporal jitter inside magnified optics.
+    uint stbnFrame = (vMisc.y > 0.5f) ? 0u : uint(vGtaoExtra.w);
+    float jitter = SampleSTBN(g_STBN, uint2(ipix), stbnFrame).z;
 
     float4 result = float4(1.0f, 1.0f, 1.0f, 1.0f);
     [unroll]

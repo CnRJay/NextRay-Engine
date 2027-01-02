@@ -742,7 +742,7 @@ void CRender::RenderSubmit()
 			svp_stats::cpu_begin(svp_stats::CPU_LIGHTS);
 			TargetSVP->SetActive();
 			share_main_smaps();
-			Device.m_SecondViewport.force_svp_sss = (ps_r__svp_sss_sun != 0);
+			Device.m_SecondViewport.force_svp_sss = (ps_r__svp_sss_sun != 0 || (ps_r4_native_graphics && ps_r4_native_contact_shadows));
 			svp_stats::note_svp_blend();
 			svp_stats::cpu_end(svp_stats::CPU_LIGHTS);
 			svp_stats::section_begin(svp_stats::SEC_SVP_LIGHTS);
@@ -1068,7 +1068,7 @@ void CRender::Render()
 			svp_stats::cpu_begin(svp_stats::CPU_LIGHTS);
 			TargetSVP->SetActive();   // SVP gbuffer + accumulator (and, for now, the SVP shadow atlas)
 			share_main_smaps();       // re-point the shadow atlas at the main maps the generation built
-			Device.m_SecondViewport.force_svp_sss = (ps_r__svp_sss_sun != 0); // sun keeps the SSS contact term
+			Device.m_SecondViewport.force_svp_sss = (ps_r__svp_sss_sun != 0 || (ps_r4_native_graphics && ps_r4_native_contact_shadows)); // sun keeps the SSS contact term
 			svp_stats::note_svp_blend();
 			svp_stats::cpu_end(svp_stats::CPU_LIGHTS);
 			svp_stats::section_begin(svp_stats::SEC_SVP_LIGHTS);
@@ -1493,7 +1493,9 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 		}
 
 		// Native DX11 Compute Tier 0 Hi-Z Depth Pyramid + Hi-Z Contact Shadows
-		const bool allow_contact_vp = (!Device.m_SecondViewport.IsSVPFrame() || (svp_pass && ps_r__svp_sss_sun));
+		// Lightweight native Hi-Z sun + dynamic contact shadows also run on True PIP SVP scopes so grass/campfire grounding matches the main view.
+		const bool native_svp_contact = (ps_r4_native_graphics && ps_r4_native_contact_shadows);
+		const bool allow_contact_vp = (!Device.m_SecondViewport.IsSVPFrame() || (svp_pass && (ps_r__svp_sss_sun || native_svp_contact)));
 		bool native_contact_handled = false;
 		const bool temporalWanted = IsEngineTemporalWanted();
 		const bool needHiZ = (ps_r4_native_graphics != 0) || (temporalWanted && (!svp_pass || !ps_r__svp_dlss));
@@ -1579,10 +1581,11 @@ void CRender::renderGBuffer(bool clearGraph, bool preExtracted)
 					{
 						ID3D11ShaderResourceView* posSrv = Target->rt_Position ? Target->rt_Position->pTexture->get_SRView() : nullptr;
 						ID3D11ShaderResourceView* mvSrv = Target->rt_ssfx_motion_vectors ? Target->rt_ssfx_motion_vectors->pTexture->get_SRView() : nullptr;
+						ID3D11ShaderResourceView* sssTmpSrv = Target->rt_ssfx_sss_tmp->pTexture ? Target->rt_ssfx_sss_tmp->pTexture->get_SRView() : nullptr;
 						const bool ranNativeExt = Target->m_native_gfx->DispatchDynamicContactShadows(
-							posSrv, mvSrv, Target->rt_ssfx_sss_tmp->pRT,
+							posSrv, mvSrv, Target->rt_ssfx_sss_tmp->pRT, sssTmpSrv,
 							dynPosFade, dynRange, any03, any47,
-							Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0);
+							Device.m_rt_view.dwWidth, Device.m_rt_view.dwHeight, RImplementation.o.dx10_msaa != 0, svp_pass);
 						Target->m_ssfx_sss_ext_valid = ranNativeExt;
 						Target->m_ssfx_sss_ext_rendered = ranNativeExt;
 					}

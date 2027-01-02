@@ -32,6 +32,7 @@ public:
 		m_prevViewProjValid = false;
 		m_historyValid = false;
 		m_contactHistoryValid = false;
+		m_dynContactHistoryValid = false;
 		m_ssrHistoryValid = false;
 		m_taaHistoryValid = false;
 		if (cameraCut)
@@ -88,7 +89,7 @@ public:
 	void ExportContactShadows(xrDX12::CDx12RenderTarget* dstRt, u32 width, u32 height);
 	bool DispatchDynamicContactShadows(xrDX12::CDx12RenderTarget* posRt, xrDX12::CDx12RenderTarget* mvRt,
 		xrDX12::CDx12RenderTarget* dstSssTmpRt, const Fvector4 posFade[8], const float range[8],
-		bool anySlot03, bool anySlot47, u32 width, u32 height);
+		bool anySlot03, bool anySlot47, u32 width, u32 height, bool isSVP);
 	void ApplyContactShadowsToAccumulator(xrDX12::CDx12RenderTarget* accumRt, u32 width, u32 height);
 	void ExportExternalContactShadow(xrDX12::CDx12RenderTarget* dstRt, const xrDX12::NativePass::SSrvBind& srcBind, u32 width, u32 height);
 	void ApplyExternalContactShadowToAccumulator(xrDX12::CDx12RenderTarget* accumRt, const xrDX12::NativePass::SSrvBind& srcBind, u32 width, u32 height);
@@ -203,6 +204,7 @@ private:
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csContact;
 		std::unique_ptr<xrDX12::CDx12ShaderModule> csContactDenoise;
 		std::unique_ptr<xrDX12::CDx12ShaderModule> psContactExt;
+		std::unique_ptr<xrDX12::CDx12ShaderModule> csContactExtDenoise;
 
 		std::unique_ptr<xrDX12::CDx12ShaderModule> vsApply;
 		std::unique_ptr<xrDX12::CDx12ShaderModule> psApply;
@@ -254,6 +256,7 @@ private:
 	bool m_prevViewProjValid = false;
 	bool m_historyValid = false;
 	bool m_contactHistoryValid = false;
+	bool m_dynContactHistoryValid = false;
 	bool m_ssrHistoryValid = false;
 	bool m_taaHistoryValid = false;
 	bool m_cameraCutThisFrame = false;
@@ -265,6 +268,8 @@ private:
 	u32 m_hizMipCount = 0;
 	u32 m_gtaoCurrentIdx = 0;
 	u32 m_contactCurrentIdx = 0;
+	u32 m_dynContactCurrentIdx = 0;
+	u32 m_dynContactLastFrame = 0;
 	u32 m_ssrCurrentIdx = 0;
 	u32 m_taaCurrentIdx = 0;
 	u32 m_frameCounter = 0;
@@ -297,6 +302,7 @@ private:
 	xrDX12::CDx12NativeTexture2D m_gtaoResolvedTex[2];
 	xrDX12::CDx12NativeTexture2D m_contactRawTex;
 	xrDX12::CDx12NativeTexture2D m_contactResolvedTex[2];
+	xrDX12::CDx12NativeTexture2D m_dynContactHistTex[2];
 	xrDX12::CDx12NativeTexture2D m_ssrRawTex;
 	xrDX12::CDx12NativeTexture2D m_ssrMetaTex;
 	xrDX12::CDx12NativeTexture2D m_ssrResolvedTex[2];

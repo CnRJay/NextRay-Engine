@@ -108,8 +108,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
     float depthSigma = isHud ? 0.008f : max(centerZ * (isFlora ? 0.032f : 0.018f), 0.010f);
     float invDepthSigma = 1.0f / depthSigma;
 
-    // Higher center weight at full-res keeps crisp grass blades and Picatinny rail shadows sharp
-    float centerWeight = (vMisc.z > 0.5f) ? 2.0f : (isHud ? 4.5f : 3.5f);
+    // Higher center weight at full-res keeps Picatinny rail shadows sharp while letting flora smooth cleanly
+    float centerWeight = (vMisc.z > 0.5f) ? 2.0f : (isHud ? 4.5f : (isFlora ? 1.6f : 3.5f));
     float sum = centerTraced ? (centerShadow * centerWeight) : 0.0f;
     float weightSum = centerTraced ? centerWeight : 0.0f;
     float minS = centerTraced ? centerShadow : 1.0f;
@@ -285,14 +285,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
                         bool movingOutwardNearEdge = (outwardDistPx < 72.0f) && (prevOutwardDistPx > outwardDistPx + 0.25f);
                         float edgeRetain = movingOutwardNearEdge ? (1.0f - saturate(outwardDistPx / 72.0f)) : 0.0f;
 
-                        float loPad = lerp(0.04f, 0.55f, edgeRetain);
-                        float hiPad = 0.04f;
+                        float basePad = isFlora ? 0.09f : 0.04f;
+                        float loPad = lerp(basePad, 0.55f, edgeRetain);
+                        float hiPad = basePad;
                         histS = clamp(histS, saturate(minS - loPad), saturate(maxS + hiPad));
 
                         float depthReject = 1.0f - smoothstep(0.025f, 0.07f, maxDepthErr);
                         float2 vel = abs(prevUv - uv) * vScreenParams.xy;
                         float velReject = lerp(saturate(1.0f - length(vel) * 0.035f), 1.0f, edgeRetain);
-                        float wBlend = lerp(baseTemporal, 0.86f, edgeRetain) * velReject * depthReject;
+                        float effTemporal = isFlora ? max(baseTemporal, 0.55f) : baseTemporal;
+                        float wBlend = lerp(effTemporal, 0.86f, edgeRetain) * velReject * depthReject;
                         filtered = lerp(filtered, histS, wBlend);
                     }
                 }

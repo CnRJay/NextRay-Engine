@@ -252,6 +252,9 @@ void CNativeGraphics::ReleaseSizeResources()
 		_RELEASE(m_contactResolvedUav[i]);
 		_RELEASE(m_contactResolvedSrv[i]);
 		_RELEASE(m_contactResolvedTex[i]);
+		_RELEASE(m_dynContactHistUav[i]);
+		_RELEASE(m_dynContactHistSrv[i]);
+		_RELEASE(m_dynContactHistTex[i]);
 	}
 
 	_RELEASE(m_ssrRawUav);
@@ -299,6 +302,7 @@ void CNativeGraphics::ReleaseSizeResources()
 	m_prevViewProjValid = false;
 	m_historyValid = false;
 	m_contactHistoryValid = false;
+	m_dynContactHistoryValid = false;
 	m_ssrHistoryValid = false;
 	m_taaHistoryValid = false;
 	m_hizBuiltThisFrame = false;
@@ -355,6 +359,8 @@ void CNativeGraphics::Destroy()
 	_RELEASE(m_csContactDenoiseMsaa);
 	_RELEASE(m_psContactExt);
 	_RELEASE(m_psContactExtMsaa);
+	_RELEASE(m_csContactExtDenoise);
+	_RELEASE(m_csContactExtDenoiseMsaa);
 	_RELEASE(m_cbDynContact);
 
 	_RELEASE(m_csSsrTrace);
@@ -500,6 +506,8 @@ bool CNativeGraphics::ShareImmutableFrom(const CNativeGraphics* master)
 	addRefCopy(m_csContactDenoiseMsaa, master->m_csContactDenoiseMsaa);
 	addRefCopy(m_psContactExt, master->m_psContactExt);
 	addRefCopy(m_psContactExtMsaa, master->m_psContactExtMsaa);
+	addRefCopy(m_csContactExtDenoise, master->m_csContactExtDenoise);
+	addRefCopy(m_csContactExtDenoiseMsaa, master->m_csContactExtDenoiseMsaa);
 
 	addRefCopy(m_vsApply, master->m_vsApply);
 	addRefCopy(m_psApply, master->m_psApply);
@@ -673,6 +681,8 @@ bool CNativeGraphics::EnsureShaders()
 		!loadCS("native_contact_shadows.cs", msaaMacros, &m_csContactMsaa) ||
 		!loadCS("native_contact_shadows_denoise.cs", pBaseMacros, &m_csContactDenoise) ||
 		!loadCS("native_contact_shadows_denoise.cs", msaaMacros, &m_csContactDenoiseMsaa) ||
+		!loadCS("native_contact_shadows_ext_denoise.cs", pBaseMacros, &m_csContactExtDenoise) ||
+		!loadCS("native_contact_shadows_ext_denoise.cs", msaaMacros, &m_csContactExtDenoiseMsaa) ||
 		!loadCS("native_ssr_trace.cs", pBaseMacros, &m_csSsrTrace) ||
 		!loadCS("native_ssr_trace.cs", msaaMacros, &m_csSsrTraceMsaa) ||
 		!loadCS("native_ssr_resolve.cs", pBaseMacros, &m_csSsrResolve) ||
@@ -983,10 +993,13 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 		return false;
 	}
 
-	// Contact Shadows buffers (raw R8_UNORM + double-buffered R16G16_FLOAT shadow & signed depth for temporal stability)
+	// Contact Shadows buffers (raw R8_UNORM + double-buffered R16G16_FLOAT shadow & signed depth for temporal stability,
+	// plus double-buffered R8G8B8A8_UNORM denoised dynamic per-light contact shadows)
 	if (!CreateTex2DUavSrv(width, height, DXGI_FORMAT_R8_UNORM, &m_contactRawTex, &m_contactRawSrv, &m_contactRawUav) ||
 		!CreateTex2DUavSrv(width, height, DXGI_FORMAT_R16G16_FLOAT, &m_contactResolvedTex[0], &m_contactResolvedSrv[0], &m_contactResolvedUav[0]) ||
-		!CreateTex2DUavSrv(width, height, DXGI_FORMAT_R16G16_FLOAT, &m_contactResolvedTex[1], &m_contactResolvedSrv[1], &m_contactResolvedUav[1]))
+		!CreateTex2DUavSrv(width, height, DXGI_FORMAT_R16G16_FLOAT, &m_contactResolvedTex[1], &m_contactResolvedSrv[1], &m_contactResolvedUav[1]) ||
+		!CreateTex2DUavSrv(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, &m_dynContactHistTex[0], &m_dynContactHistSrv[0], &m_dynContactHistUav[0]) ||
+		!CreateTex2DUavSrv(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, &m_dynContactHistTex[1], &m_dynContactHistSrv[1], &m_dynContactHistUav[1]))
 	{
 		ReleaseSizeResources();
 		return false;
@@ -1046,6 +1059,8 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 	HW.pContext->ClearUnorderedAccessViewFloat(m_contactRawUav, neutralShadow);
 	HW.pContext->ClearUnorderedAccessViewFloat(m_contactResolvedUav[0], neutralContactHist);
 	HW.pContext->ClearUnorderedAccessViewFloat(m_contactResolvedUav[1], neutralContactHist);
+	HW.pContext->ClearUnorderedAccessViewFloat(m_dynContactHistUav[0], neutralShadow);
+	HW.pContext->ClearUnorderedAccessViewFloat(m_dynContactHistUav[1], neutralShadow);
 	HW.pContext->ClearUnorderedAccessViewFloat(m_ssrRawUav, zero4);
 	HW.pContext->ClearUnorderedAccessViewFloat(m_ssrMetaUav, zero4);
 	HW.pContext->ClearUnorderedAccessViewFloat(m_ssrResolvedUav[0], zero4);
@@ -1068,6 +1083,7 @@ bool CNativeGraphics::EnsureSizeResources(u32 width, u32 height)
 	m_prevViewProjValid = false;
 	m_historyValid = false;
 	m_contactHistoryValid = false;
+	m_dynContactHistoryValid = false;
 	m_ssrHistoryValid = false;
 	m_taaHistoryValid = false;
 	Msg("* [NATIVE_GFX] Allocated Hi-Z (%ux%u, %u mips), XeGTAO, Contact Shadows, GGX SSR, TAA+RCAS, and 6-Mip Karis Bloom.",
@@ -1335,7 +1351,7 @@ void CNativeGraphics::DispatchContactShadows(ID3D11ShaderResourceView* posSrv, I
 	}
 
 	static const float kStepsByQuality[3] = { 10.0f, 12.0f, 18.0f };
-	const int q = clampr(ps_r4_native_contact_shadows_quality, 0, 2);
+	const int q = isSVP ? 0 : clampr(ps_r4_native_contact_shadows_quality, 0, 2);
 	const float userLen = clampr(ps_r4_native_contact_shadows_len, 0.2f, 2.0f);
 	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
 	const float compatLen = (ps_ssfx_sss.x > 0.05f) ? clampr(ps_ssfx_sss.x, 0.35f, 2.0f) : 1.0f;
@@ -1355,8 +1371,8 @@ void CNativeGraphics::DispatchContactShadows(ID3D11ShaderResourceView* posSrv, I
 	m_cbData.vGtaoExtra.w = float(m_frameCounter & 63u);
 	m_cbData.vSsrExtra.w = hudViewScale;
 	m_cbData.vContactParams.set(userLen * compatLen, kStepsByQuality[q], 0.05f, 0.10f * clampr(userLen, 0.55f, 1.35f));
-	// Low uses a fixed checkerboard; Medium and High trace full resolution for crisp grass and HUD weapon details.
-	const bool checkerboard = (q == 0);
+	// Low uses a fixed checkerboard on main view; SVP and Medium/High trace full resolution for crisp grass inside optics.
+	const bool checkerboard = (!isSVP && q == 0);
 	m_cbData.vMisc.set(float(m_hizMipCount), isSVP ? 1.0f : 0.0f, checkerboard ? 1.0f : 0.0f, clampr(userStrength, 0.1f, 1.5f));
 	UploadFrameCB();
 
@@ -1416,7 +1432,8 @@ void CNativeGraphics::DispatchGTAO(ID3D11ShaderResourceView* posSrv, ID3D11Shade
 
 	static const float kSlices[3] = { 2.0f, 2.0f, 3.0f };
 	static const float kSteps[3]  = { 2.0f, 3.0f, 4.0f };
-	const int q = isSVP ? 0 : clampr(ps_r4_native_gtao_quality, 0, 2);
+	const int userQ = clampr(ps_r4_native_gtao_quality, 0, 2);
+	const int q = isSVP ? _min(userQ, 1) : userQ;
 
 	const float radius = clampr(ps_r4_native_gtao_radius, 0.2f, 4.0f);
 	const float intensity = clampr(ps_r4_native_gtao_intensity, 0.0f, 3.0f);
@@ -1572,8 +1589,9 @@ void CNativeGraphics::ExportContactShadows(ID3D11RenderTargetView* dstRtv, u32 w
 }
 
 bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* posSrv, ID3D11ShaderResourceView* motionVecSrv,
-	ID3D11RenderTargetView* dstSssTmpRtv, const Fvector4 posFade[8], const float range[8],
-	bool anySlot03, bool anySlot47, u32 width, u32 height, bool msaa)
+	ID3D11RenderTargetView* dstSssTmpRtv, ID3D11ShaderResourceView* dstSssTmpSrv,
+	const Fvector4 posFade[8], const float range[8],
+	bool anySlot03, bool anySlot47, u32 width, u32 height, bool msaa, bool isSVP)
 {
 	ID3D11PixelShader* ps = msaa ? m_psContactExtMsaa : m_psContactExt;
 	if (!m_hizBuiltThisFrame || !m_shadersReady || !ps || !m_vsApply || !m_cbDynContact ||
@@ -1586,20 +1604,26 @@ bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* po
 	const FLOAT whiteRGBA[4] = { 1.f, 1.f, 1.f, 1.f };
 	HW.pContext->ClearRenderTargetView(dstSssTmpRtv, whiteRGBA);
 
-	// Refresh b0 view/screen/projection params in case DispatchContactShadows returned early on dark night frames
-	const auto& RV = Device.m_rt_view;
-	m_cbData.mView = RV.mView;
-	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
-	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
-	UploadFrameCB();
-
 	static const float kExtStepsByQuality[3] = { 8.0f, 10.0f, 12.0f };
-	const int q = clampr(ps_r4_native_contact_shadows_quality, 0, 2);
+	const int q = isSVP ? 0 : clampr(ps_r4_native_contact_shadows_quality, 0, 2);
 	const float userLen = clampr(ps_r4_native_contact_shadows_len, 0.2f, 2.0f);
 	const float compatOmniLen = (ps_ssfx_sss.y > 0.05f) ? clampr(ps_ssfx_sss.y, 0.35f, 2.0f) : 1.0f;
 	const float userStrength = clampr(ps_r4_native_contact_shadows_strength, 0.1f, 1.5f);
 
 	const float halfMode = (anySlot03 && !anySlot47) ? 1.0f : ((!anySlot03 && anySlot47) ? 2.0f : 0.0f);
+	const bool contiguousHist = (m_dynContactHistoryValid && !isSVP && (m_dynContactLastFrame + 1u == m_frameCounter));
+	const float dynTemporal = contiguousHist ? 0.72f : 0.0f;
+
+	// Refresh b0 view/screen/projection/temporal params in case DispatchContactShadows returned early on dark night frames
+	const auto& RV = Device.m_rt_view;
+	m_cbData.mView = RV.mView;
+	m_cbData.mInvView = RV.mInvView;
+	m_cbData.vScreenParams.set(float(width), float(height), 1.0f / float(width), 1.0f / float(height));
+	m_cbData.vProjParams.set(RV.mProject._11, RV.mProject._22, RV.mProject._31, RV.mProject._32);
+	m_cbData.vGtaoExtra.z = dynTemporal;
+	m_cbData.vGtaoExtra.w = float(m_frameCounter & 63u);
+	m_cbData.vMisc.set(float(m_hizMipCount), isSVP ? 1.0f : 0.0f, halfMode, userStrength);
+	UploadFrameCB();
 
 	SNativeDynContactCB cbDyn{};
 	for (int s = 0; s < 8; ++s)
@@ -1619,60 +1643,93 @@ bool CNativeGraphics::DispatchDynamicContactShadows(ID3D11ShaderResourceView* po
 		HW.pContext->Unmap(m_cbDynContact, 0);
 	}
 
-	SNativePassStateGuard guard(HW.pContext, 4u, true);
-	ID3D11Buffer* oldPsCbs[2] = { nullptr, nullptr };
-	HW.pContext->PSGetConstantBuffers(0, 2, oldPsCbs);
-
-	// Half-viewport optimization: when only slots 0..3 (95% of scenes) or only 4..7 are active,
-	// shade only the active half of rt_ssfx_sss_tmp (50% fewer pixels than full-res!).
-	const u32 halfW = (width + 1u) / 2u;
-	D3D11_VIEWPORT vp{};
-	if (anySlot03 && !anySlot47)
 	{
-		vp.TopLeftX = 0.0f;
-		vp.Width = float(halfW);
+		SNativePassStateGuard guard(HW.pContext, 4u, true);
+		ID3D11Buffer* oldPsCbs[2] = { nullptr, nullptr };
+		HW.pContext->PSGetConstantBuffers(0, 2, oldPsCbs);
+
+		// Half-viewport optimization: when only slots 0..3 (95% of scenes) or only 4..7 are active,
+		// shade only the active half of rt_ssfx_sss_tmp (50% fewer pixels than full-res!).
+		const u32 halfW = (width + 1u) / 2u;
+		D3D11_VIEWPORT vp{};
+		if (anySlot03 && !anySlot47)
+		{
+			vp.TopLeftX = 0.0f;
+			vp.Width = float(halfW);
+		}
+		else if (!anySlot03 && anySlot47)
+		{
+			vp.TopLeftX = float(width / 2u);
+			vp.Width = float(width - (width / 2u));
+		}
+		else
+		{
+			vp.TopLeftX = 0.0f;
+			vp.Width = float(width);
+		}
+		vp.TopLeftY = 0.0f;
+		vp.Height = float(height);
+		vp.MinDepth = 0.0f;
+		vp.MaxDepth = 1.0f;
+		HW.pContext->RSSetViewports(1, &vp);
+
+		const FLOAT zeroFactor[4] = { 0.f, 0.f, 0.f, 0.f };
+		HW.pContext->OMSetRenderTargets(1, &dstSssTmpRtv, nullptr);
+		HW.pContext->OMSetBlendState(m_blendReplace, zeroFactor, 0xFFFFFFFFu);
+		HW.pContext->OMSetDepthStencilState(m_dsDisabled, 0);
+		HW.pContext->RSSetState(m_rsNoCull);
+
+		HW.pContext->IASetInputLayout(nullptr);
+		HW.pContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		HW.pContext->VSSetShader(m_vsApply, nullptr, 0);
+		HW.pContext->GSSetShader(nullptr, nullptr, 0);
+		HW.pContext->HSSetShader(nullptr, nullptr, 0);
+		HW.pContext->DSSetShader(nullptr, nullptr, 0);
+		HW.pContext->PSSetShader(ps, nullptr, 0);
+
+		ID3D11Buffer* cbs[2] = { m_cbFrame, m_cbDynContact };
+		ID3D11ShaderResourceView* srvs[4] = { m_hizSrv, posSrv, m_stbnSrv, motionVecSrv };
+		HW.pContext->PSSetConstantBuffers(0, 2, cbs);
+		HW.pContext->PSSetShaderResources(0, 4, srvs);
+		HW.pContext->PSSetSamplers(0, 1, &m_smpPointClamp);
+
+		HW.pContext->Draw(3, 0);
+
+		HW.pContext->PSSetConstantBuffers(0, 2, oldPsCbs);
+		_RELEASE(oldPsCbs[0]);
+		_RELEASE(oldPsCbs[1]);
 	}
-	else if (!anySlot03 && anySlot47)
+
+	// Pass 2: 3x3 depth+normal bilateral + motion-vector temporal denoise -> copy back into rt_ssfx_sss_tmp
+	ID3D11ComputeShader* csDenoise = msaa ? m_csContactExtDenoiseMsaa : m_csContactExtDenoise;
+	const u32 prevIdx = m_dynContactCurrentIdx;
+	const u32 curIdx = 1u - prevIdx;
+	if (csDenoise && dstSssTmpSrv && m_dynContactHistSrv[prevIdx] && m_dynContactHistUav[curIdx] && m_dynContactHistSrv[curIdx])
 	{
-		vp.TopLeftX = float(width / 2u);
-		vp.Width = float(width - (width / 2u));
+		ID3D11RenderTargetView* oldRtvs[8]{};
+		ID3D11DepthStencilView* oldDsv = nullptr;
+		HW.pContext->OMGetRenderTargets(8, oldRtvs, &oldDsv);
+		ID3D11RenderTargetView* nullRtvs[8]{};
+		HW.pContext->OMSetRenderTargets(8, nullRtvs, nullptr);
+
+		ID3D11ShaderResourceView* srvs[4] = { dstSssTmpSrv, posSrv, m_dynContactHistSrv[prevIdx], motionVecSrv };
+		HW.pContext->CSSetShader(csDenoise, nullptr, 0);
+		HW.pContext->CSSetConstantBuffers(0, 1, &m_cbFrame);
+		HW.pContext->CSSetShaderResources(0, 4, srvs);
+		HW.pContext->CSSetSamplers(0, 1, &m_smpLinearClamp);
+		HW.pContext->CSSetUnorderedAccessViews(0, 1, &m_dynContactHistUav[curIdx], nullptr);
+		HW.pContext->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+		UnbindComputeSlots();
+
+		HW.pContext->OMSetRenderTargets(8, oldRtvs, oldDsv);
+		for (auto* rtv : oldRtvs) _RELEASE(rtv);
+		_RELEASE(oldDsv);
+
+		CopyTextureToRtv(dstSssTmpRtv, m_dynContactHistSrv[curIdx], width, height);
+		m_dynContactCurrentIdx = curIdx;
+		m_dynContactHistoryValid = !isSVP;
+		m_dynContactLastFrame = m_frameCounter;
 	}
-	else
-	{
-		vp.TopLeftX = 0.0f;
-		vp.Width = float(width);
-	}
-	vp.TopLeftY = 0.0f;
-	vp.Height = float(height);
-	vp.MinDepth = 0.0f;
-	vp.MaxDepth = 1.0f;
-	HW.pContext->RSSetViewports(1, &vp);
-
-	const FLOAT zeroFactor[4] = { 0.f, 0.f, 0.f, 0.f };
-	HW.pContext->OMSetRenderTargets(1, &dstSssTmpRtv, nullptr);
-	HW.pContext->OMSetBlendState(m_blendReplace, zeroFactor, 0xFFFFFFFFu);
-	HW.pContext->OMSetDepthStencilState(m_dsDisabled, 0);
-	HW.pContext->RSSetState(m_rsNoCull);
-
-	HW.pContext->IASetInputLayout(nullptr);
-	HW.pContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	HW.pContext->VSSetShader(m_vsApply, nullptr, 0);
-	HW.pContext->GSSetShader(nullptr, nullptr, 0);
-	HW.pContext->HSSetShader(nullptr, nullptr, 0);
-	HW.pContext->DSSetShader(nullptr, nullptr, 0);
-	HW.pContext->PSSetShader(ps, nullptr, 0);
-
-	ID3D11Buffer* cbs[2] = { m_cbFrame, m_cbDynContact };
-	ID3D11ShaderResourceView* srvs[4] = { m_hizSrv, posSrv, m_stbnSrv, motionVecSrv };
-	HW.pContext->PSSetConstantBuffers(0, 2, cbs);
-	HW.pContext->PSSetShaderResources(0, 4, srvs);
-	HW.pContext->PSSetSamplers(0, 1, &m_smpPointClamp);
-
-	HW.pContext->Draw(3, 0);
-
-	HW.pContext->PSSetConstantBuffers(0, 2, oldPsCbs);
-	_RELEASE(oldPsCbs[0]);
-	_RELEASE(oldPsCbs[1]);
 	return true;
 }
 

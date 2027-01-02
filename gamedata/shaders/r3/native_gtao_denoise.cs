@@ -69,7 +69,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
     float centerZ = centerPos.z;
     if (centerZ <= 0.001f || isnan(centerZ) || isinf(centerZ))
     {
-        g_GtaoResolved[id.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        g_GtaoResolved[id.xy] = float4(0.0f, 1.0f, 0.0f, 1.0f);
         return;
     }
 
@@ -82,7 +82,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
     int2 centerTile = baseHp - groupHalfOrigin;
     float fallbackVal = s_TileAo[centerTile.y * 6 + centerTile.x];
 
-    float depthSigma = max(centerZ * (isFlora ? 0.018f : 0.03f), isFlora ? 0.012f : 0.02f);
+    float depthSigma = max(centerZ * (isFlora ? 0.060f : 0.03f), isFlora ? 0.035f : 0.02f);
     float invDepthSigma = 1.0f / depthSigma;
 
     float sumVal = 0.0f;
@@ -111,7 +111,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
             float wDepth = exp(-abs(sZ - centerZ) * invDepthSigma);
             float wNorm = isFlora ? 1.0f : pow(saturate(dot(centerN, sN)), 6.0f);
             float2 dPx = float2(s_TileSp[idx] - int2(id.xy));
-            float wSpatial = exp(-dot(dPx, dPx) * (isFlora ? 0.28f : 0.14f));
+            float wSpatial = exp(-dot(dPx, dPx) * (isFlora ? 0.10f : 0.14f));
             float w = wSpatial * wDepth * wNorm;
 
             float sVal = s_TileAo[idx];
@@ -174,24 +174,35 @@ void main(uint3 id : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint3 loca
                 float maxDepthErr = max(abs(minHistZ - expectedPrevZ), abs(maxHistZ - expectedPrevZ))
                                   / max(expectedPrevZ, 0.25f);
 
-                if (minHistZ > 0.001f && maxDepthErr < 0.08f)
+                float depthErrLo  = isFlora ? 0.05f : 0.03f;
+                float depthErrMax = isFlora ? 0.14f : 0.08f;
+                if (minHistZ > 0.001f && maxDepthErr < depthErrMax)
                 {
                     float4 hist = g_GtaoHistory.SampleLevel(g_SmpLinear, prevUv, 0.0f);
                     if (!any(isnan(hist)) && !any(isinf(hist)))
                     {
-                        float pad = 0.02f;
-                        hist.a = clamp(hist.a, saturate(minAO - pad), saturate(maxAO + pad));
+                        // Accumulate in pre-boost linear-ish space (.g) so flora AO converges smoothly
+                        // without grain before the post-denoise darkening curve is applied to .a.
+                        float histAo = hist.g;
+                        float pad = isFlora ? 0.12f : 0.02f;
+                        histAo = clamp(histAo, saturate(minAO - pad), saturate(maxAO + pad));
                         float2 vel = abs(prevUv - uv) * vScreenParams.xy;
                         float velReject = saturate(1.0f - length(vel) * 0.04f);
-                        float depthReject = 1.0f - smoothstep(0.03f, 0.08f, maxDepthErr);
-                        float wBlend = temporalWeight * velReject * depthReject;
-                        filtered = lerp(filtered, hist.a, wBlend);
+                        float depthReject = 1.0f - smoothstep(depthErrLo, depthErrMax, maxDepthErr);
+                        float effTemporal = isFlora ? max(temporalWeight, 0.78f) : temporalWeight;
+                        float wBlend = effTemporal * velReject * depthReject;
+                        filtered = lerp(filtered, histAo, wBlend);
                     }
                 }
             }
         }
     }
 
+    float unboosted = saturate(filtered);
+    float minOcc = clamp(vMisc.w, 0.13f, 0.45f);
+    float finalAo = isFlora
+        ? max(pow(max(unboosted, 1e-4f), 2.15f / 1.15f), minOcc)
+        : unboosted;
     float signedZ = isHud ? -centerZ : centerZ;
-    g_GtaoResolved[id.xy] = float4(signedZ, 0.0f, 0.0f, saturate(filtered));
+    g_GtaoResolved[id.xy] = float4(signedZ, unboosted, 0.0f, saturate(finalAo));
 }

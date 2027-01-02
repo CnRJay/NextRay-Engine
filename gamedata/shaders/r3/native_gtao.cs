@@ -132,9 +132,10 @@ void main(uint3 id : SV_DispatchThreadID)
         for (uint step = 0; step < stepsPerSlice; ++step)
         {
             float s = (float(step) + noise.y) / float(stepsPerSlice);
-            // Quadratic distribution gives extra precision right in tight contact crevices & grass roots
+            // Quadratic distribution gives extra precision right in tight contact crevices & grass roots;
+            // allow Mip 1 on wider flora steps (stepPx >= 4) so 1px blade gaps don't cause STBN speckle.
             float stepPx = max(s * s * screenRadiusPx, 1.0f);
-            float mipCap = isFlora ? 0.0f : (isTerrain ? 1.0f : 3.0f);
+            float mipCap = (isFlora || isTerrain) ? 1.0f : 3.0f;
             float mip = clamp(floor(log2(max(stepPx, 1.0f))) - 1.0f, 0.0f, min(maxMip, mipCap));
 
             float2 uvOffset = omega * (stepPx * vScreenParams.zw);
@@ -249,13 +250,14 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // Smooth distance fadeout near maxDist so AO never pops out
     float distFade = 1.0f - smoothstep(maxDist * 0.72f, maxDist, viewZ);
-    // Physically grounded AO depth matching SSS24/Atmospherics bitmask contrast on grass roots
-    // and dirt crevices without crushing shaded interior walls to pitch black.
-    float classBoost = isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 2.15f : (isTerrain ? 1.38f : 1.22f));
+    // Keep raw flora AO in a low-variance curve before spatial + temporal denoising so STBN noise
+    // isn't nonlinearly amplified into grass grain; native_gtao_denoise.cs applies the final flora
+    // darkening exponent (2.15 / 1.15) after denoising to preserve identical deep root grounding.
+    float classBoost = isHud ? (vGtaoExtra.y * 0.65f) : (isFlora ? 1.15f : (isTerrain ? 1.38f : 1.22f));
     float intensity = vGtaoParams.y * classBoost;
     visibility = lerp(1.0f, pow(max(visibility, 1e-4f), max(intensity, 0.01f)), distFade);
     float minOcc = clamp(vMisc.w, 0.13f, 0.45f);
-    float occFloor = isHud ? max(minOcc, 0.42f) : minOcc;
+    float occFloor = isHud ? max(minOcc, 0.42f) : (isFlora ? 0.05f : minOcc);
     visibility = max(visibility, occFloor);
 
     g_GtaoOut[id.xy] = saturate(visibility);
