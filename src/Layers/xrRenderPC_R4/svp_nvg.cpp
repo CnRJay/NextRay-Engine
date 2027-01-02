@@ -30,9 +30,7 @@ bool CRenderTarget::svp_nvg_pass()
 	const float width = float(Device.m_rt_view.dwWidth);
 	const float height = float(Device.m_rt_view.dwHeight);
 	u32 offset = 0;
-	ref_rt& destination = (m_post_display_res && rt_scene_final)
-		? rt_scene_final
-		: (RImplementation.o.dx10_msaa ? rt_Generic : rt_Color);
+	ref_rt& destination = post_dest_rt();
 
 	u_setrt(destination, nullptr, nullptr, HW.pBaseZB);
 	RCache.set_CullMode(CULL_NONE);
@@ -79,24 +77,7 @@ bool CRenderTarget::svp_nvg_pass()
 	draw_quad();
 
 	RCache.set_Stencil(FALSE);
-	if (m_post_display_res && rt_scene_aa)
-	{
-#if defined(USE_DX12)
-		copy_rt(rt_scene_aa, destination);
-#else
-		RCache.unbind_texture(rt_scene_aa->pTexture._get());
-		RCache.unbind_texture(destination->pTexture._get());
-		HW.pContext->CopyResource(rt_scene_aa->pSurface, destination->pSurface);
-#endif
-	}
-	else
-	{
-#if defined(USE_DX12)
-		copy_rt(rt_Generic_0, destination);
-#else
-		HW.pContext->CopyResource(rt_Generic_0->pSurface, destination->pSurface);
-#endif
-	}
+	post_commit(destination);
 
 	if (ps_r__svp_diag)
 	{

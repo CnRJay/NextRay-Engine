@@ -1427,7 +1427,7 @@ void CNativeGraphics::DispatchAndApplyTAA(CDx12RenderTarget* sceneRt, CDx12Rende
 
 	const u32 prevIdx = m_taaCurrentIdx;
 	const u32 curIdx = 1u - prevIdx;
-	const float sharp = clampr(ps_r4_native_rcas_sharpness, 0.0f, 1.0f);
+	const float sharp = (ps_r2_nightvision > 0) ? 0.0f : clampr(ps_r4_native_rcas_sharpness, 0.0f, 1.0f);
 
 	float jitterU = 0.0f, jitterV = 0.0f;
 	if (!isSVP)

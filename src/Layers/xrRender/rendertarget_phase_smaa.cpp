@@ -188,7 +188,9 @@ void CRenderTarget::phase_ssfx_taa()
 		uin.displayWidth = dispW;
 		uin.displayHeight = dispH;
 		uin.dlssPreset = ps_r4_dlss_preset;
-		uin.sharpness = ps_r4_native_rcas_sharpness;
+		// Beef's NVG already applies CRT scanlines, phosphor grain, and its own luma_sharpen;
+		// suppress RCAS sharpening during NVG so scanlines and grain are not amplified into dots.
+		uin.sharpness = (ps_r2_nightvision > 0) ? 0.0f : ps_r4_native_rcas_sharpness;
 		uin.msaa = (RImplementation.o.dx10_msaa != 0);
 		uin.isSVP = isSvpPass;
 		uin.isHDR = (RImplementation.o.dx11_hdr10 != 0);

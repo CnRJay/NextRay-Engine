@@ -512,6 +512,8 @@ void CRenderTarget::phase_combine()
 	}
 
 	const bool svp_pass = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp;
+	extern Fvector4 ps_dev_param_8;
+	const bool beefs_nvg_active = (ps_r2_nightvision > 0 || floorf(ps_dev_param_8.x) >= 1.0f);
 
 	// Before the snapshot below so reflections and water see the dimmed rooms too
 	if (ps_r4_native_graphics && ps_r4_native_interior_darkness > 0.0f && !_menu_pp && m_native_gfx && rt_Position && rt_Accumulator)
@@ -526,7 +528,7 @@ void CRenderTarget::phase_combine()
 	// back into rt_Generic_temp ($user$generic_temp / s_rimage).
 	// Skip when per-light sss_ext already shadowed dynamic lights inside accum_base to avoid double-darkening.
 	const bool want_night_contact = (ps_r4_native_graphics && ps_r4_native_contact_shadows && !svp_pass &&
-		!m_ssfx_sss_ext_valid &&
+		!beefs_nvg_active && !m_ssfx_sss_ext_valid &&
 		m_native_gfx && m_native_gfx->HasDynamicContactShadowsThisFrame() && m_native_gfx->HasHiZThisFrame() && rt_Position && rt_Accumulator);
 	if (want_night_contact)
 	{
@@ -559,7 +561,7 @@ void CRenderTarget::phase_combine()
 	const bool ssr_allowed = ps_r__ssfx_ssr_enable
 		&& ((svp_pass && ps_r__svp_skip_ssr < 2) || !Device.m_SecondViewport.IsSVPFrame());
 	const bool use_native_ssr = (ps_r4_native_graphics && ps_r4_native_ssr && ssr_allowed
-		&& m_native_gfx && m_native_gfx->HasHiZThisFrame());
+		&& !beefs_nvg_active && m_native_gfx && m_native_gfx->HasHiZThisFrame());
 	bool native_ssr_pending = false;
 	if (use_native_ssr)
 	{
@@ -782,7 +784,7 @@ void CRenderTarget::phase_combine()
 	// so wearable screens render at crisp 100% display resolution with zero temporal ghosting while keeping
 	// full NVG, gasmask distortion/raindrop, heatvision, and fakescope coverage.
 	const bool defer_hud_ui = (this == RImplementation.TargetMain && !svp_pass && !_menu_pp
-		&& !RImplementation.o.dx10_msaa && m_native_gfx
+		&& !beefs_nvg_active && !RImplementation.o.dx10_msaa && m_native_gfx
 		&& (IsScaled()
 			|| (ps_r4_upscaler >= 2 && CNativeUpscalerManager::Instance().IsHardwareUpscalerActive(ps_r4_upscaler))
 			|| (ps_r4_upscaler == 1 && IsEngineTemporalWanted() && m_native_gfx->HasHiZThisFrame())));
@@ -845,7 +847,7 @@ void CRenderTarget::phase_combine()
 	//	Igor: for volumetric lights
 	//	combine light volume here
 	// pip r__svp_skip_volumetric drops god rays on the scope pass (subtle at magnification)
-	if (!(svp_pass && ps_r__svp_skip_volumetric))
+	if (!(svp_pass && ps_r__svp_skip_volumetric) && !beefs_nvg_active)
 	{
 		if (ps_r4_native_graphics && ps_r4_volumetric_froxels && !svp_pass && m_froxels)
 		{
@@ -1049,12 +1051,12 @@ void CRenderTarget::phase_combine()
 	// AFTER upscaling/TAA so the scope samples the crisp display-res reconstructed image instead of digitally
 	// stretching a low-res render target and letting TAA/DLSS smear the zoomed interior and reticle.
 	const bool defer_legacy_3dss = (isMainTarget && !Device.true_pip_on && scope_3D_fake_enabled
-		&& m_native_gfx && (isScaledMain || native_taa_ready || hwUpscalerReady));
+		&& !beefs_nvg_active && m_native_gfx && (isScaledMain || native_taa_ready || hwUpscalerReady));
 	// When True PIP is ON and DLSS / FSR is active, also defer lens/reticle compositing until AFTER
 	// upscaling + SwitchToDisplayResolution() so the SVP image and crisp reticle render directly at
 	// 100% display resolution instead of being drawn onto low-res rt_Generic_0 and bilinear-stretched.
 	const bool defer_true_pip = (isMainTarget && Device.true_pip_on && m_native_gfx
-		&& (isScaledMain || hwUpscalerReady) && !RImplementation.o.dx10_msaa);
+		&& !beefs_nvg_active && (isScaledMain || hwUpscalerReady) && !RImplementation.o.dx10_msaa);
 
 	if (isMainTarget && !defer_legacy_3dss && !defer_true_pip
 		&& (scope_3D_fake_enabled
@@ -1069,8 +1071,7 @@ void CRenderTarget::phase_combine()
 		svp_stats::cpu_end(svp_stats::CPU_LENS);
 	}
 
-	extern Fvector4 ps_dev_param_8;
-	const bool nvg_or_hv = (ps_r2_nightvision > 0 || ps_r2_heatvision > 0 || floorf(ps_dev_param_8.x) >= 1.0f);
+	const bool nvg_or_hv = (beefs_nvg_active || ps_r2_heatvision > 0);
 	const bool run_legacy_dof = (ps_r2_ls_flags.test(R2FLAG_DOF) && !(svp_pass_now && ps_r__svp_skip_dof));
 	const bool run_legacy_pp_bloom = (!RImplementation.o.ssfx_bloom && !native_bloom_active);
 	const bool scope_needs_blur = (!svp_pass_now) && (scope_fake_enabled || Device.IsRenderSVPActive() || !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty());
@@ -1167,6 +1168,15 @@ void CRenderTarget::phase_combine()
 		tm_beg(svp_stats::SEC_C_LUT);
 		phase_lut();
 		tm_end(svp_stats::SEC_C_LUT);
+	}
+
+	// Beef's NVG packs non-RGB (luma, lightmap, albedo) channels in combine_1 and decodes them back
+	// to RGB in phase_nightvision(). Decode BEFORE SMAA / TAA / DLSS / FSR so temporal upscalers
+	// and RCAS always receive a valid RGB image instead of channel-packed data.
+	if (!svp_pass_now && ps_r2_nightvision > 0)
+	{
+		if (!svp_nvg_pass())
+			phase_nightvision();
 	}
 
 	// main + off path TAA / Hardware Upscaler at the stock position (the true-PiP SVP ran its TAA early, above).
@@ -1443,27 +1453,6 @@ void CRenderTarget::phase_combine()
 			{
 				phase_gasmask_drops();
 			}
-		}
-
-		if (ps_r2_nightvision > 0)
-		{
-			if (isScaledMain && !displayDepthCopied && Device.true_pip_on && Device.IsRenderSVPActive()
-				&& !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
-			{
-				if (m_scaledDepthSrv && HW.secret_pBaseZB && m_native_gfx)
-				{
-					m_native_gfx->CopyDepthToDsv(m_scaledDepthSrv, HW.secret_pBaseZB, DisplayWidth, DisplayHeight);
-					displayDepthCopied = true;
-				}
-				else if (HW.secret_pBaseZB)
-					HW.pContext->ClearDepthStencilView(HW.secret_pBaseZB, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
-			}
-			// Refresh the blur pyramid after deferred scope or HUD UI compositing so Beef's NVG near-blur
-			// samples the freshly rendered scope/wearable screens instead of the pre-composite scene.
-			if ((drewDeferredScope || drewDeferredHudUi) && s_blur && rt_blur_2 && rt_blur_4 && rt_blur_8)
-				phase_blur();
-			if (!svp_nvg_pass())
-				phase_nightvision();
 		}
 
 		//--DSR-- HeatVision_start
